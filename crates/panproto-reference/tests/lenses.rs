@@ -44,15 +44,15 @@ impl ValueLayer for RefusingPredicate {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 

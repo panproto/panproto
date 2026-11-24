@@ -211,8 +211,9 @@ pub use table_delta::{TableDelta, canonical_table_delta_bytes};
 pub use table_edit::TableEdit;
 pub use table_restrict::{
     functor_extend, functor_extend_engine, functor_extend_partial, functor_extend_validated,
-    functor_restrict, functor_restrict_finite_with_plan, functor_restrict_validated,
-    functor_restrict_with_complement, functor_restrict_with_plan,
+    functor_restrict, functor_restrict_finite_located, functor_restrict_finite_with_plan,
+    functor_restrict_validated,
+    functor_restrict_with_complement, functor_restrict_with_plan, table_row_outcome, TableRefusal,
 };
 pub use tree_edit::{TreeEdit, canonical_tree_edit_bytes};
 pub use validate::{validate_attributes, validate_wtype};
@@ -240,7 +241,7 @@ pub use wtype::{
     wtype_restrict,
 };
 pub use wtype::{
-    InstanceRef, NotExpressible, TreeSynthesis, tree_survival_verdicts, wtype_extend_engine,
+    InstanceRef, NotExpressible, TreeSynthesis, tree_survival_verdicts, tree_transform_outcomes, wtype_extend_engine,
     wtype_extend_validated, wtype_restrict_validated, wtype_restrict_with_plan,
     wtype_restrict_with_synthesis,
 };

@@ -1125,6 +1125,46 @@ pub mod restrict {
         },
     }
 
+    impl PutFieldRefusal {
+        /// The refused coordinate.
+        #[must_use]
+        pub fn field(&self) -> &str {
+            match self {
+                Self::TransformNotInvertible { field } | Self::DerivedCellEdited { field } => field,
+            }
+        }
+    }
+
+    /// What put restores a node's payload to.
+    ///
+    /// The restoration is total. A node with refused edits still has restored
+    /// fields and a restored value, which the clauses read on the restored
+    /// source inspect.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Restored {
+        /// The restored source fields.
+        pub fields: BTreeMap<String, Value>,
+        /// The restored value.
+        pub value: Option<Presence>,
+        /// Every refused coordinate, each once, the latest writer first.
+        pub refusals: Vec<PutFieldRefusal>,
+    }
+
+    impl Restored {
+        /// A restoration that refuses no coordinate.
+        #[must_use]
+        pub const fn admitted(
+            fields: BTreeMap<String, Value>,
+            value: Option<Presence>,
+        ) -> Self {
+            Self {
+                fields,
+                value,
+                refusals: Vec::new(),
+            }
+        }
+    }
+
     /// The value layer of a migration, evaluated by the expression language.
     ///
     /// Callers must supply complete [`Migration::output_fields`] metadata for
@@ -1161,17 +1201,28 @@ pub mod restrict {
         ) -> Result<(BTreeMap<String, Value>, Option<Presence>), LayerRefusal>;
 
         /// Restore a node's source fields and value at put, from its view node
-        /// and the recorded originals.
+        /// and the recorded originals, with every edited coordinate the layer
+        /// refuses.
         ///
-        /// # Errors
-        ///
-        /// A put-side refusal of an edited coordinate.
+        /// Restoration is total: a coordinate whose edit is refused keeps its
+        /// baseline, and the rest of the payload is restored beside it.
         fn restore(
             &self,
             view: &Node,
             original_fields: Option<&BTreeMap<String, Value>>,
             original_value: Option<&Option<Presence>>,
-        ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal>;
+        ) -> Restored;
+
+        /// The refusal of a coordinate of `node`, named `field`, at which the
+        /// node's transform on the restored source differs from the view and
+        /// which [`ValueLayer::restore`] did not refuse. It arises only where
+        /// the transform reads other nodes, since such a layer cannot judge
+        /// the coordinate from its own node.
+        fn replay_refusal(&self, _: &Node, field: &str) -> PutFieldRefusal {
+            PutFieldRefusal::TransformNotInvertible {
+                field: field.to_owned(),
+            }
+        }
     }
 
     /// The transform-free value layer: no predicate refuses, transforms are the
@@ -1205,15 +1256,15 @@ pub mod restrict {
             view: &Node,
             original_fields: Option<&BTreeMap<String, Value>>,
             original_value: Option<&Option<Presence>>,
-        ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-            Ok((
+        ) -> Restored {
+            Restored::admitted(
                 original_fields
                     .cloned()
                     .unwrap_or_else(|| view.fields.clone()),
                 original_value
                     .cloned()
                     .unwrap_or_else(|| view.value.clone()),
-            ))
+            )
         }
     }
 

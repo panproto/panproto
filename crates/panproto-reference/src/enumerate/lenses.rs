@@ -4632,19 +4632,71 @@ impl crate::restrict::ValueLayer for BoundedLensSurvivalFalse {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<crate::value::Presence>>,
-    ) -> Result<
-        (BTreeMap<String, Value>, Option<crate::value::Presence>),
-        crate::restrict::PutFieldRefusal,
-    > {
-        Ok((
+    ) -> crate::restrict::Restored {
+        crate::restrict::Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
+}
+
+/// Restoration of a node whose get defaults an absent
+/// [`BOUNDED_LENS_FIELD`] to [`BOUNDED_LENS_VALUE`].
+///
+/// A baseline without the field has the default inserted, so restoration
+/// removes it and a view that shows anything else has edited a derived
+/// field. Any other field is the view's, and a view without it is refused
+/// too, since get would insert the default again.
+fn default_field_restored(
+    view: &Node,
+    original_fields: Option<&BTreeMap<String, Value>>,
+) -> crate::restrict::Restored {
+    let mut fields = view.fields.clone();
+    let shown = fields.get(BOUNDED_LENS_FIELD);
+    let inserted =
+        original_fields.is_some_and(|original| !original.contains_key(BOUNDED_LENS_FIELD));
+    let refused = if inserted {
+        shown != Some(&BOUNDED_LENS_VALUE)
+    } else {
+        shown.is_none()
+    };
+    if inserted {
+        fields.remove(BOUNDED_LENS_FIELD);
+    }
+    crate::restrict::Restored {
+        fields,
+        value: view.value.clone(),
+        refusals: refused
+            .then(|| crate::restrict::PutFieldRefusal::DerivedCellEdited {
+                field: BOUNDED_LENS_FIELD.to_owned(),
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The fields of a view node with [`BOUNDED_LENS_FIELD`] as the recorded
+/// source fields hold it, or the view's fields when none were recorded.
+fn with_recorded_field(
+    view: &Node,
+    original_fields: Option<&BTreeMap<String, Value>>,
+) -> BTreeMap<String, Value> {
+    let mut fields = view.fields.clone();
+    if let Some(original) = original_fields {
+        match original.get(BOUNDED_LENS_FIELD) {
+            Some(value) => {
+                fields.insert(BOUNDED_LENS_FIELD.to_owned(), value.clone());
+            }
+            None => {
+                fields.remove(BOUNDED_LENS_FIELD);
+            }
+        }
+    }
+    fields
 }
 
 /// The transform value layer of stage `T`, acting only at source anchor `a`.
@@ -4691,27 +4743,11 @@ impl crate::restrict::ValueLayer for BoundedLensAddField {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<crate::value::Presence>>,
-    ) -> Result<
-        (BTreeMap<String, Value>, Option<crate::value::Presence>),
-        crate::restrict::PutFieldRefusal,
-    > {
+    ) -> crate::restrict::Restored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
+            return crate::restrict::Restored::admitted(view.fields.clone(), view.value.clone());
         }
-        let mut fields = view.fields.clone();
-        if original_fields.is_some_and(|original| !original.contains_key(BOUNDED_LENS_FIELD)) {
-            if fields.get(BOUNDED_LENS_FIELD) != Some(&BOUNDED_LENS_VALUE) {
-                return Err(crate::restrict::PutFieldRefusal::DerivedCellEdited {
-                    field: BOUNDED_LENS_FIELD.to_owned(),
-                });
-            }
-            fields.remove(BOUNDED_LENS_FIELD);
-        } else if !fields.contains_key(BOUNDED_LENS_FIELD) {
-            return Err(crate::restrict::PutFieldRefusal::DerivedCellEdited {
-                field: BOUNDED_LENS_FIELD.to_owned(),
-            });
-        }
-        Ok((fields, view.value.clone()))
+        default_field_restored(view, original_fields)
     }
 }
 
@@ -4759,30 +4795,22 @@ impl crate::restrict::ValueLayer for BoundedLensDropField {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<crate::value::Presence>>,
-    ) -> Result<
-        (BTreeMap<String, Value>, Option<crate::value::Presence>),
-        crate::restrict::PutFieldRefusal,
-    > {
+    ) -> crate::restrict::Restored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
+            return crate::restrict::Restored::admitted(view.fields.clone(), view.value.clone());
         }
-        if view.fields.contains_key(BOUNDED_LENS_FIELD) {
-            return Err(crate::restrict::PutFieldRefusal::TransformNotInvertible {
-                field: BOUNDED_LENS_FIELD.to_owned(),
-            });
+        crate::restrict::Restored {
+            fields: with_recorded_field(view, original_fields),
+            value: view.value.clone(),
+            refusals: view
+                .fields
+                .contains_key(BOUNDED_LENS_FIELD)
+                .then(|| crate::restrict::PutFieldRefusal::TransformNotInvertible {
+                    field: BOUNDED_LENS_FIELD.to_owned(),
+                })
+                .into_iter()
+                .collect(),
         }
-        let mut fields = view.fields.clone();
-        if let Some(original) = original_fields {
-            match original.get(BOUNDED_LENS_FIELD) {
-                Some(value) => {
-                    fields.insert(BOUNDED_LENS_FIELD.to_owned(), value.clone());
-                }
-                None => {
-                    fields.remove(BOUNDED_LENS_FIELD);
-                }
-            }
-        }
-        Ok((fields, view.value.clone()))
     }
 }
 
@@ -4821,11 +4849,8 @@ impl crate::restrict::ValueLayer for BoundedLensReadField {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<crate::value::Presence>>,
-    ) -> Result<
-        (BTreeMap<String, Value>, Option<crate::value::Presence>),
-        crate::restrict::PutFieldRefusal,
-    > {
-        Ok((view.fields.clone(), view.value.clone()))
+    ) -> crate::restrict::Restored {
+        crate::restrict::Restored::admitted(view.fields.clone(), view.value.clone())
     }
 }
 
@@ -4876,30 +4901,20 @@ impl crate::restrict::ValueLayer for BoundedLensOpTerm {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<crate::value::Presence>>,
-    ) -> Result<
-        (BTreeMap<String, Value>, Option<crate::value::Presence>),
-        crate::restrict::PutFieldRefusal,
-    > {
+    ) -> crate::restrict::Restored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
+            return crate::restrict::Restored::admitted(view.fields.clone(), view.value.clone());
         }
-        if view.fields.get(BOUNDED_LENS_FIELD) != Some(&BOUNDED_LENS_VALUE) {
-            return Err(crate::restrict::PutFieldRefusal::DerivedCellEdited {
-                field: BOUNDED_LENS_FIELD.to_owned(),
-            });
+        crate::restrict::Restored {
+            fields: with_recorded_field(view, original_fields),
+            value: view.value.clone(),
+            refusals: (view.fields.get(BOUNDED_LENS_FIELD) != Some(&BOUNDED_LENS_VALUE))
+                .then(|| crate::restrict::PutFieldRefusal::DerivedCellEdited {
+                    field: BOUNDED_LENS_FIELD.to_owned(),
+                })
+                .into_iter()
+                .collect(),
         }
-        let mut fields = view.fields.clone();
-        if let Some(original) = original_fields {
-            match original.get(BOUNDED_LENS_FIELD) {
-                Some(value) => {
-                    fields.insert(BOUNDED_LENS_FIELD.to_owned(), value.clone());
-                }
-                None => {
-                    fields.remove(BOUNDED_LENS_FIELD);
-                }
-            }
-        }
-        Ok((fields, view.value.clone()))
     }
 }
 
@@ -5846,9 +5861,13 @@ mod tests {
         let node = Node::new(0, "a");
         assert_eq!(
             BoundedLensAddField.restore(&node, None, None),
-            Err(PutFieldRefusal::DerivedCellEdited {
-                field: BOUNDED_LENS_FIELD.to_owned(),
-            })
+            crate::restrict::Restored {
+                fields: BTreeMap::new(),
+                value: None,
+                refusals: vec![PutFieldRefusal::DerivedCellEdited {
+                    field: BOUNDED_LENS_FIELD.to_owned(),
+                }],
+            }
         );
     }
 
@@ -6305,26 +6324,11 @@ impl crate::restrict::ValueLayer for FusedAddFieldDefault {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<crate::value::Presence>>,
-    ) -> Result<
-        (BTreeMap<String, Value>, Option<crate::value::Presence>),
-        crate::restrict::PutFieldRefusal,
-    > {
-        let mut fields = view.fields.clone();
+    ) -> crate::restrict::Restored {
         if view.anchor != "p" {
-            return Ok((fields, view.value.clone()));
+            return crate::restrict::Restored::admitted(view.fields.clone(), view.value.clone());
         }
-        let derived = crate::restrict::PutFieldRefusal::DerivedCellEdited {
-            field: BOUNDED_LENS_FIELD.to_owned(),
-        };
-        if original_fields.is_some_and(|original| !original.contains_key(BOUNDED_LENS_FIELD)) {
-            if fields.get(BOUNDED_LENS_FIELD) != Some(&BOUNDED_LENS_VALUE) {
-                return Err(derived);
-            }
-            fields.remove(BOUNDED_LENS_FIELD);
-        } else if !fields.contains_key(BOUNDED_LENS_FIELD) {
-            return Err(derived);
-        }
-        Ok((fields, view.value.clone()))
+        default_field_restored(view, original_fields)
     }
 }
 

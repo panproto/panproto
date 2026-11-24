@@ -498,15 +498,15 @@ impl ValueLayer for DescribedIdentity {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -541,8 +541,8 @@ impl ValueLayer for RefusingBaselineTransform {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((view.fields.clone(), view.value.clone()))
+    ) -> Restored {
+        Restored::admitted(view.fields.clone(), view.value.clone())
     }
 }
 
@@ -585,8 +585,8 @@ impl ValueLayer for RefusingEditedTransform {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((view.fields.clone(), view.value.clone()))
+    ) -> Restored {
+        Restored::admitted(view.fields.clone(), view.value.clone())
     }
 }
 
@@ -640,27 +640,29 @@ impl ValueLayer for StringIntCandidateLayer {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
+    ) -> Restored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
+            return Restored::admitted(view.fields.clone(), view.value.clone());
         }
-        let Some(Value::Int(value)) = view.fields.get("key") else {
-            return Err(PutFieldRefusal::TransformNotInvertible {
+        let refused = || Restored {
+            refusals: vec![PutFieldRefusal::TransformNotInvertible {
                 field: "key".to_owned(),
-            });
+            }],
+            ..Restored::admitted(view.fields.clone(), view.value.clone())
+        };
+        let Some(Value::Int(value)) = view.fields.get("key") else {
+            return refused();
         };
         match self.0 {
-            CandidateRestore::String => Ok((
+            CandidateRestore::String => Restored::admitted(
                 BTreeMap::from([("key".to_owned(), Value::Str(value.to_string()))]),
                 view.value.clone(),
-            )),
-            CandidateRestore::Refuse => Err(PutFieldRefusal::TransformNotInvertible {
-                field: "key".to_owned(),
-            }),
-            CandidateRestore::NonString => Ok((
+            ),
+            CandidateRestore::Refuse => refused(),
+            CandidateRestore::NonString => Restored::admitted(
                 BTreeMap::from([("key".to_owned(), Value::Int(*value))]),
                 view.value.clone(),
-            )),
+            ),
         }
     }
 }
@@ -2450,15 +2452,15 @@ impl ValueLayer for HiddenB {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -2659,15 +2661,15 @@ impl ValueLayer for KeepWhenOne {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -2764,21 +2766,23 @@ impl ValueLayer for DoublingOnly {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        let Some(Value::Int(value)) = view.fields.get("x") else {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
+    ) -> Restored {
+        let halved = match view.fields.get("x") {
+            Some(Value::Int(value)) if value % 2 == 0 => Some(value / 2),
+            _ => None,
         };
-        if value % 2 != 0 {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
-        }
-        Ok((
-            BTreeMap::from([("x".to_owned(), Value::Int(value / 2))]),
+        let Some(half) = halved else {
+            return Restored {
+                refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                    field: "x".to_owned(),
+                }],
+                ..Restored::admitted(view.fields.clone(), view.value.clone())
+            };
+        };
+        Restored::admitted(
+            BTreeMap::from([("x".to_owned(), Value::Int(half))]),
             view.value.clone(),
-        ))
+        )
     }
 }
 
@@ -2815,22 +2819,24 @@ impl ValueLayer for DerivedAndInvertible {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        let Some(Value::Int(value)) = view.fields.get("x") else {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
+    ) -> Restored {
+        let halved = match view.fields.get("x") {
+            Some(Value::Int(value)) if value % 2 == 0 => Some(value / 2),
+            _ => None,
         };
-        if value % 2 != 0 {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
-        }
-        let mut fields = BTreeMap::from([("x".to_owned(), Value::Int(value / 2))]);
+        let Some(half) = halved else {
+            return Restored {
+                refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                    field: "x".to_owned(),
+                }],
+                ..Restored::admitted(view.fields.clone(), view.value.clone())
+            };
+        };
+        let mut fields = BTreeMap::from([("x".to_owned(), Value::Int(half))]);
         if view.fields.contains_key("derived") {
             fields.remove("derived");
         }
-        Ok((fields, view.value.clone()))
+        Restored::admitted(fields, view.value.clone())
     }
 }
 

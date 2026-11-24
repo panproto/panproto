@@ -2425,7 +2425,7 @@ impl restrict::ValueLayer for VisibleFieldLayer {
         view: &RefNode,
         fields: Option<&BTreeMap<String, RefValue>>,
         value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), restrict::PutFieldRefusal> {
+    ) -> restrict::Restored {
         NoValueLayer.restore(view, fields, value)
     }
 }

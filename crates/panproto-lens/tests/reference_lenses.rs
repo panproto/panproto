@@ -3028,15 +3028,15 @@ impl ValueLayer for RefusingTablePredicate {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         original_value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Ok((
+    ) -> RefRestored {
+        RefRestored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -3071,15 +3071,15 @@ impl ValueLayer for RefusingTableTransform {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         original_value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Ok((
+    ) -> RefRestored {
+        RefRestored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -3112,13 +3112,19 @@ impl ValueLayer for NonInvertibleTableTransform {
 
     fn restore(
         &self,
-        _: &RefNode,
-        _: Option<&BTreeMap<String, RefValue>>,
+        view: &RefNode,
+        original_fields: Option<&BTreeMap<String, RefValue>>,
         _: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Err(PutFieldRefusal::TransformNotInvertible {
-            field: "x".to_owned(),
-        })
+    ) -> RefRestored {
+        RefRestored {
+            fields: original_fields
+                .cloned()
+                .unwrap_or_else(|| view.fields.clone()),
+            value: view.value.clone(),
+            refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                field: "x".to_owned(),
+            }],
+        }
     }
 }
 
@@ -3162,15 +3168,15 @@ impl ValueLayer for ConditionalGraphPredicate {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         original_value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Ok((
+    ) -> RefRestored {
+        RefRestored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -12073,21 +12079,18 @@ impl ValueLayer for ConditionalDefaultWithResidue {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         _: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+    ) -> RefRestored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
-        }
-        if view.fields.contains_key("hidden") {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "hidden".to_owned(),
-            });
+            return RefRestored::admitted(view.fields.clone(), view.value.clone());
         }
         let baseline = original_fields.unwrap_or(&view.fields);
         let baseline_writes_f = Self::inserts_default(baseline);
         let mut restored = view.fields.clone();
-        if let Some(hidden) = baseline.get("hidden") {
-            restored.insert("hidden".to_owned(), hidden.clone());
-        }
+        match baseline.get("hidden") {
+            Some(hidden) => restored.insert("hidden".to_owned(), hidden.clone()),
+            None => restored.remove("hidden"),
+        };
+        let mut refusals = Vec::new();
         if baseline_writes_f {
             restored.remove(BOUNDED_LENS_FIELD);
         }
@@ -12099,11 +12102,20 @@ impl ValueLayer for ConditionalDefaultWithResidue {
         };
         if (baseline_writes_f || replay_writes_f) && replay_f != view.fields.get(BOUNDED_LENS_FIELD)
         {
-            return Err(PutFieldRefusal::DerivedCellEdited {
+            refusals.push(PutFieldRefusal::DerivedCellEdited {
                 field: BOUNDED_LENS_FIELD.to_owned(),
             });
         }
-        Ok((restored, view.value.clone()))
+        if view.fields.contains_key("hidden") {
+            refusals.push(PutFieldRefusal::TransformNotInvertible {
+                field: "hidden".to_owned(),
+            });
+        }
+        RefRestored {
+            fields: restored,
+            value: view.value.clone(),
+            refusals,
+        }
     }
 }
 
@@ -16951,12 +16963,12 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = fields.remove("new") {
                 fields.insert("old".to_owned(), value);
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -16993,12 +17005,12 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = int(&fields, "a") {
                 fields.insert("a".to_owned(), RefValue::Int(value - 1));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17037,13 +17049,13 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = int(&fields, "b") {
                 fields.remove("b");
                 fields.insert("a".to_owned(), RefValue::Int(value - 1));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17081,13 +17093,13 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = int(&fields, "b") {
                 fields.remove("b");
                 fields.insert("a".to_owned(), RefValue::Int(value - 1));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17122,7 +17134,7 @@ mod transformed_tables {
             view: &RefNode,
             original: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if fields.contains_key("a") {
                 let kept = original
@@ -17131,7 +17143,7 @@ mod transformed_tables {
                     .cloned();
                 fields.insert("a".to_owned(), kept.unwrap_or(RefValue::Int(8)));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::coercion::ValueMap;
 use crate::model::{Graph, Node};
 use crate::restrict::{
-    LayerRefusal, PredicateRefusal, PutFieldRefusal, ValueLayer, ValueLayerSemantics,
+    LayerRefusal, PredicateRefusal, PutFieldRefusal, Restored, ValueLayer, ValueLayerSemantics,
 };
 use crate::value::{Presence, Value};
 
@@ -231,17 +231,15 @@ impl FieldProgram {
     }
 
     /// The replay check: the fields the baseline run or the replay wrote,
-    /// each judged by the last step that wrote it, against the view; the
-    /// first field the replay does not reproduce is refused.
-    fn replay_refusal(
+    /// each judged by the last step that wrote it, against the view. Every
+    /// field the replay does not reproduce is refused, the latest writer
+    /// first.
+    fn replay_refusals(
         &self,
         shown: &BTreeMap<String, Value>,
         baseline: &Run,
         replay: &Run,
-    ) -> Option<PutFieldRefusal> {
-        if replay.fields == *shown {
-            return None;
-        }
+    ) -> Vec<PutFieldRefusal> {
         let mut seen = BTreeSet::new();
         baseline
             .executed
@@ -250,7 +248,7 @@ impl FieldProgram {
             .rev()
             .map(|index| &self.steps[*index])
             .filter(|step| seen.insert(step.written()))
-            .find(|step| replay.fields.get(step.written()) != shown.get(step.written()))
+            .filter(|step| replay.fields.get(step.written()) != shown.get(step.written()))
             .map(|step| {
                 let field = step.written().to_owned();
                 if step.derives() {
@@ -259,6 +257,7 @@ impl FieldProgram {
                     PutFieldRefusal::TransformNotInvertible { field }
                 }
             })
+            .collect()
     }
 }
 
@@ -305,10 +304,11 @@ impl ValueLayer for FieldProgram {
     /// inverse of the step that wrote it, latest step first: a rewrite's
     /// inverse to its own field, a computation's to the field it read when
     /// the view no longer shows that field. The program is replayed on the
-    /// result; a written field the replay does not reproduce is refused, as
-    /// `DerivedCellEdited` when a computation or a default wrote it last and
-    /// as `TransformNotInvertible` otherwise. A replay that refuses is left
-    /// to the get of the restored source. The node's own value is the
+    /// result; every written field the replay does not reproduce is refused,
+    /// as `DerivedCellEdited` when a computation or a default wrote it last
+    /// and as `TransformNotInvertible` otherwise. A baseline run that refuses
+    /// leaves the baseline as it is, and a replay that refuses is left to the
+    /// get of the restored source. The node's own value is the
     /// view's.
     ///
     /// Book anchors: `L-lenses-27`.
@@ -317,24 +317,27 @@ impl ValueLayer for FieldProgram {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
+    ) -> Restored {
         if !self.runs_at(&view.anchor) {
-            return Ok((
+            return Restored::admitted(
                 original_fields
                     .cloned()
                     .unwrap_or_else(|| view.fields.clone()),
                 view.value.clone(),
-            ));
+            );
         }
         let baseline = self.baseline(&view.fields, original_fields);
         let Ok(run) = self.run(&baseline) else {
-            return Ok((baseline, view.value.clone()));
+            return Restored::admitted(baseline, view.value.clone());
         };
         let restored = self.pull_back(&view.fields, baseline, &run);
         let Ok(replay) = self.run(&restored) else {
-            return Ok((restored, view.value.clone()));
+            return Restored::admitted(restored, view.value.clone());
         };
-        self.replay_refusal(&view.fields, &run, &replay)
-            .map_or_else(|| Ok((restored, view.value.clone())), Err)
+        Restored {
+            refusals: self.replay_refusals(&view.fields, &run, &replay),
+            fields: restored,
+            value: view.value.clone(),
+        }
     }
 }

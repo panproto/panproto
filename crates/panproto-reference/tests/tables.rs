@@ -124,25 +124,23 @@ impl panproto_reference::restrict::ValueLayer for Doubling {
         view: &panproto_reference::model::Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<panproto_reference::value::Presence>>,
-    ) -> Result<
-        (
-            BTreeMap<String, Value>,
-            Option<panproto_reference::value::Presence>,
-        ),
-        panproto_reference::restrict::PutFieldRefusal,
-    > {
-        let mut fields = view.fields.clone();
-        if let Some(Value::Int(a)) = fields.get("a") {
-            if a % 2 != 0 {
-                return Err(
+    ) -> panproto_reference::restrict::Restored {
+        let mut restored = panproto_reference::restrict::Restored::admitted(
+            view.fields.clone(),
+            view.value.clone(),
+        );
+        if let Some(Value::Int(a)) = view.fields.get("a") {
+            if a % 2 == 0 {
+                restored.fields.insert("a".into(), Value::Int(a / 2));
+            } else {
+                restored.refusals.push(
                     panproto_reference::restrict::PutFieldRefusal::TransformNotInvertible {
                         field: "a".into(),
                     },
                 );
             }
-            fields.insert("a".into(), Value::Int(a / 2));
         }
-        Ok((fields, view.value.clone()))
+        restored
     }
 }
 

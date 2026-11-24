@@ -1083,22 +1083,20 @@ fn check_and_restore(
 ) -> Result<FInstance, Vec<PutDomainError>> {
     let mut found = id_collisions(view, complement);
     found.extend(synthesized_edits(view, complement));
-    let mut restored = None;
-    match restore_with_plan(lens, view, complement, plan) {
-        Ok(source) => {
-            found.extend(forward_stability(lens, view, complement, &source, plan));
-            found.extend(schema_violations(
-                &source,
-                &lens.src_schema,
-                source_protocol,
-            ));
-            restored = Some(source);
-        }
-        Err(errors) => found.extend(errors),
-    }
+    let Some(restored) = restore_with_plan(lens, view, complement, plan) else {
+        return Err(Vec::new());
+    };
+    found.extend(next_get_violations(view, complement, &restored, plan));
+    found.extend(replay_violations(lens, view, &restored, plan));
+    found.extend(schema_violations(
+        &restored.source,
+        &lens.src_schema,
+        source_protocol,
+    ));
+    found.extend(restored.errors);
     sort_violations(&mut found);
     if found.is_empty() {
-        restored.ok_or_else(Vec::new)
+        Ok(restored.source)
     } else {
         Err(found)
     }
@@ -1389,48 +1387,91 @@ fn compile(lens: &Lens, protocols: BoundaryProtocols<'_>) -> Result<RestrictPlan
     )?)
 }
 
+/// The restorable counterfactual of a table view: what put restores of it,
+/// whatever violations the view has.
+struct Restoration {
+    /// The restored source, without the view rows that have no single source
+    /// table (and their pairs) and the view pairs that have no source pair.
+    source: FInstance,
+    /// The operations each restored view row's transforms executed on its
+    /// baseline, or `None` where they refuse it.
+    baseline: BTreeMap<RowId, Option<Vec<FieldTransform>>>,
+    /// The violations that leave a row without a source table or a pair
+    /// without a source pair, and the edits of cells with no writer.
+    errors: Vec<PutDomainError>,
+}
+
+/// Restore `view` by the baseline-and-pullback rule; `None` for a plan
+/// without a table functor.
+///
+/// A row whose transforms refuse its baseline keeps its baseline cells: the
+/// run executed no operation, so there is none to carry an edit back
+/// through.
 fn restore_with_plan(
     lens: &Lens,
     view: &FInstance,
     complement: &TableComplement,
     plan: &RestrictPlan,
-) -> Result<FInstance, Vec<PutDomainError>> {
-    let Some(boundary) = &plan.boundary else {
-        return Err(Vec::new());
-    };
-    let (Some(functor), Some(cells)) = (&boundary.table, &boundary.cells) else {
-        return Err(Vec::new());
-    };
+) -> Option<Restoration> {
+    let boundary = plan.boundary.as_ref()?;
+    let (functor, cells) = (boundary.table.as_ref()?, boundary.cells.as_ref()?);
     let (mut source, mut errors) = restore_rows(lens, view, complement, functor, cells);
-
     restore_view_pairs(view, complement, plan, functor, &mut source, &mut errors);
     restore_dropped_pairs(complement, &mut source);
 
-    if !errors.is_empty() {
-        return Err(errors);
+    let reference = source.clone();
+    let mut baseline = BTreeMap::new();
+    for id in restored_rows(view, &source, &errors) {
+        let run = baseline_run(lens, &reference, plan, id);
+        if let Some((trace, shown)) = &run {
+            let inserted_through_inverses = is_inserted_row(complement, id)
+                && reference
+                    .table_of(id)
+                    .is_some_and(|table| !lens.compiled.value_transforms(table).is_empty());
+            if !inserted_through_inverses {
+                errors.extend(pull_changed_row(
+                    view, id, shown, functor, cells, trace, &mut source,
+                ));
+            }
+        }
+        baseline.insert(id, run.map(|(trace, _)| trace.operations));
     }
+    Some(Restoration {
+        source,
+        baseline,
+        errors,
+    })
+}
 
-    let baseline_view = match functor_restrict_finite_with_plan(&source, plan) {
-        Ok((baseline, _)) => baseline,
-        Err(error) => return Err(refusal_from_restrict(error)),
-    };
-    let traces = match table_transform_traces(lens, &source, &baseline_view) {
-        Ok(traces) => traces,
-        Err(error) => return Err(refusal_from_restrict(error)),
-    };
-    errors.extend(pull_changed_rows(
-        view,
-        &baseline_view,
-        functor,
-        cells,
-        &traces,
-        &mut source,
-    ));
-    if errors.is_empty() {
-        Ok(source)
-    } else {
-        Err(errors)
-    }
+/// The view rows `source` restores: those with a single source table.
+fn restored_rows(view: &FInstance, source: &FInstance, errors: &[PutDomainError]) -> Vec<RowId> {
+    let undetermined: BTreeSet<RowId> = errors
+        .iter()
+        .filter_map(|error| match error {
+            PutDomainError::AmbiguousReverseAnchor {
+                elem: ViewRef::Row(id),
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    view.row_ids()
+        .into_iter()
+        .filter(|id| source.row(*id).is_some() && !undetermined.contains(id))
+        .collect()
+}
+
+/// The baseline run of a row: what its transforms executed, and the view
+/// cells they give; `None` where they refuse the baseline.
+fn baseline_run(
+    lens: &Lens,
+    baseline: &FInstance,
+    plan: &RestrictPlan,
+    id: RowId,
+) -> Option<(TransformTrace, Row)> {
+    let trace = table_transform_trace(lens, baseline, id).ok()?;
+    let shown = table_row_outcome(baseline, plan, id)?.ok()?;
+    Some((trace, shown))
 }
 
 /// Whether a view row is newly inserted rather than a source row: its id is
@@ -1559,106 +1600,68 @@ fn restore_rows(
     (source, errors)
 }
 
-fn pull_changed_rows(
+/// Pull the changed cells of one view row back through the operations its
+/// baseline run executed.
+///
+/// Each changed cell is written to its effective writer, a column of the
+/// row's source table, where the executed operations carry an edit of that
+/// column back. A changed cell with no effective writer is derived.
+fn pull_changed_row(
     view: &FInstance,
-    baseline_view: &FInstance,
+    id: RowId,
+    baseline_shown: &Row,
     functor: &panproto_inst::EntityFunctor,
     cells: &panproto_inst::CellPlan,
-    traces: &BTreeMap<RowId, Vec<FieldTransform>>,
+    trace: &TransformTrace,
     source: &mut FInstance,
 ) -> Vec<PutDomainError> {
     let mut errors = Vec::new();
-    for id in view.row_ids() {
-        let (Some(view_row), Some(baseline_row), Some(source_table)) = (
-            view.row(id),
-            baseline_view.row(id),
-            source.table_of(id).cloned(),
-        ) else {
+    let (Some(view_row), Some(source_table)) = (view.row(id), source.table_of(id).cloned()) else {
+        return errors;
+    };
+    if rows_equivalent_for_shape(view_row, baseline_shown) {
+        return errors;
+    }
+    let columns = functor.source().columns(&source_table);
+    let fates = cells
+        .fates
+        .get(&source_table)
+        .map_or(&[][..], Vec::as_slice);
+    let mut shown = trace.fields.clone();
+    let mut removed = Vec::new();
+    for field in differing_fields(view_row, baseline_shown) {
+        let writer = cell_writer(fates, &field).filter(|writer| columns.contains_key(writer));
+        let Some(writer) = writer else {
+            errors.push(PutDomainError::DerivedCellEdited {
+                elem: ViewRef::Row(id),
+                field,
+            });
             continue;
         };
-        if rows_equivalent_for_shape(view_row, baseline_row) {
+        if !carries_edit(&trace.operations, &writer) {
             continue;
         }
-        let columns = functor.source().columns(&source_table);
-        let fates = cells
-            .fates
-            .get(&source_table)
-            .map_or(&[][..], Vec::as_slice);
-        let source_columns: BTreeSet<String> = columns.keys().cloned().collect();
-        let differing = differing_fields(view_row, baseline_row);
-        for field in &differing {
-            // The effective writer is a column of the row's source table:
-            // a cell whose writer the source lacks is derived, whatever the
-            // row's transforms would make of that name.
-            let writer = cell_writer(fates, field).filter(|writer| source_columns.contains(writer));
-            if let Some(error) = cell_edit_obstruction(
-                traces.get(&id).map_or(&[], Vec::as_slice),
-                id,
-                field.clone(),
-                writer.as_deref(),
-            ) {
-                errors.push(error);
+        match view_row.get(&field) {
+            Some(value) => {
+                shown.insert(writer, value.clone());
+            }
+            None => {
+                shown.remove(&writer);
+                removed.push(writer);
             }
         }
-        let removed: Vec<String> = differing
-            .into_iter()
-            .filter(|field| !view_row.contains_key(field))
-            .collect();
-        if let Some(row) = source.row_mut(id) {
-            pull_row_edits(
-                &source_table,
-                view_row,
-                row,
-                &source_columns,
-                fates,
-                PullRowOptions {
-                    removed_targets: &removed,
-                    trace: traces.get(&id).map_or(&[], Vec::as_slice),
-                },
-            );
+    }
+    if let Some(row) = source.row_mut(id) {
+        let mut node = panproto_inst::Node::new(id.0, source_table);
+        node.extra_fields = std::mem::take(row);
+        for writer in &removed {
+            node.extra_fields.remove(writer);
         }
+        propagate_field_differences(&mut node, &shown, &trace.operations, Some(&trace.fields));
+        *row = node.extra_fields;
+        row.retain(|key, _| columns.contains_key(key));
     }
     errors
-}
-
-#[derive(Clone, Copy)]
-struct PullRowOptions<'a> {
-    removed_targets: &'a [String],
-    trace: &'a [FieldTransform],
-}
-
-fn pull_row_edits(
-    source_table: &Name,
-    view_row: &Row,
-    source_row: &mut Row,
-    columns: &BTreeSet<String>,
-    fates: &[CellFate],
-    options: PullRowOptions<'_>,
-) {
-    let mut post_transform = source_row.clone();
-    for target in options.removed_targets {
-        if let Some(writer) = cell_writer(fates, target) {
-            post_transform.remove(&writer);
-            source_row.remove(&writer);
-        }
-    }
-    for (target, value) in view_row {
-        if let Some(writer) = cell_writer(fates, target) {
-            post_transform.insert(writer, value.clone());
-        }
-    }
-    let transforms = options.trace;
-    let outputs = transform_outputs(transforms);
-    for (key, value) in &post_transform {
-        if columns.contains(key) && !outputs.contains(key) {
-            source_row.insert(key.clone(), value.clone());
-        }
-    }
-    let mut node = panproto_inst::Node::new(0, source_table.clone());
-    node.extra_fields = std::mem::take(source_row);
-    propagate_view_edits_through_inverse(&mut node, &post_transform, transforms);
-    *source_row = node.extra_fields;
-    source_row.retain(|key, _| columns.contains(key));
 }
 
 fn cell_writer(fates: &[CellFate], target: &str) -> Option<String> {
@@ -1673,28 +1676,6 @@ fn cell_writer(fates: &[CellFate], target: &str) -> Option<String> {
         CellFate::Drop(source) | CellFate::Rename(source, _) => source == target,
     });
     (!displaced).then(|| target.to_owned())
-}
-
-fn transform_outputs(transforms: &[FieldTransform]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for transform in transforms {
-        match transform {
-            FieldTransform::RenameField { new_key, .. } => {
-                out.insert(new_key.clone());
-            }
-            FieldTransform::AddField { key, .. } | FieldTransform::ApplyExpr { key, .. } => {
-                out.insert(key.clone());
-            }
-            FieldTransform::ComputeField { target_key, .. } => {
-                out.insert(target_key.clone());
-            }
-            FieldTransform::PathTransform { path, inner } if path.is_empty() => {
-                out.extend(transform_outputs(std::slice::from_ref(inner)));
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 fn restore_view_pairs(
@@ -1817,263 +1798,179 @@ fn synthesized_edits(view: &FInstance, complement: &TableComplement) -> Vec<PutD
         .collect()
 }
 
-fn forward_stability(
-    lens: &Lens,
+/// Clause 5: get of the restored source, run once. When it returns, a
+/// restored view row it does not keep is `SurvivalPredicateFails` and a
+/// restored view pair it does not give is `UnrepresentableViewEdge`; when it
+/// refuses, its refusal is the clause's only report.
+fn next_get_violations(
     view: &FInstance,
     complement: &TableComplement,
-    source: &FInstance,
+    restored: &Restoration,
     plan: &RestrictPlan,
 ) -> Vec<PutDomainError> {
-    let regenerated = match functor_restrict_finite_with_plan(source, plan) {
-        Ok((regenerated, _)) => regenerated,
-        Err(error) => return refusal_from_restrict(error),
+    let next = match functor_restrict_finite_located(&restored.source, plan) {
+        Ok((next, _)) => next,
+        Err(refusal) => return vec![next_get_refusal(refusal)],
     };
-    let mut found = Vec::new();
-    let mut traces = if let Some(boundary) = &plan.boundary
-        && let (Some(functor), Some(cells)) = (&boundary.table, &boundary.cells)
-    {
-        let (mut baseline, mut errors) = restore_rows(lens, view, complement, functor, cells);
-        restore_view_pairs(view, complement, plan, functor, &mut baseline, &mut errors);
-        restore_dropped_pairs(complement, &mut baseline);
-        if !errors.is_empty() {
-            return errors;
-        }
-        let baseline_view = match functor_restrict_finite_with_plan(&baseline, plan) {
-            Ok((view, _)) => view,
-            Err(error) => return refusal_from_restrict(error),
-        };
-        match table_transform_traces(lens, &baseline, &baseline_view) {
-            Ok(traces) => traces,
-            Err(error) => return refusal_from_restrict(error),
-        }
-    } else {
-        BTreeMap::new()
-    };
-    match table_transform_traces(lens, source, &regenerated) {
-        Ok(replayed) => {
-            for (id, trace) in replayed {
-                traces.entry(id).or_default().extend(trace);
-            }
-        }
-        Err(error) => return refusal_from_restrict(error),
-    }
-    for id in view.row_ids() {
-        let Some(expected) = view.row(id) else {
-            continue;
-        };
-        let Some(actual) = regenerated.row(id) else {
-            found.push(PutDomainError::SurvivalPredicateFails {
-                elem: ViewRef::Row(id),
-            });
-            continue;
-        };
-        if rows_equivalent_for_shape(expected, actual) {
-            continue;
-        }
-        let source_table = source.table_of(id);
-        let fates = source_table
-            .and_then(|table| plan.boundary.as_ref()?.cells.as_ref()?.fates.get(table))
-            .map_or(&[][..], Vec::as_slice);
-        let source_columns = source_table.and_then(|table| {
-            let functor = plan.boundary.as_ref()?.table.as_ref()?;
-            Some(functor.source().columns(table))
-        });
-        for field in differing_fields(expected, actual) {
-            let writer = cell_writer(fates, &field);
-            let writes_a_source_column = writer.as_ref().is_some_and(|writer| {
-                source_columns.is_some_and(|columns| columns.contains_key(writer))
-            });
-            found.push(classify_cell_edit(
-                traces.get(&id).map_or(&[], Vec::as_slice),
-                id,
-                field,
-                writer.as_deref(),
-                writes_a_source_column,
-            ));
-        }
-    }
+    let mut found: Vec<PutDomainError> = restored
+        .baseline
+        .keys()
+        .filter(|id| next.row(**id).is_none())
+        .map(|&id| PutDomainError::SurvivalPredicateFails {
+            elem: ViewRef::Row(id),
+        })
+        .collect();
     for (edge, src, tgt) in view.all_pairs() {
-        if !regenerated.contains_pair(&edge, src, tgt)
+        if restored.baseline.contains_key(&src)
+            && restored.baseline.contains_key(&tgt)
+            && !next.contains_pair(&edge, src, tgt)
             && !complement
                 .synthesized_fk_pairs
                 .contains(&(edge.clone(), src, tgt))
         {
-            found.push(PutDomainError::UnrepresentableViewEdge {
-                elem: ViewRef::Pair { edge, src, tgt },
+            let elem = ViewRef::Pair { edge, src, tgt };
+            let structural = restored.errors.iter().any(|error| {
+                matches!(
+                    error,
+                    PutDomainError::ContractedEdgeInserted { elem: found }
+                        | PutDomainError::UnrepresentableViewEdge { elem: found } if *found == elem
+                )
             });
+            if !structural {
+                found.push(PutDomainError::UnrepresentableViewEdge { elem });
+            }
         }
     }
     found
 }
 
-/// Trace the genuine source rows that survived this forward execution.
-fn table_transform_traces(
+/// Clause 6: the transforms replayed at each restored view row, whatever
+/// get makes of the restored source, and compared with the view.
+///
+/// A row whose transforms refuse the restored source has no replay to
+/// compare: when get keeps that row the refusal is clause 5's, and when it
+/// does not the row is already refused.
+fn replay_violations(
     lens: &Lens,
-    source: &FInstance,
-    forward: &FInstance,
-) -> Result<BTreeMap<RowId, Vec<FieldTransform>>, RestrictError> {
-    let mut traces = BTreeMap::new();
-    for id in forward.row_ids() {
-        let (Some(table), Some(row)) = (source.table_of(id), source.row(id)) else {
+    view: &FInstance,
+    restored: &Restoration,
+    plan: &RestrictPlan,
+) -> Vec<PutDomainError> {
+    let source = &restored.source;
+    let mut found = Vec::new();
+    for (&id, baseline) in &restored.baseline {
+        let (Some(shown), Some(Ok(replayed)), Ok(trace), Some(table)) = (
+            view.row(id),
+            table_row_outcome(source, plan, id),
+            table_transform_trace(lens, source, id),
+            source.table_of(id),
+        ) else {
             continue;
         };
-        let transforms = lens.compiled.value_transforms(table);
-        if transforms.is_empty() {
+        if rows_equivalent_for_shape(shown, &replayed) {
             continue;
         }
-        let mut node = panproto_inst::Node::new(id.0, table.clone());
-        node.extra_fields.clone_from(row);
+        let mut operations = baseline.clone().unwrap_or_default();
+        operations.extend(trace.operations);
+        let boundary = plan.boundary.as_ref();
+        let fates = boundary
+            .and_then(|boundary| boundary.cells.as_ref()?.fates.get(table))
+            .map_or(&[][..], Vec::as_slice);
+        let columns =
+            boundary.and_then(|boundary| Some(boundary.table.as_ref()?.source().columns(table)));
+        for field in differing_fields(shown, &replayed) {
+            let writer = cell_writer(fates, &field)
+                .filter(|writer| columns.is_some_and(|columns| columns.contains_key(writer)));
+            found.push(cell_refusal(&operations, id, field, writer.as_deref()));
+        }
+    }
+    found
+}
+
+/// The transforms of row `id` run on `source` as get runs them: the
+/// operations that executed, and the cells they give before the cell fates
+/// place them.
+fn table_transform_trace(
+    lens: &Lens,
+    source: &FInstance,
+    id: RowId,
+) -> Result<TransformTrace, RestrictError> {
+    let (Some(table), Some(row)) = (source.table_of(id), source.row(id)) else {
+        return Ok(TransformTrace::default());
+    };
+    let mut node = panproto_inst::Node::new(id.0, table.clone());
+    node.extra_fields.clone_from(row);
+    let transforms = lens.compiled.value_transforms(table);
+    let mut operations = Vec::new();
+    if !transforms.is_empty() {
         let ctx = panproto_inst::TransformContext::for_table(
             Some(&lens.src_schema),
             source,
             id,
             &transforms,
         );
-        let trace = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)
-            .map_err(|error| RestrictError::At {
-                key: panproto_inst::segment::ErrorKey {
-                    stage: 0,
-                    id: id.0,
-                    id2: 0,
-                    kind: error.kind_index(),
-                },
-                error: Box::new(error),
-            })?;
-        traces.insert(id, trace);
+        operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?;
     }
-    Ok(traces)
+    Ok(TransformTrace {
+        operations,
+        fields: node.extra_fields,
+        value: node.value,
+    })
 }
 
-/// The refusal for a view cell that the regenerated view does not
-/// reproduce. The last transform the row's trace applies to the cell's
-/// writer decides; with none, an edit that reaches a source column but does
-/// not survive the forward transforms is `TransformNotInvertible`, and any
-/// other is `DerivedCellEdited`.
-fn classify_cell_edit(
-    transforms: &[FieldTransform],
+/// The last operation of a trace to write or erase the field `key`.
+fn last_writer<'a>(
+    operations: &'a [FieldTransform],
+    key: &'a str,
+) -> Option<&'a FieldTransform> {
+    let key_only = Row::from([(key.to_owned(), Value::Null)]);
+    transformed_coordinates(operations, &key_only, &key_only)
+        .into_iter()
+        .rev()
+        .find(|(coordinate, _)| *coordinate == TransformCoordinate::Field(key))
+        .map(|(_, transform)| {
+            operations
+                .iter()
+                .find(|operation| std::ptr::eq(*operation, transform))
+                .unwrap_or(transform)
+        })
+}
+
+/// Whether the executed operations carry an edit of the field `key` back:
+/// the last one to write or erase it moves a value or has an inverse, or
+/// none touches it.
+fn carries_edit(operations: &[FieldTransform], key: &str) -> bool {
+    match last_writer(operations, key) {
+        None | Some(FieldTransform::RenameField { .. }) => true,
+        Some(
+            FieldTransform::ApplyExpr { inverse, .. }
+            | FieldTransform::ComputeField { inverse, .. },
+        ) => inverse.is_some(),
+        Some(_) => false,
+    }
+}
+
+/// The refusal of a view cell the replay does not reproduce. A cell with no
+/// effective writer is derived, and so is one a computation or a default
+/// wrote last; any other is one no inverse reaches.
+fn cell_refusal(
+    operations: &[FieldTransform],
     id: RowId,
-    target: String,
+    field: String,
     writer: Option<&str>,
-    writes_a_source_column: bool,
 ) -> PutDomainError {
-    let key = writer.unwrap_or(&target);
-    for transform in transforms.iter().rev() {
-        match transform {
-            FieldTransform::ApplyExpr {
-                key: output,
-                inverse,
-                ..
-            } if output == key => {
-                return if inverse.is_some() {
-                    PutDomainError::DerivedCellEdited {
-                        elem: ViewRef::Row(id),
-                        field: target,
-                    }
-                } else {
-                    PutDomainError::TransformNotInvertible {
-                        elem: ViewRef::Row(id),
-                        field: target,
-                    }
-                };
-            }
-            FieldTransform::AddField { key: output, .. } if output == key => {
-                return PutDomainError::DerivedCellEdited {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                };
-            }
-            FieldTransform::ComputeField { target_key, .. } if target_key == key => {
-                return PutDomainError::DerivedCellEdited {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                };
-            }
-            FieldTransform::DropField { key: erased } if erased == key => {
-                return PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                };
-            }
-            FieldTransform::KeepFields { keys } if !keys.iter().any(|kept| kept == key) => {
-                return PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                };
-            }
-            FieldTransform::RenameField { new_key, .. } if new_key == key => break,
-            _ => {}
-        }
-    }
-    if writes_a_source_column {
-        PutDomainError::TransformNotInvertible {
-            elem: ViewRef::Row(id),
-            field: target,
-        }
+    let elem = ViewRef::Row(id);
+    let derived = writer.is_none_or(|writer| {
+        matches!(
+            last_writer(operations, writer),
+            Some(FieldTransform::AddField { .. } | FieldTransform::ComputeField { .. })
+        )
+    });
+    if derived {
+        PutDomainError::DerivedCellEdited { elem, field }
     } else {
-        PutDomainError::DerivedCellEdited {
-            elem: ViewRef::Row(id),
-            field: target,
-        }
+        PutDomainError::TransformNotInvertible { elem, field }
     }
-}
-
-fn cell_edit_obstruction(
-    transforms: &[FieldTransform],
-    id: RowId,
-    target: String,
-    writer: Option<&str>,
-) -> Option<PutDomainError> {
-    let Some(writer) = writer else {
-        return Some(PutDomainError::DerivedCellEdited {
-            elem: ViewRef::Row(id),
-            field: target,
-        });
-    };
-    for transform in transforms.iter().rev() {
-        match transform {
-            FieldTransform::AddField { key, .. } if key == writer => {
-                return Some(PutDomainError::DerivedCellEdited {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                });
-            }
-            FieldTransform::ComputeField {
-                target_key,
-                inverse,
-                ..
-            } if target_key == writer => {
-                return inverse
-                    .is_none()
-                    .then_some(PutDomainError::DerivedCellEdited {
-                        elem: ViewRef::Row(id),
-                        field: target,
-                    });
-            }
-            FieldTransform::ApplyExpr { key, inverse, .. } if key == writer => {
-                return inverse
-                    .is_none()
-                    .then_some(PutDomainError::TransformNotInvertible {
-                        elem: ViewRef::Row(id),
-                        field: target,
-                    });
-            }
-            FieldTransform::DropField { key } if key == writer => {
-                return Some(PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                });
-            }
-            FieldTransform::KeepFields { keys } if !keys.iter().any(|kept| kept == writer) => {
-                return Some(PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Row(id),
-                    field: target,
-                });
-            }
-            FieldTransform::RenameField { new_key, .. } if new_key == writer => return None,
-            _ => {}
-        }
-    }
-    None
 }
 
 fn schema_violations(
@@ -2158,49 +2055,43 @@ fn key_refusal(
     }
 }
 
-fn refusal_from_restrict(error: RestrictError) -> Vec<PutDomainError> {
-    let (error, location) = match error {
-        RestrictError::At { key, error } => (*error, Some(RowId(key.id))),
-        other => (other, None),
-    };
-    match error {
-        RestrictError::SurvivalPredicateFailed { node, source } => {
-            let refusal = match source {
-                panproto_expr::ExprError::TypeError { expected, got } if expected == "bool" => {
-                    PredicateRefusal::NotBoolean { got }
-                }
-                other => PredicateRefusal::EvaluationFailed {
-                    message: other.to_string(),
-                },
-            };
-            vec![PutDomainError::SurvivalPredicateRefused {
-                elem: ViewRef::Row(RowId(node)),
-                refusal,
-            }]
-        }
-        RestrictError::ValueNotExpressible {
-            node,
-            field,
-            value_type,
-        } => vec![PutDomainError::SurvivalPredicateRefused {
-            elem: ViewRef::Row(RowId(node)),
-            refusal: PredicateRefusal::ValueNotExpressible { field, value_type },
-        }],
-        RestrictError::FieldTransformFailed { source, .. } => {
-            vec![PutDomainError::SurvivalPredicateRefused {
-                elem: ViewRef::Row(location.unwrap_or(RowId(0))),
-                refusal: PredicateRefusal::EvaluationFailed {
-                    message: source.to_string(),
-                },
-            }]
-        }
-        other => vec![PutDomainError::SurvivalPredicateRefused {
-            elem: ViewRef::Row(location.unwrap_or(RowId(0))),
-            refusal: PredicateRefusal::EvaluationFailed {
+/// The clause-5 refusal of a view whose restored source get refuses, at the
+/// element the refusal arose at: a row, or a pair at the pair stage.
+fn next_get_refusal(refusal: TableRefusal) -> PutDomainError {
+    let elem = refusal.element.unwrap_or(ViewRef::Row(RowId(0)));
+    let refusal = match refusal.error.unlocated() {
+        RestrictError::SurvivalPredicateFailed { source, .. } => match source {
+            panproto_expr::ExprError::TypeError { expected, got } if expected == "bool" => {
+                PredicateRefusal::NotBoolean { got: got.clone() }
+            }
+            other => PredicateRefusal::EvaluationFailed {
                 message: other.to_string(),
             },
-        }],
-    }
+        },
+        RestrictError::AmbiguousChildField { field, .. } => {
+            PredicateRefusal::AmbiguousChildField {
+                field: field.clone(),
+            }
+        }
+        RestrictError::StructuralChildNotATree { field, .. } => {
+            PredicateRefusal::StructuralChildNotATree {
+                field: field.clone(),
+            }
+        }
+        RestrictError::ValueNotExpressible {
+            field, value_type, ..
+        } => PredicateRefusal::ValueNotExpressible {
+            field: field.clone(),
+            value_type: value_type.clone(),
+        },
+        RestrictError::FieldTransformFailed { source, .. } => PredicateRefusal::EvaluationFailed {
+            message: source.to_string(),
+        },
+        other => PredicateRefusal::EvaluationFailed {
+            message: other.to_string(),
+        },
+    };
+    PutDomainError::SurvivalPredicateRefused { elem, refusal }
 }
 
 pub(crate) fn rows_equivalent_for_shape(left: &Row, right: &Row) -> bool {

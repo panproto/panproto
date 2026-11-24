@@ -13,13 +13,15 @@ use crate::model::{GEdge, Graph, Name, Node, SEdge};
 use crate::pages::representation::canonical::{ComplementShape, IdentityEnvelope};
 use crate::restrict::{
     Complement, EdgeFate, PairResolution, Plan, PlanError, PutFieldRefusal, SynthKey, ValueLayer,
-    is_fan_kind, map_back, reverse_anchor,
+    is_fan_kind, is_fan_node, map_back, reverse_anchor,
 };
 use crate::schema::{KeyRole, Schema};
 use crate::value::{Presence, Value};
 
 const SCHEMA_CONTEXT: &str = "panproto 2026-09 schema identity v2";
 const LENS_CONTEXT: &str = "panproto 2026-09 compiled lens identity v1";
+/// The label of a node's own value in a put-domain report.
+const OWN_VALUE: &str = "__value__";
 const GRAPH_COMPLEMENT_FORMAT_VERSION: u16 = 1;
 
 /// The exact durable identity of a graph or tree complement made by a lens.
@@ -191,51 +193,6 @@ impl<'a> GraphLens<'a> {
     ) -> &BTreeMap<Name, crate::validation::Semantics> {
         &self.constraint_semantics
     }
-}
-
-/// The part of `view` that put can restore given the clause (3) and (4)
-/// violations `structural`: without each node with no single source anchor,
-/// its incident edges, and each edge with no single source label.
-fn restorable_part(view: &Graph, structural: &[PutDomainError]) -> Graph {
-    let mut restorable = view.clone();
-    for violation in structural {
-        match violation {
-            PutDomainError::AmbiguousReverseAnchor {
-                elem: ViewRef::Node(id),
-                ..
-            } => {
-                restorable.nodes.remove(id);
-                restorable
-                    .edges
-                    .retain(|_, edge| edge.src != *id && edge.tgt != *id);
-            }
-            PutDomainError::UnrepresentableViewEdge {
-                elem: ViewRef::Edge(id),
-            }
-            | PutDomainError::ContractedEdgeInserted {
-                elem: ViewRef::Edge(id),
-            } => {
-                restorable.edges.remove(id);
-            }
-            _ => {}
-        }
-    }
-    restorable
-}
-
-/// Whether a violation is one of the clauses read on the restored source:
-/// (5) to (8), and the field clauses of (6).
-const fn reads_the_restored_source(violation: &PutDomainError) -> bool {
-    matches!(
-        violation,
-        PutDomainError::SurvivalPredicateFails { .. }
-            | PutDomainError::SurvivalPredicateRefused { .. }
-            | PutDomainError::DerivedCellEdited { .. }
-            | PutDomainError::TransformNotInvertible { .. }
-            | PutDomainError::DuplicateKey { .. }
-            | PutDomainError::MissingRequiredCell { .. }
-            | PutDomainError::MalformedFan { .. }
-    )
 }
 
 /// A view node or edge reusing the id of a dropped source node or edge.
@@ -691,21 +648,21 @@ impl GraphLens<'_> {
 
     /// Restoration and every put-domain violation.
     ///
-    /// Clauses (1) `IdCollision` and (2) `SynthesizedEdited` read the view
-    /// and complement alone and always run. Clauses (3) and (4) map every
-    /// view edge and node back. The clauses read on the restored source,
-    /// (5) to (8), run only when (3) and (4) report nothing, since only then
-    /// is there a restored source; a view node whose id collides with a
-    /// dropped node is restored in that node's place.
+    /// Clauses (1) to (4) read the view and the complement. The clauses read
+    /// on the restored source, (5) to (9), read the restorable
+    /// counterfactual: the restored source without the view nodes that have
+    /// no single source anchor, their incident edges, and the view edges
+    /// that have no single source label. A view node whose id collides with
+    /// a dropped node is restored in that node's place, and a view node with
+    /// refused fields is restored with the fields its layer gives it.
     pub(super) fn restore_unchecked(
         &self,
         view: &Graph,
         c: &Complement,
     ) -> Result<Graph, Vec<PutDomainError>> {
         let mut errs = id_collisions(view, c);
-        let mut structural = Vec::new();
-        let mut field_refusals = Vec::new();
         let mut anchors: BTreeMap<u32, Name> = BTreeMap::new();
+        let mut undetermined = BTreeSet::new();
         let mut out = Graph::default();
         for (id, n) in view
             .nodes
@@ -716,10 +673,13 @@ impl GraphLens<'_> {
                 Ok(a) => {
                     anchors.insert(*id, a);
                 }
-                Err(candidates) => structural.push(PutDomainError::AmbiguousReverseAnchor {
-                    elem: ViewRef::Node(*id),
-                    candidates,
-                }),
+                Err(candidates) => {
+                    undetermined.insert(*id);
+                    errs.push(PutDomainError::AmbiguousReverseAnchor {
+                        elem: ViewRef::Node(*id),
+                        candidates,
+                    });
+                }
             }
         }
         let anchor_of = |n: u32| {
@@ -729,29 +689,22 @@ impl GraphLens<'_> {
                 .or_else(|| c.dropped_nodes.get(&n).map(|x| x.anchor.clone()))
         };
         errs.extend(self.synth_violations(view, c, &anchor_of));
-        for (id, n) in view
-            .nodes
-            .iter()
-            .filter(|(i, _)| !c.synthesized_nodes.contains_key(i))
-        {
-            match self
-                .vl
-                .restore(n, c.original_fields.get(id), c.original_values.get(id))
-            {
-                Ok((fields, value)) => {
-                    let anchor = anchors.get(id).cloned().unwrap_or_else(|| n.anchor.clone());
-                    out.nodes.insert(
-                        *id,
-                        Node {
-                            anchor,
-                            value,
-                            fields,
-                            ..n.clone()
-                        },
-                    );
-                }
-                Err(refusal) => field_refusals.push(field_refusal(ViewRef::Node(*id), refusal)),
+        let mut refusals = BTreeMap::new();
+        for (id, anchor) in &anchors {
+            let n = &view.nodes[id];
+            let mut node = Node {
+                anchor: anchor.clone(),
+                ..n.clone()
+            };
+            if !is_fan_node(view, *id) {
+                let restored =
+                    self.vl
+                        .restore(n, c.original_fields.get(id), c.original_values.get(id));
+                node.fields = restored.fields;
+                node.value = restored.value;
+                refusals.insert(*id, restored.refusals);
             }
+            out.nodes.insert(*id, node);
         }
         for (id, e) in view
             .edges
@@ -759,17 +712,18 @@ impl GraphLens<'_> {
             .filter(|(i, _)| !c.synthesized_edges.contains_key(i))
         {
             match self.edge_label(c, view, *id, e, &anchor_of) {
-                Ok(label) => {
+                Ok(label) if anchors.contains_key(&e.src) && anchors.contains_key(&e.tgt) => {
                     out.edges.insert(*id, GEdge { label, ..e.clone() });
                 }
-                Err(err) => structural.push(err),
+                Ok(_) => {}
+                Err(err) => errs.push(err),
             }
         }
         let removed: BTreeSet<u32> = c
             .dropped_edges
             .values()
             .flat_map(|e| [e.src, e.tgt])
-            .filter(|n| !c.dropped_nodes.contains_key(n) && !view.nodes.contains_key(n))
+            .filter(|n| !c.dropped_nodes.contains_key(n) && !anchors.contains_key(n))
             .collect();
         for (id, n) in &c.dropped_nodes {
             out.nodes.entry(*id).or_insert_with(|| n.clone());
@@ -779,78 +733,76 @@ impl GraphLens<'_> {
                 out.edges.entry(*id).or_insert_with(|| e.clone());
             }
         }
-        if structural.is_empty() {
-            errs.extend(field_refusals);
-            errs.extend(self.source_violations(view, c, &out));
-            errs.extend(self.hidden_by_the_next_get(view, c, &out));
-        } else {
-            // The clauses read on the restored source run on the restorable
-            // part: the view without each node with no single source anchor
-            // (and its incident edges) and without each edge that maps back
-            // to no single source label.
-            let restorable = restorable_part(view, &structural);
-            errs.extend(structural);
-            if let Err(again) = self.restore_unchecked(&restorable, c) {
-                errs.extend(again.into_iter().filter(reads_the_restored_source));
-            }
-        }
+        let restored: BTreeSet<u32> = anchors.into_keys().collect();
+        errs.extend(self.next_get_violations(&restored, &out));
+        errs.extend(self.replay_violations(view, &out, &refusals));
+        errs.extend(self.source_violations(&restored, &out));
         if errs.is_empty() { Ok(out) } else { Err(errs) }
     }
 
-    /// Clause (5) by its reason: a restored, non-synthesized view node that
-    /// the next get of the restored source would not keep is
-    /// `SurvivalPredicateFails`, whether a survival predicate or the
-    /// restriction itself (for instance a fan with no surviving child)
-    /// drops it. A get that refuses the restored source puts the view
-    /// outside the domain, since `PutGet` asks that get return the view:
-    /// its refusal is [`next_get_refusal`].
-    fn hidden_by_the_next_get(
-        &self,
-        view: &Graph,
-        c: &Complement,
-        out: &Graph,
-    ) -> Vec<PutDomainError> {
+    /// Clause (5), read on one get of the restored source: a restored view
+    /// node that get does not keep is `SurvivalPredicateFails`, whether a
+    /// survival predicate or the restriction itself (for instance a fan with
+    /// no surviving child) drops it. A get that refuses the restored source
+    /// puts the view outside the domain, since `PutGet` asks that get return
+    /// the view: its refusal is [`next_get_refusal`], and the clause reports
+    /// nothing else.
+    fn next_get_violations(&self, restored: &BTreeSet<u32>, out: &Graph) -> Vec<PutDomainError> {
         let next = match self.get(out) {
             Ok((next, _)) => next,
             Err(refusal) => return next_get_refusal(refusal).into_iter().collect(),
         };
-        view.nodes
-            .keys()
-            .filter(|id| {
-                !c.synthesized_nodes.contains_key(id)
-                    && out.nodes.contains_key(id)
-                    && !next.nodes.contains_key(id)
-            })
+        restored
+            .iter()
+            .filter(|id| !next.nodes.contains_key(id))
             .map(|id| PutDomainError::SurvivalPredicateFails {
                 elem: ViewRef::Node(*id),
             })
             .collect()
     }
 
-    /// The violations read on the restored source: survival predicates of
-    /// restored view nodes, declared keys and required cells, and the fan
-    /// domain.
-    fn source_violations(&self, view: &Graph, c: &Complement, out: &Graph) -> Vec<PutDomainError> {
+    /// Clause (6), node by node: what the layer refuses of each restored
+    /// view node, then every other coordinate at which the node's transform
+    /// on the restored source differs from the view. The second part finds
+    /// what a layer that reads other nodes cannot judge from the node alone.
+    /// A node whose transform refuses the restored source has no replay to
+    /// compare.
+    fn replay_violations(
+        &self,
+        view: &Graph,
+        out: &Graph,
+        refusals: &BTreeMap<u32, Vec<PutFieldRefusal>>,
+    ) -> Vec<PutDomainError> {
         let mut errs = Vec::new();
-        for (id, n) in out
-            .nodes
-            .iter()
-            .filter(|(i, _)| view.nodes.contains_key(i) && !c.synthesized_nodes.contains_key(i))
-        {
-            if !self.m.conditional.contains(&n.anchor) {
+        for (id, refused) in refusals {
+            let elem = ViewRef::Node(*id);
+            errs.extend(
+                refused
+                    .iter()
+                    .map(|refusal| field_refusal(elem.clone(), refusal.clone())),
+            );
+            let node = &out.nodes[id];
+            if !self.m.transformed.contains(&node.anchor) {
                 continue;
             }
-            match self.vl.survives(out, n) {
-                Ok(true) => {}
-                Ok(false) => errs.push(PutDomainError::SurvivalPredicateFails {
-                    elem: ViewRef::Node(*id),
-                }),
-                Err(refusal) => errs.push(PutDomainError::SurvivalPredicateRefused {
-                    elem: ViewRef::Node(*id),
-                    refusal,
-                }),
-            }
+            let Ok((fields, value)) = self.vl.transform(out, node) else {
+                continue;
+            };
+            let shown = &view.nodes[id];
+            errs.extend(
+                payload_differences(shown, &fields, value.as_ref())
+                    .into_iter()
+                    .filter(|field| refused.iter().all(|refusal| refusal.field() != field))
+                    .map(|field| field_refusal(elem.clone(), self.vl.replay_refusal(node, &field))),
+            );
         }
+        errs
+    }
+
+    /// The violations read on the restored source beside clauses (5) and
+    /// (6): required cells, declared keys and the fan domain.
+    fn source_violations(&self, restored: &BTreeSet<u32>, out: &Graph) -> Vec<PutDomainError> {
+        let mut errs = Vec::new();
         errs.extend(required_value_violations(
             self.src,
             &self.constraint_semantics,
@@ -870,12 +822,7 @@ impl GraphLens<'_> {
                 if key.role != KeyRole::Primary {
                     continue;
                 }
-                for id in out
-                    .nodes
-                    .iter()
-                    .filter(|(i, n)| n.anchor == *vertex && view.nodes.contains_key(i))
-                    .map(|(i, _)| i)
-                {
+                for id in restored.iter().filter(|id| out.nodes[id].anchor == *vertex) {
                     for p in &key.parts {
                         if !key_part_present(out, *id, p) {
                             errs.push(PutDomainError::MissingRequiredCell {
@@ -892,9 +839,23 @@ impl GraphLens<'_> {
                 .into_iter()
                 .map(move |reason| PutDomainError::MalformedFan { node, reason })
         }));
-        PutDomainError::sort_report(&mut errs);
         errs
     }
+}
+
+/// The coordinates at which a view node differs from a replayed payload:
+/// its fields in ascending order, then its own value.
+pub(super) fn payload_differences(
+    shown: &Node,
+    fields: &BTreeMap<String, Value>,
+    value: Option<&Presence>,
+) -> Vec<String> {
+    let keys: BTreeSet<&String> = shown.fields.keys().chain(fields.keys()).collect();
+    keys.into_iter()
+        .filter(|key| shown.fields.get(*key) != fields.get(*key))
+        .cloned()
+        .chain((shown.value.as_ref() != value).then(|| OWN_VALUE.to_owned()))
+        .collect()
 }
 
 /// The source child-label shapes of a view fan after and before pruning.

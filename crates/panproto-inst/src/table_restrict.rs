@@ -32,7 +32,7 @@ use crate::restrict_boundary::{
 use crate::restrict_plan::{EdgeFate, RestrictPlan, ReverseAnchors, floor_above};
 use crate::table_complement::{DroppedRow, TableComplement};
 use crate::validation::ValidationPlan;
-use crate::view_ref::RowId;
+use crate::view_ref::{RowId, ViewRef};
 use crate::wtype::{CompiledMigration, InstanceRef, TransformContext};
 
 /// The restrict of a table instance along a plan compiled for tables: the
@@ -77,7 +77,7 @@ pub fn functor_restrict_with_plan(
     instance: &FInstance,
     plan: &RestrictPlan,
 ) -> Result<(FInstance, TableComplement), RestrictError> {
-    restrict_with_row_domain(instance, plan, RowDomain::Total)
+    restrict_with_row_domain(instance, plan, RowDomain::Total).map_err(|refusal| refusal.error)
 }
 
 /// Restrict finite table rows along a plan compiled for tables.
@@ -100,7 +100,97 @@ pub fn functor_restrict_finite_with_plan(
     instance: &FInstance,
     plan: &RestrictPlan,
 ) -> Result<(FInstance, TableComplement), RestrictError> {
+    restrict_with_row_domain(instance, plan, RowDomain::Finite).map_err(|refusal| refusal.error)
+}
+
+/// A refusal of the table restrict with the element it arose at.
+#[derive(Debug)]
+pub struct TableRefusal {
+    /// The row a row refusal arose at, the pair a pair refusal arose at, or
+    /// the source row of a refused contraction. `None` for a plan compiled
+    /// without the table functor, which no element decides.
+    pub element: Option<ViewRef>,
+    /// The refusal, as [`functor_restrict_finite_with_plan`] returns it.
+    pub error: RestrictError,
+}
+
+impl TableRefusal {
+    const fn at(element: ViewRef, error: RestrictError) -> Self {
+        Self {
+            element: Some(element),
+            error,
+        }
+    }
+}
+
+/// [`functor_restrict_finite_with_plan`], with each refusal located.
+///
+/// # Errors
+///
+/// The same refusals, each with the element it arose at.
+pub fn functor_restrict_finite_located(
+    instance: &FInstance,
+    plan: &RestrictPlan,
+) -> Result<(FInstance, TableComplement), TableRefusal> {
     restrict_with_row_domain(instance, plan, RowDomain::Finite)
+}
+
+/// Replay the value transforms of `plan` at row `id` of `instance`.
+///
+/// The result is the row's cells as the table restrict transforms and
+/// places them, or the refusal of its transforms; `None` when `instance`
+/// has no such row or the row's table does not survive. Survival predicates
+/// and pairs are not read, so no other row's refusal and no predicate hides
+/// this outcome.
+#[must_use]
+pub fn table_row_outcome(
+    instance: &FInstance,
+    plan: &RestrictPlan,
+    id: RowId,
+) -> Option<Result<Row, RestrictError>> {
+    let table = instance.table_of(id)?;
+    let row = instance.row(id)?;
+    if !plan.anchor_survives(table) {
+        return None;
+    }
+    let ctx = row_context(instance, plan, id, table);
+    Some(transform_row(plan, &ctx, id, table, row))
+}
+
+/// The context of the predicate and transforms of a row of `table`.
+fn row_context<'a>(
+    instance: &'a FInstance,
+    plan: &RestrictPlan,
+    id: RowId,
+    table: &Name,
+) -> TransformContext<'a> {
+    let migration = plan.migration();
+    if migration.conditional_survival.contains_key(table)
+        || !migration.value_transforms(table).is_empty()
+    {
+        TransformContext::bound(
+            Some(plan.source()),
+            instance,
+            InstanceRef::Table(instance, id),
+            &plan.demand(table),
+        )
+    } else {
+        TransformContext::detached()
+    }
+}
+
+/// The view cells of a surviving row of `table`.
+fn transform_row(
+    plan: &RestrictPlan,
+    ctx: &TransformContext<'_>,
+    id: RowId,
+    table: &Name,
+    row: &Row,
+) -> Result<Row, RestrictError> {
+    let mut node = Node::new(id.0, plan.target_anchor(table).clone());
+    node.extra_fields.clone_from(row);
+    plan.transform(&mut node, table, ctx, true)?;
+    Ok(node.extra_fields)
 }
 
 #[derive(Clone, Copy)]
@@ -113,9 +203,12 @@ fn restrict_with_row_domain(
     instance: &FInstance,
     plan: &RestrictPlan,
     domain: RowDomain,
-) -> Result<(FInstance, TableComplement), RestrictError> {
+) -> Result<(FInstance, TableComplement), TableRefusal> {
     let Some(functor) = plan.table_functor() else {
-        return Err(RestrictError::TablePlanRequired);
+        return Err(TableRefusal {
+            element: None,
+            error: RestrictError::TablePlanRequired,
+        });
     };
     let mut run = TableRun::new(instance, plan, functor.source());
     run.rows(domain)?;
@@ -155,14 +248,15 @@ impl<'a> TableRun<'a> {
     }
 
     /// Survival and transforms, row by row.
-    fn rows(&mut self, domain: RowDomain) -> Result<(), RestrictError> {
+    fn rows(&mut self, domain: RowDomain) -> Result<(), TableRefusal> {
         for id in self.instance.row_ids() {
             let (Some(table), Some(row)) = (self.instance.table_of(id), self.instance.row(id))
             else {
                 continue;
             };
-            self.conform(id, table, row, domain)?;
-            match self.row(id, table, row)? {
+            let located = |error| TableRefusal::at(ViewRef::Row(id), error);
+            self.conform(id, table, row, domain).map_err(located)?;
+            match self.row(id, table, row).map_err(located)? {
                 Some((image, cells)) => self.view.place_row(image, id, cells),
                 None => {
                     self.complement.dropped_rows.insert(
@@ -230,25 +324,12 @@ impl<'a> TableRun<'a> {
         if !self.plan.anchor_survives(table) {
             return Ok(None);
         }
-        let has_expressions = self.migration.conditional_survival.contains_key(table)
-            || !self.migration.value_transforms(table).is_empty();
-        let ctx = if has_expressions {
-            TransformContext::bound(
-                Some(self.plan.source()),
-                self.instance,
-                InstanceRef::Table(self.instance, id),
-                &self.plan.demand(table),
-            )
-        } else {
-            TransformContext::detached()
-        };
+        let ctx = row_context(self.instance, self.plan, id, table);
         if !self.plan.passes_predicate(table, &ctx, row)? {
             return Ok(None);
         }
         let image = self.plan.target_anchor(table).clone();
-        let mut node = Node::new(id.0, image.clone());
-        node.extra_fields.clone_from(row);
-        self.plan.transform(&mut node, table, &ctx, true)?;
+        let cells = transform_row(self.plan, &ctx, id, table, row)?;
         if !self.reverse.recovers(&image, table) {
             self.complement.original_tables.insert(id, table.clone());
         }
@@ -260,7 +341,7 @@ impl<'a> TableRun<'a> {
         // paired with the complement is injective on sources whatever the
         // transforms did, value-dependent renames included.
         for (column, value) in row {
-            match node.extra_fields.get(column) {
+            match cells.get(column) {
                 None => {
                     self.complement
                         .dropped_cells
@@ -275,20 +356,24 @@ impl<'a> TableRun<'a> {
             }
         }
         for column in self.source.columns(table).keys() {
-            if !row.contains_key(column) && node.extra_fields.contains_key(column) {
+            if !row.contains_key(column) && cells.contains_key(column) {
                 self.complement
                     .original_absent_cells
                     .insert((id, column.clone()));
             }
         }
-        Ok(Some((image, node.extra_fields)))
+        Ok(Some((image, cells)))
     }
 
     /// Pairs between surviving rows, by their foreign key's fate.
-    fn pairs(&mut self) -> Result<(), RestrictError> {
+    fn pairs(&mut self) -> Result<(), TableRefusal> {
         let instance = self.instance;
         for (edge, pairs) in instance.foreign_keys() {
             for &(src, tgt) in pairs {
+                let located = |error| {
+                    let edge = edge.clone();
+                    TableRefusal::at(ViewRef::Pair { edge, src, tgt }, error)
+                };
                 let kept = self.view.table_of(src).is_some() && self.view.table_of(tgt).is_some();
                 if !kept {
                     self.drop_pair(edge, src, tgt);
@@ -296,10 +381,10 @@ impl<'a> TableRun<'a> {
                 }
                 match self.plan.edge_image.fate(edge) {
                     None => {
-                        return Err(RestrictError::IncoherentEdgeImage {
+                        return Err(located(RestrictError::IncoherentEdgeImage {
                             source_edge: Box::new(edge.clone()),
                             image: Box::new(edge.clone()),
-                        });
+                        }));
                     }
                     Some(EdgeFate::Keep(image)) => {
                         self.view.place_pair(image.clone(), src, tgt);
@@ -310,16 +395,16 @@ impl<'a> TableRun<'a> {
                     }
                     Some(EdgeFate::Drop) => self.drop_pair(edge, src, tgt),
                     Some(EdgeFate::Expand { .. }) => {
-                        return Err(RestrictError::NotTableRepresentable {
+                        return Err(located(RestrictError::NotTableRepresentable {
                             reason: format!("edge {edge:?} expands into a path"),
-                        });
+                        }));
                     }
                     Some(EdgeFate::Unresolved(reason)) => {
                         let (Some(a), Some(b)) = (self.view.table_of(src), self.view.table_of(tgt))
                         else {
                             continue;
                         };
-                        return Err(self.plan.unresolved(a, b, *reason));
+                        return Err(located(self.plan.unresolved(a, b, *reason)));
                     }
                 }
             }
@@ -378,18 +463,19 @@ impl<'a> TableRun<'a> {
     }
 
     /// Contraction through dropped rows.
-    fn contraction(&mut self) -> Result<(), RestrictError> {
+    fn contraction(&mut self) -> Result<(), TableRefusal> {
         for (src, tgt) in self.realized_pairs() {
             let (Some(src_table), Some(tgt_table)) =
                 (self.instance.table_of(src), self.instance.table_of(tgt))
             else {
                 continue;
             };
+            let located = |error| TableRefusal::at(ViewRef::Row(src), error);
             let Some(pair) = self.plan.contraction.pair(src_table, tgt_table) else {
-                return Err(RestrictError::NoEdgeFound {
+                return Err(located(RestrictError::NoEdgeFound {
                     src: self.plan.target_anchor(src_table).to_string(),
                     tgt: self.plan.target_anchor(tgt_table).to_string(),
-                });
+                }));
             };
             match &pair.resolution {
                 PairResolution::Label(edge) => {
@@ -399,16 +485,18 @@ impl<'a> TableRun<'a> {
                         .insert((edge.clone(), src, tgt));
                 }
                 PairResolution::Expand { .. } => {
-                    return Err(RestrictError::NotTableRepresentable {
+                    return Err(located(RestrictError::NotTableRepresentable {
                         reason: format!(
                             "the contracted pair ({src_table}, {tgt_table}) expands into a path"
                         ),
-                    });
+                    }));
                 }
                 PairResolution::Unresolved(reason) => {
-                    return Err(self
-                        .plan
-                        .unresolved(&pair.target.0, &pair.target.1, *reason));
+                    return Err(located(self.plan.unresolved(
+                        &pair.target.0,
+                        &pair.target.1,
+                        *reason,
+                    )));
                 }
             }
         }

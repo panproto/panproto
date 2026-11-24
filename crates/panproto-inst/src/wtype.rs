@@ -1424,6 +1424,73 @@ pub fn tree_survival_verdicts(
     verdicts
 }
 
+/// Replay the value transforms of `plan` at `nodes` of the tree `instance`,
+/// node by node.
+///
+/// The result has one entry per node of `nodes` that `instance` holds with a
+/// surviving anchor, in ascending node id: the node as the tree restrict
+/// re-anchors and transforms it, or the refusal of its transforms. Survival
+/// predicates and arcs are not read, so a refusal at one node, a predicate
+/// that fails or an arc with no image hides no other node's outcome. A value
+/// a node's transforms rewrite from a scalar child is written on that child
+/// when the child is one of `nodes`, as the restrict writes it.
+#[must_use]
+pub fn tree_transform_outcomes(
+    instance: &WInstance,
+    plan: &crate::restrict_plan::RestrictPlan,
+    nodes: &BTreeSet<u32>,
+) -> BTreeMap<u32, Result<Node, RestrictError>> {
+    let children = TreeChildren::new(instance);
+    let mut outcomes = BTreeMap::new();
+    let mut child_writes = Vec::new();
+    for &id in nodes {
+        let Some(source) = instance.nodes.get(&id) else {
+            continue;
+        };
+        if !plan.anchor_survives(&source.anchor) {
+            continue;
+        }
+        outcomes.insert(
+            id,
+            transform_tree_node(instance, plan, &children, id, source).map(|(node, writes)| {
+                child_writes.extend(writes);
+                node
+            }),
+        );
+    }
+    for (child, value) in child_writes {
+        if let Some(Ok(node)) = outcomes.get_mut(&child) {
+            node.value = Some(crate::value::FieldPresence::Present(value));
+        }
+    }
+    outcomes
+}
+
+/// Re-anchor and transform one surviving node of a tree, with the values its
+/// transforms rewrote from scalar children, each with the child it goes on.
+fn transform_tree_node(
+    instance: &WInstance,
+    plan: &crate::restrict_plan::RestrictPlan,
+    children: &TreeChildren<'_>,
+    id: u32,
+    source: &Node,
+) -> Result<(Node, Vec<(u32, Value)>), RestrictError> {
+    let mut node = source.clone();
+    node.anchor.clone_from(plan.target_anchor(&source.anchor));
+    if plan.migration().value_transforms(&source.anchor).is_empty() {
+        return Ok((node, Vec::new()));
+    }
+    let ctx = TransformContext::bound(
+        Some(plan.source()),
+        children,
+        InstanceRef::Tree(instance, id),
+        &plan.demand(&source.anchor),
+    );
+    let on_child = plan.transform(&mut node, &source.anchor, &ctx, false)?;
+    let writes = take_child_writes(&mut node, children, id, on_child);
+    Ok((node, writes))
+}
+
 /// What the tree traversal keeps: the surviving source nodes, the kept arcs
 /// with their source index, and the synthesized paths.
 struct Traversal {
@@ -1728,7 +1795,6 @@ pub fn wtype_restrict_with_plan(
     use crate::view_ref::SynthKey;
 
     let migration = plan.migration();
-    let src = plan.source();
     let root = instance
         .nodes
         .get(&instance.root)
@@ -1764,19 +1830,9 @@ pub fn wtype_restrict_with_plan(
     let mut new_nodes: HashMap<u32, Node> = HashMap::with_capacity(surviving.len());
     let mut child_writes = Vec::new();
     for &id in &surviving {
-        let source = &instance.nodes[&id];
-        let mut node = source.clone();
-        node.anchor.clone_from(plan.target_anchor(&source.anchor));
-        if !migration.value_transforms(&source.anchor).is_empty() {
-            let ctx = TransformContext::bound(
-                Some(src),
-                &children,
-                InstanceRef::Tree(instance, id),
-                &plan.demand(&source.anchor),
-            );
-            let on_child = plan.transform(&mut node, &source.anchor, &ctx, false)?;
-            child_writes.extend(take_child_writes(&mut node, &children, id, on_child));
-        }
+        let (node, writes) =
+            transform_tree_node(instance, plan, &children, id, &instance.nodes[&id])?;
+        child_writes.extend(writes);
         new_nodes.insert(id, node);
     }
     write_back_to_children(&mut new_nodes, child_writes);

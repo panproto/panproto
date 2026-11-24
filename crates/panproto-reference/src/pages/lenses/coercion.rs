@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::migration::Migration;
 use crate::model::{Graph, Name, Node};
 use crate::restrict::{
-    LayerRefusal, PredicateRefusal, PutFieldRefusal, ValueLayer, ValueLayerSemantics,
+    LayerRefusal, PredicateRefusal, PutFieldRefusal, Restored, ValueLayer, ValueLayerSemantics,
 };
 use crate::schema::Schema;
 use crate::value::{Presence, Value};
@@ -128,7 +128,8 @@ impl ValueLayer for SortCoercion {
     /// no inverse refuses it with `TransformNotInvertible`; one with an
     /// inverse takes a present value back by the inverse (refusing a value
     /// outside the inverse's domain the same way) and keeps an absent or
-    /// null one. A node at a vertex the coercion does not cover keeps its
+    /// null one. A refused edit keeps the recorded source value, or the
+    /// view's when get recorded none. A node at a vertex the coercion does not cover keeps its
     /// view value.
     ///
     /// Book anchors: `L-lenses-25`.
@@ -137,33 +138,39 @@ impl ValueLayer for SortCoercion {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
+    ) -> Restored {
         let fields = original_fields
             .cloned()
             .unwrap_or_else(|| view.fields.clone());
         if !self.coerces(&view.anchor) {
-            return Ok((fields, view.value.clone()));
+            return Restored::admitted(fields, view.value.clone());
         }
-        let refused = || PutFieldRefusal::TransformNotInvertible {
-            field: VALUE_FIELD.to_owned(),
+        let refused = |fields| Restored {
+            fields,
+            value: original_value.cloned().unwrap_or_else(|| view.value.clone()),
+            refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                field: VALUE_FIELD.to_owned(),
+            }],
         };
         if let Some(original) = original_value
             && self.forward_presence(original.as_ref()).as_ref() == Ok(&view.value)
         {
-            return Ok((fields, original.clone()));
+            return Restored::admitted(fields, original.clone());
         }
         if original_value.is_none()
             && self.forward_presence(view.value.as_ref()).as_ref() == Ok(&view.value)
         {
-            return Ok((fields, view.value.clone()));
+            return Restored::admitted(fields, view.value.clone());
         }
-        let inverse = self.inverse.ok_or_else(refused)?;
+        let Some(inverse) = self.inverse else {
+            return refused(fields);
+        };
         match &view.value {
-            Some(Presence::Present(value)) => {
-                let source = inverse(value).ok_or_else(refused)?;
-                Ok((fields, Some(Presence::Present(source))))
-            }
-            other => Ok((fields, other.clone())),
+            Some(Presence::Present(value)) => match inverse(value) {
+                Some(source) => Restored::admitted(fields, Some(Presence::Present(source))),
+                None => refused(fields),
+            },
+            other => Restored::admitted(fields, other.clone()),
         }
     }
 }

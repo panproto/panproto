@@ -808,8 +808,8 @@ pub(crate) fn put_with_identity(
     {
         return Err(LensError::PutDomain(Box::new(first)));
     }
-    let source = reassemble(lens, view, complement)?;
-    Ok((source, status))
+    let restored = reassemble(lens, view, complement)?;
+    Ok((restored.source, status))
 }
 
 /// `view` with every computed field that it presents as a child of its node
@@ -1064,11 +1064,14 @@ pub fn check_put_domain(
     view: &WInstance,
     complement: &Complement,
 ) -> Result<(), Vec<PutDomainError>> {
-    if let Err(error) = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled) {
-        return Err(vec![PutDomainError::PlanCompilation {
-            detail: error.to_string(),
-        }]);
-    }
+    let plan = match RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return Err(vec![PutDomainError::PlanCompilation {
+                detail: error.to_string(),
+            }]);
+        }
+    };
     let mut found = structural_violations(lens, view, complement);
     let restorable = if found.is_empty() {
         None
@@ -1079,7 +1082,7 @@ pub fn check_put_domain(
         .as_ref()
         .map_or((view, complement), |(view, complement)| (view, complement));
     match reassemble(lens, view, complement) {
-        Ok(source) => found.extend(value_violations(lens, view, complement, &source)),
+        Ok(restored) => found.extend(value_violations(lens, view, complement, &restored, &plan)),
         Err(LensError::PutDomain(error)) => found.push(*error),
         Err(LensError::Restrict(error)) => {
             found.extend(put_refusal_from_restrict(lens, view, error));
@@ -1543,187 +1546,254 @@ fn produced_by_get(
             .is_some_and(|recorded| edge_image(lens, recorded) == *edge)
 }
 
-/// Survival predicates that are not true after writing the view back.
-fn survival_violations(
-    lens: &Lens,
-    view: &WInstance,
-    complement: &Complement,
-    source: &WInstance,
-) -> Vec<PutDomainError> {
-    if lens.compiled.conditional_survival.is_empty() {
-        return Vec::new();
-    }
-    let Ok(plan) = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled) else {
-        return Vec::new();
-    };
-
-    // Every predicate is evaluated on the restored source exactly as the
-    // next `get` evaluates it: over the node's fields and its children
-    // bound by column name.
-    let verdicts = panproto_inst::tree_survival_verdicts(source, &plan);
-    let mut found = Vec::new();
-    for &id in view.nodes.keys() {
-        if complement.synthesized_nodes.contains(&id) {
-            continue;
-        }
-        let elem = ViewRef::Node(id);
-        match verdicts.get(&id) {
-            None | Some(Ok(true)) => {}
-            Some(Ok(false)) => found.push(PutDomainError::SurvivalPredicateFails { elem }),
-            Some(Err(refusal)) => found.push(PutDomainError::SurvivalPredicateRefused {
-                elem,
-                refusal: refusal.clone(),
-            }),
-        }
-    }
-    found
-}
-
-/// The violations found by writing the view back and running the forward
-/// direction again on the result: every restored node whose survival
-/// predicate is not true, and every computed field whose recomputed value is
-/// not the value the view holds.
-///
-/// The forward transforms are recomputed with the survival predicates
-/// lifted, so a node whose predicate fails is still checked on its fields
-/// and its failure hides no derived-cell edit, on it or on any other node.
-/// A lens with no field transforms and no survival predicates has none, and
-/// is not run again.
+/// The violations of the clauses read on the restored source: its schema's
+/// declarations, get of it, and the replay of its transforms.
 fn value_violations(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
-    source: &WInstance,
+    restored: &RestoredTree,
+    plan: &RestrictPlan,
 ) -> Vec<PutDomainError> {
-    let compiled = &lens.compiled;
-    let mut found = tree_schema_violations(source, &lens.src_schema, view);
-    let rewrites_fields =
-        !compiled.field_transforms.is_empty() || !compiled.op_term_assignments.is_empty();
-    if !rewrites_fields && compiled.conditional_survival.is_empty() {
-        return in_report_order(found);
-    }
-    found.extend(survival_violations(lens, view, complement, source));
-    if !rewrites_fields {
-        return in_report_order(found);
-    }
-
-    let unconditional;
-    let forward = if compiled.conditional_survival.is_empty() {
-        compiled
-    } else {
-        unconditional = panproto_inst::CompiledMigration {
-            conditional_survival: HashMap::new(),
-            ..compiled.clone()
-        };
-        &unconditional
-    };
-    let recomputed = match RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, forward)
-        .and_then(|plan| wtype_restrict_with_plan(source, &plan))
-    {
-        Ok((recomputed, _)) => recomputed,
-        Err(error) => {
-            found.extend(put_refusal_from_restrict(lens, source, error));
-            return in_report_order(found);
-        }
-    };
-    // Reassembly already validated this baseline; report any discrepancy
-    // instead of treating a failed trace as an empty footprint.
-    let baseline = match reassemble_baseline(lens, view, complement) {
-        Ok(baseline) => baseline,
-        Err(error) => {
-            found.push(PutDomainError::SurvivalPredicateRefused {
-                elem: ViewRef::Node(view.root),
-                refusal: panproto_inst::PredicateRefusal::EvaluationFailed {
-                    message: error.to_string(),
-                },
-            });
-            return in_report_order(found);
-        }
-    };
-    for (&id, view_node) in &view.nodes {
-        if complement.synthesized_nodes.contains(&id) {
-            continue;
-        }
-        let (Some(_), Some(again)) = (source.nodes.get(&id), recomputed.nodes.get(&id)) else {
-            continue;
-        };
-        let mut transforms = match tree_transform_trace(lens, &baseline, id) {
-            Ok(trace) => trace.operations,
-            Err(error) => {
-                found.extend(put_refusal_from_restrict(lens, &baseline, error));
-                continue;
-            }
-        };
-        match tree_transform_trace(lens, source, id) {
-            Ok(trace) => transforms.extend(trace.operations),
-            Err(error) => {
-                found.extend(put_refusal_from_restrict(lens, source, error));
-                continue;
-            }
-        }
-        found.extend(replay_disagreements(
-            view,
-            id,
-            view_node,
-            again,
-            &transforms,
-        ));
-    }
+    let mut found = tree_schema_violations(&restored.source, &lens.src_schema, view);
+    found.extend(next_get_violations(
+        lens,
+        view,
+        complement,
+        &restored.source,
+        plan,
+    ));
+    found.extend(replay_violations(lens, view, complement, restored, plan));
     in_report_order(found)
 }
 
-/// The coordinates of node `id` that a transform writes and whose shown
-/// value differs from the forward replay `again`, each refused under the
-/// last transform writing it.
-fn replay_disagreements(
+/// Get of the restored source, run once. When it returns, a restored view
+/// node it does not keep is `SurvivalPredicateFails`; when it refuses, its
+/// refusal is the only report.
+///
+/// Get of a tree whose root's predicate fails keeps no tree, and a restored
+/// counterfactual with a node no arc reaches is no tree at all. Both are
+/// read through the graph form, which keeps and drops each node on its own.
+/// On a lens that keeps the tree shape a refusal is located by the graph
+/// form too, so the tree and its graph form name one element.
+fn next_get_violations(
+    lens: &Lens,
     view: &WInstance,
-    id: u32,
-    view_node: &Node,
-    again: &Node,
-    transforms: &[panproto_inst::FieldTransform],
+    complement: &Complement,
+    source: &WInstance,
+    plan: &RestrictPlan,
 ) -> Vec<PutDomainError> {
+    let not_kept = |kept: &dyn Fn(u32) -> bool| {
+        view.nodes
+            .keys()
+            .copied()
+            .filter(|id| {
+                !complement.synthesized_nodes.contains(id)
+                    && source.nodes.contains_key(id)
+                    && !kept(*id)
+            })
+            .map(|id| PutDomainError::SurvivalPredicateFails {
+                elem: ViewRef::Node(id),
+            })
+            .collect::<Vec<_>>()
+    };
+    let refusal = if is_rooted_tree(source) {
+        match wtype_restrict_with_plan(source, plan) {
+            Ok((next, _)) => return not_kept(&|id| next.nodes.contains_key(&id)),
+            Err(refusal) => Some(refusal),
+        }
+    } else {
+        None
+    };
+    let root_pruned = matches!(
+        refusal,
+        None | Some(panproto_inst::RestrictError::RootPruned)
+    );
+    let Ok((graph, embedding)) = GInstance::from_wtype_embedded(source, Some(&lens.src_schema))
+    else {
+        // A tree with no graph form is refused by the schema clauses.
+        return refusal.map_or_else(Vec::new, |error| {
+            put_refusal_from_restrict(lens, source, error)
+        });
+    };
+    match panproto_inst::graph_restrict_with_plan(&graph, plan) {
+        Ok((next, _)) if root_pruned => not_kept(&|id| next.node(id).is_some()),
+        Err(error) if root_pruned || plan.preserves_tree_shape() => {
+            crate::graph_lens::refusal_from_restrict(error)
+                .into_iter()
+                .map(|violation| in_tree_coordinates(violation, &graph, &embedding))
+                .collect()
+        }
+        _ => refusal.map_or_else(Vec::new, |error| {
+            put_refusal_from_restrict(lens, source, error)
+        }),
+    }
+}
+
+/// Whether every node of `source` is reached from its root along its arcs.
+fn is_rooted_tree(source: &WInstance) -> bool {
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (parent, child, _) in &source.arcs {
+        children.entry(*parent).or_default().push(*child);
+    }
+    let mut reached = HashSet::new();
+    let mut pending = vec![source.root];
+    while let Some(id) = pending.pop() {
+        if source.nodes.contains_key(&id) && reached.insert(id) {
+            pending.extend(children.get(&id).into_iter().flatten().copied());
+        }
+    }
+    reached.len() == source.nodes.len()
+}
+
+/// A clause-5 refusal of a tree's graph form, naming an arc by its parent
+/// and child where the graph names its edge.
+fn in_tree_coordinates(
+    violation: PutDomainError,
+    graph: &GInstance,
+    embedding: &panproto_inst::TreeEmbedding,
+) -> PutDomainError {
+    match violation {
+        PutDomainError::SurvivalPredicateRefused {
+            elem: ViewRef::Edge(id),
+            refusal,
+        } => {
+            let elem = graph
+                .edge(id)
+                .filter(|edge| embedding.arcs.get(&edge.tgt) == Some(&id))
+                .map_or(ViewRef::Edge(id), |edge| ViewRef::Arc {
+                    parent: edge.src,
+                    child: edge.tgt,
+                });
+            PutDomainError::SurvivalPredicateRefused { elem, refusal }
+        }
+        other => other,
+    }
+}
+
+/// The transforms replayed at each restored view node, whatever get makes
+/// of the restored source, and compared with the view.
+///
+/// A node whose transforms refuse the restored source has no replay to
+/// compare: when get keeps that node the refusal is that of get, and when
+/// it does not the node is already refused.
+fn replay_violations(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    restored: &RestoredTree,
+    plan: &RestrictPlan,
+) -> Vec<PutDomainError> {
+    let source = &restored.source;
+    let ids: BTreeSet<u32> = restored.baseline.keys().copied().collect();
     let mut found = Vec::new();
-    let mut written =
-        transformed_coordinates(transforms, &view_node.extra_fields, &again.extra_fields);
-    // The last transform writing a key decides what the key is.
-    written.reverse();
+    for (id, replayed) in panproto_inst::tree_transform_outcomes(source, plan, &ids) {
+        let (Some(shown), Some(baseline)) = (view.nodes.get(&id), restored.baseline.get(&id))
+        else {
+            continue;
+        };
+        let (Ok(replayed), Ok(trace)) = (replayed, tree_transform_trace(lens, source, id)) else {
+            continue;
+        };
+        if complement.synthesized_nodes.contains(&id) {
+            continue;
+        }
+        found.extend(replay_disagreements(
+            id,
+            shown,
+            baseline.as_deref(),
+            &TransformTrace {
+                operations: trace.operations,
+                fields: replayed.extra_fields,
+                value: replayed.value,
+            },
+            &|| {
+                view.arcs
+                    .iter()
+                    .filter(|(parent, _, _)| *parent == id)
+                    .filter_map(|(_, child, edge)| Some((edge, view.nodes.get(child)?)))
+                    .collect()
+            },
+        ));
+    }
+    found
+}
+
+/// The violations of node `id`, shown as `shown` in the view, against the
+/// replay of its transforms on the restored source: every coordinate of its
+/// payload at which the two differ.
+///
+/// `baseline` holds the operations the transforms executed on the baseline
+/// source, or `None` when they refused it. The last operation of the
+/// baseline run and the replay to write or erase a coordinate decides its
+/// refusal: a computation or a default makes it derived, and any other
+/// operation, or none, makes it one no inverse reaches. Coordinates are
+/// listed latest writer first, then those no operation touches.
+///
+/// An output shown on a scalar child of the node counts as shown where the
+/// baseline run carried the edit to that child, and nowhere else.
+pub(crate) fn replay_disagreements<'a>(
+    id: u32,
+    shown: &Node,
+    baseline: Option<&[panproto_inst::FieldTransform]>,
+    replay: &TransformTrace,
+    children: &dyn Fn() -> Vec<(&'a Edge, &'a Node)>,
+) -> Vec<PutDomainError> {
+    let mut operations = baseline.unwrap_or_default().to_vec();
+    operations.extend_from_slice(&replay.operations);
+    let mut coordinates: Vec<(TransformCoordinate<'_>, Option<&panproto_inst::FieldTransform>)> =
+        transformed_coordinates(&operations, &shown.extra_fields, &replay.fields)
+            .into_iter()
+            .rev()
+            .map(|(coordinate, transform)| (coordinate, Some(transform)))
+            .collect();
+    let keys: BTreeSet<&str> = shown
+        .extra_fields
+        .keys()
+        .chain(replay.fields.keys())
+        .map(String::as_str)
+        .collect();
+    coordinates.extend(
+        keys.into_iter()
+            .map(|key| (TransformCoordinate::Field(key), None)),
+    );
+    coordinates.push((TransformCoordinate::OwnValue, None));
+
     let mut seen = HashSet::new();
-    for (coordinate, transform) in written {
+    let mut found = Vec::new();
+    for (coordinate, transform) in coordinates {
         if !seen.insert(coordinate) {
             continue;
         }
-        let differs = match coordinate {
+        let agrees = match coordinate {
             TransformCoordinate::OwnValue => {
-                !presence_equiv(view_node.value.as_ref(), again.value.as_ref())
+                presence_equiv(shown.value.as_ref(), replay.value.as_ref())
             }
             TransformCoordinate::Field(key) => {
-                match (view_node.extra_fields.get(key), again.extra_fields.get(key)) {
-                    (Some(shown), Some(recomputed)) => !value_equiv(shown, recomputed),
-                    (None, Some(recomputed)) => inverse_child_output(
-                        transform,
-                        key,
-                        view.arcs.iter().filter_map(|(parent, child, edge)| {
-                            (*parent == id)
-                                .then(|| view.nodes.get(child).map(|node| (edge, node)))
-                                .flatten()
-                        }),
-                    )
-                    .is_none_or(|shown| !value_equiv(shown, recomputed)),
-                    (Some(_), None) => true,
-                    (None, None) => false,
+                match (shown.extra_fields.get(key), replay.fields.get(key)) {
+                    (Some(shown), Some(recomputed)) => value_equiv(shown, recomputed),
+                    (None, Some(recomputed)) => {
+                        baseline.is_some()
+                            && transform.is_some_and(|transform| {
+                                inverse_child_output(transform, key, children().into_iter())
+                                    .is_some_and(|shown| value_equiv(shown, recomputed))
+                            })
+                    }
+                    (Some(_), None) => false,
+                    (None, None) => true,
                 }
             }
         };
-        if !differs {
+        if agrees {
             continue;
         }
         let field = coordinate.label().to_owned();
         let elem = ViewRef::Node(id);
         found.push(match transform {
-            panproto_inst::FieldTransform::AddField { .. }
-            | panproto_inst::FieldTransform::ComputeField { .. } => {
-                PutDomainError::DerivedCellEdited { elem, field }
-            }
+            Some(
+                panproto_inst::FieldTransform::AddField { .. }
+                | panproto_inst::FieldTransform::ComputeField { .. },
+            ) => PutDomainError::DerivedCellEdited { elem, field },
             _ => PutDomainError::TransformNotInvertible { elem, field },
         });
     }
@@ -2300,35 +2370,49 @@ fn unbound_provenance(view: &WInstance, complement: &Complement) -> Result<(), L
     Ok(())
 }
 
+/// A view written back to a source tree.
+struct RestoredTree {
+    /// The restored source.
+    source: WInstance,
+    /// The operations each restored view node's transforms executed on the
+    /// baseline source, or `None` where they refuse it.
+    baseline: HashMap<u32, Option<Vec<panproto_inst::FieldTransform>>>,
+}
+
 /// The backward direction proper, once the complement's identity is
 /// accepted.
+///
+/// A node whose transforms refuse the baseline source keeps its baseline
+/// fields and value: the run executed no operation, so there is none to
+/// carry an edit back through.
 fn reassemble(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
-) -> Result<WInstance, LensError> {
-    let baseline = reassemble_baseline(lens, view, complement)?;
-    let mut source = baseline.clone();
-    let mut traces = HashMap::new();
-    let mut ids: Vec<_> = view.nodes.keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
+) -> Result<RestoredTree, LensError> {
+    let reference = reassemble_baseline(lens, view, complement)?;
+    let mut source = reference.clone();
+    let mut baseline = HashMap::new();
+    for (&id, shown) in &view.nodes {
         if complement.synthesized_nodes.contains(&id) {
             continue;
         }
-        let trace = tree_transform_trace(lens, &baseline, id)?;
-        if let Some(node) = source.nodes.get_mut(&id) {
-            restore_traced_fields(
-                node,
-                &view.nodes[&id],
-                &trace,
-                complement.original_extra_fields.contains_key(&id) || complement.identity.is_some(),
-            );
-        }
-        traces.insert(id, trace.operations);
+        let operations = tree_transform_trace(lens, &reference, id).ok().map(|trace| {
+            if let Some(node) = source.nodes.get_mut(&id) {
+                restore_traced_fields(
+                    node,
+                    shown,
+                    &trace,
+                    complement.original_extra_fields.contains_key(&id)
+                        || complement.identity.is_some(),
+                );
+            }
+            trace.operations
+        });
+        baseline.insert(id, operations);
     }
-    invert_computations_on_child_scalars(view, &traces, &mut source.nodes);
-    Ok(source)
+    invert_computations_on_child_scalars(view, &baseline, &mut source.nodes);
+    Ok(RestoredTree { source, baseline })
 }
 
 #[derive(Default)]
@@ -2338,6 +2422,9 @@ pub(crate) struct TransformTrace {
     pub(crate) value: Option<panproto_inst::FieldPresence>,
 }
 
+/// The transforms of node `id` run on `source` as get runs them: the
+/// operations that executed, and the fields and value they give. A node
+/// with no transforms keeps its payload.
 fn tree_transform_trace(
     lens: &Lens,
     source: &WInstance,
@@ -2346,26 +2433,14 @@ fn tree_transform_trace(
     let Some(node) = source.nodes.get(&id) else {
         return Ok(TransformTrace::default());
     };
-    let transforms = lens.compiled.value_transforms(&node.anchor);
-    if transforms.is_empty() {
-        return Ok(TransformTrace {
-            operations: Vec::new(),
-            fields: HashMap::new(),
-            value: node.value.clone(),
-        });
-    }
     let mut node = node.clone();
-    let ctx = panproto_inst::TransformContext::new(Some(&lens.src_schema), source, id, &transforms);
-    let operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)
-        .map_err(|error| panproto_inst::RestrictError::At {
-            key: panproto_inst::segment::ErrorKey {
-                stage: 0,
-                id,
-                id2: 0,
-                kind: error.kind_index(),
-            },
-            error: Box::new(error),
-        })?;
+    let transforms = lens.compiled.value_transforms(&node.anchor);
+    let mut operations = Vec::new();
+    if !transforms.is_empty() {
+        let ctx =
+            panproto_inst::TransformContext::new(Some(&lens.src_schema), source, id, &transforms);
+        operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?;
+    }
     Ok(TransformTrace {
         operations,
         fields: node.extra_fields,
@@ -2831,13 +2906,13 @@ fn rebuild_source_arcs(
 /// as the view shows it.
 fn invert_computations_on_child_scalars(
     view: &WInstance,
-    traces: &HashMap<u32, Vec<panproto_inst::FieldTransform>>,
+    traces: &HashMap<u32, Option<Vec<panproto_inst::FieldTransform>>>,
     nodes: &mut HashMap<u32, Node>,
 ) {
     use panproto_inst::value::{FieldPresence, Value};
 
     for (&parent_id, parent) in &view.nodes {
-        let Some(transforms) = traces.get(&parent_id) else {
+        let Some(Some(transforms)) = traces.get(&parent_id) else {
             continue;
         };
 
