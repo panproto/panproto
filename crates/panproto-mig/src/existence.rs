@@ -770,6 +770,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Provide a theory with Constraint sort so the check fires.
@@ -820,6 +821,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let registry = HashMap::new();
@@ -864,6 +866,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let mut registry = HashMap::new();
@@ -944,6 +947,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let constraint_tightened = |report: &ExistenceReport| {
@@ -1051,6 +1055,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let mut registry = HashMap::new();
@@ -1120,6 +1125,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let registry = HashMap::from([(
             "ThWType".into(),
@@ -1175,6 +1181,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let registry = HashMap::new();

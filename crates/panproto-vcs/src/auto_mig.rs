@@ -129,6 +129,7 @@ pub fn derive_migration(old: &Schema, new: &Schema, diff: &SchemaDiff) -> Migrat
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     // If there are both removed and added vertices (potential renames),
@@ -284,6 +285,7 @@ fn try_hom_search_enhancement(
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         // Validate the spliced candidate as a theory morphism before
         // adopting it; a heuristic candidate that is not structure-

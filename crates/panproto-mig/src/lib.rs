@@ -34,6 +34,8 @@ pub mod chase;
 pub mod coerce;
 pub mod compile;
 pub mod compose;
+mod compose_fans;
+mod compose_structure;
 pub mod coverage;
 pub mod error;
 pub mod existence;
@@ -57,13 +59,17 @@ pub use chase::{chase_with_hom, saturate_row_existence_with_hom};
 pub use compile::compile;
 pub use compose::compose;
 pub use compose::{
-    ComposeReport, OnMissing, RelabelComposition, compose_relabeling, compose_with_report,
+    ComposeReport, OnMissing, RelabelComposition, compose_compiled, compose_relabeling,
+    compose_with_report,
 };
 pub use coverage::{
     CoverageReport, GraphCoverageReport, PartialFailure, PartialReason, check_coverage,
     check_graph_coverage,
 };
-pub use error::{ComposeError, ExistenceError, InvertError, LiftError, MigError, SpanError};
+pub use error::{
+    ComposeError, ComposeRefusal, ComposeStage, ExistenceError, InvertError, LiftError, MigError,
+    SpanError,
+};
 pub use existence::{ExistenceReport, check_existence};
 pub use hom_search::{
     DomainConstraints, FoundMorphism, MorphismList, SearchOptions, find_best_morphism,

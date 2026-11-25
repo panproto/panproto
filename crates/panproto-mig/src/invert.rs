@@ -164,6 +164,7 @@ pub fn invert(
         // exists to make: it skips composability when either side is `None`.
         domain: migration.codomain.clone(),
         codomain: migration.domain.clone(),
+        severed: std::collections::BTreeSet::new(),
     })
 }
 
@@ -333,6 +334,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result = invert(&mig, &src, &tgt);
@@ -372,6 +374,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let tgt2 = test_schema(&[("a", "object")], &[]);

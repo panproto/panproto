@@ -1,18 +1,20 @@
 //! Schema-level and data-level migration composition.
 //!
-//! Given `m1: G1 -> G2` and `m2: G2 -> G3`, [`compose`] produces
-//! `m12: G1 -> G3` by composing vertex maps, edge maps, and
-//! recomputing resolver tables.
+//! Given `m1: S -> T` and `m2: T -> U`, [`compose`] gives the one migration
+//! `S -> U` whose `get` is `get` along `m1` and then `m2`, or refuses.
 
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use panproto_expr::{BuiltinOp, Expr, Literal, Pattern};
 use panproto_gat::Name;
-use panproto_schema::Edge;
-use rustc_hash::FxHashMap;
+use panproto_inst::{CompiledMigration, RestrictPlan, TermAssignment, TermScope};
+use panproto_schema::{CoercionSpec, Edge, Schema};
 
-use crate::error::ComposeError;
-use crate::migration::Migration;
+use crate::compose_fans::compose_fans;
+use crate::compose_structure::{Stage, Structure, compose_structure};
+use crate::error::{ComposeError, ComposeRefusal, ComposeStage};
+use crate::migration::{COERCION_INPUT, Migration, compose_coercions};
 
 /// What to do with a source key whose `m1`-image is absent from `m2` when
 /// composing two relabeling maps `m1 : A → B` and `m2 : B → B`.
@@ -144,164 +146,57 @@ impl ComposeReport {
     }
 }
 
-/// Compose `hyper_resolver` tables from two migrations.
+/// Compose two migrations, `m1` from `s` to `t` and `m2` from `t` to `u`, into
+/// one from `s` to `u`.
 ///
-/// Keys are `(source_he_id, source_labels)`, values are
-/// `(target_he_id, label_remap)`. The composite is a migration `G1 -> G3`, so
-/// every key it holds — the selecting label set and the label remapping's own
-/// keys alike — names something a `G1` fan carries. `m1`'s entries are already
-/// keyed in `G1`, so only their values are chased forward through `m2`;
-/// `m2`'s entries are keyed in `G2`, so both halves are pulled back through
-/// `m1` before they are adopted.
-#[allow(clippy::type_complexity)]
-fn compose_hyper_resolvers(
-    m1: &Migration,
-    m2: &Migration,
-) -> HashMap<(Name, Vec<Name>), (Name, HashMap<Name, Name>)> {
-    let he_inverse: FxHashMap<&str, &Name> =
-        m1.hyper_edge_map.iter().map(|(k, v)| (&**v, k)).collect();
-    let vertex_inverse: FxHashMap<&str, &Name> =
-        m1.vertex_map.iter().map(|(k, v)| (&**v, k)).collect();
-
-    // `m1`'s label renaming, read backwards: a source hyper-edge and a `G2`
-    // label give back the `G1` label it came from. Where several source labels
-    // renamed onto one, the least of them stands for the class, so the
-    // composite is a function of the two migrations.
-    let mut label_inverse: FxHashMap<(&str, &str), &Name> = FxHashMap::default();
-    for ((he, l_src), l_tgt) in &m1.label_map {
-        label_inverse
-            .entry((he.as_str(), l_tgt.as_str()))
-            .and_modify(|chosen| *chosen = (*chosen).min(l_src))
-            .or_insert(l_src);
-    }
-
-    // Pull one `G2` label back into `G1`: through `m1`'s label renaming for
-    // this hyper-edge where it renamed the label, through its vertex map where
-    // the label names a vertex, and unchanged where `m1` left it alone.
-    let pull_back = |he_g1: &Name, label: &Name| -> Name {
-        label_inverse
-            .get(&(he_g1.as_str(), label.as_str()))
-            .or_else(|| vertex_inverse.get(label.as_str()))
-            .map_or_else(|| label.clone(), |source| (*source).clone())
-    };
-
-    let mut hyper_resolver = HashMap::new();
-    for ((he1, labels1), (he2_tgt, label_remap1)) in &m1.hyper_resolver {
-        if let Some(he3_tgt) = m2.hyper_edge_map.get(he2_tgt) {
-            let mut composed_remap = HashMap::new();
-            for (l_src, l_g2) in label_remap1 {
-                let l_g3 = m2.vertex_map.get(l_g2).unwrap_or(l_g2);
-                composed_remap.insert(l_src.clone(), l_g3.clone());
-            }
-            hyper_resolver.insert(
-                (he1.clone(), labels1.clone()),
-                (he3_tgt.clone(), composed_remap),
-            );
-        }
-    }
-
-    // Adopt `m2`'s entries in key order rather than table order, so that two
-    // entries whose keys pull back onto one `G1` key resolve the same way on
-    // every run.
-    let mut adopted: Vec<((Name, Vec<Name>), (Name, HashMap<Name, Name>))> = m2
-        .hyper_resolver
-        .iter()
-        .map(|((he_id, labels), (tgt_he, label_remap))| {
-            let src_he_id = he_inverse
-                .get(he_id.as_str())
-                .map_or_else(|| he_id.clone(), |k| (*k).clone());
-            let source_labels: Vec<Name> =
-                labels.iter().map(|l| pull_back(&src_he_id, l)).collect();
-            let source_remap: HashMap<Name, Name> = label_remap
-                .iter()
-                .map(|(l_g2, l_g3)| (pull_back(&src_he_id, l_g2), l_g3.clone()))
-                .collect();
-            ((src_he_id, source_labels), (tgt_he.clone(), source_remap))
-        })
-        .collect();
-    adopted.sort_by(|a, b| a.0.cmp(&b.0));
-    for (key, value) in adopted {
-        hyper_resolver.entry(key).or_insert(value);
-    }
-
-    hyper_resolver
-}
-
-/// Compose the two migrations' value-level actions.
+/// When this returns a composite, `get` along it and `get` along `m1` and then
+/// `m2` are defined on the same instances of `s` and give equal views, up to
+/// the ids of synthesized edges; the book states the exact equality for graphs,
+/// trees and tables and proves it. The composite names every kept vertex and
+/// every kept edge, severs every other edge between vertices that `m1` keeps,
+/// and holds one resolver entry for each pair of vertices it contracts, so no
+/// image is left to the rules that apply where a migration says nothing.
 ///
-/// For a source vertex `v`, the composite's action is `m2`'s action at `m1`'s
-/// image of `v` applied to `m1`'s action at `v`. Where only one step acts, that
-/// step's action is the composite's. A vertex `m2` drops carries no action,
-/// since the composite does not reach a target for it, and an action `m2`
-/// applies at a vertex outside `m1`'s image belongs to no source vertex of the
-/// composite.
-fn compose_coercion_tables(
-    m1: &Migration,
-    m2: &Migration,
-) -> HashMap<Name, panproto_schema::CoercionSpec> {
-    let mut composed = HashMap::new();
-    for (src_v, mid_v) in &m1.vertex_map {
-        if !m2.vertex_map.contains_key(mid_v) {
-            continue;
-        }
-        let first = m1.coercions.get(src_v);
-        let second = m2.coercions.get(mid_v);
-        let spec = match (first, second) {
-            (Some(f), Some(s)) => Some(crate::migration::compose_coercions(f, s)),
-            (Some(f), None) => Some(f.clone()),
-            (None, Some(s)) => Some(s.clone()),
-            (None, None) => None,
-        };
-        if let Some(spec) = spec {
-            composed.insert(src_v.clone(), spec);
-        }
-    }
-    composed
-}
-
-/// Compose two migrations: `m1: G1 -> G2` and `m2: G2 -> G3`
-/// into `m12: G1 -> G3`.
-///
-/// The composition composes vertex maps, edge maps, hyper-edge maps,
-/// label maps, resolver tables, and expression resolvers. Precomputes
-/// inverse maps for O(1) lookups instead of O(n) scans.
+/// Otherwise it refuses: `get` along the two migrations in sequence need not
+/// be `get` along any one migration.
 ///
 /// Composability: when `m1.codomain` and `m2.domain` are both present and
-/// unequal, the two migrations describe unrelated schema pairs, so
-/// composition returns [`ComposeError::DomainMismatch`]. When either
-/// identity is absent the check is skipped and composition proceeds
-/// permissively. The composite carries `m1.domain` as its domain and
-/// `m2.codomain` as its codomain.
-///
-/// Partial-map semantics: if a vertex in the image of `m1` is not in
-/// the domain of `m2`, it is dropped from the composed map (the vertex
-/// was removed by `m2`). The same applies to edges, hyper-edges,
-/// resolver entries, and labels. Use [`compose_with_report`] to recover
-/// which entries were dropped.
+/// unequal, the two migrations describe unrelated schema pairs, and
+/// composition returns [`ComposeError::DomainMismatch`]. The composite carries
+/// `m1.domain` as its domain and `m2.codomain` as its codomain.
 ///
 /// # Errors
 ///
-/// Returns [`ComposeError::DomainMismatch`] when the two migrations are
-/// not composable.
-pub fn compose(m1: &Migration, m2: &Migration) -> Result<Migration, ComposeError> {
-    compose_with_report(m1, m2).map(|(migration, _report)| migration)
+/// [`ComposeError::DomainMismatch`]; [`ComposeError::NotCompilable`] or
+/// [`ComposeError::NotExecutable`] when a migration does not compile between
+/// its schemas, or has no restrict plan; and
+/// [`ComposeError::Inexpressible`] with the reason the sequence is not one
+/// migration.
+pub fn compose(
+    m1: &Migration,
+    m2: &Migration,
+    s: &Schema,
+    t: &Schema,
+    u: &Schema,
+) -> Result<Migration, ComposeError> {
+    compose_with_report(m1, m2, s, t, u).map(|(migration, _report)| migration)
 }
 
-/// Compose two migrations and report every entry dropped by the
-/// composition.
+/// Compose two migrations and report every entry of `m1` that the composite
+/// drops.
 ///
 /// Behaves exactly like [`compose`] but additionally returns a
-/// [`ComposeReport`] recording each vertex, edge, hyper-edge, resolver
-/// key, and label removed because its `m1`-image was absent from `m2`'s
-/// corresponding map.
+/// [`ComposeReport`].
 ///
 /// # Errors
 ///
-/// Returns [`ComposeError::DomainMismatch`] when `m1.codomain` and
-/// `m2.domain` are both present and disagree.
+/// As [`compose`].
 pub fn compose_with_report(
     m1: &Migration,
     m2: &Migration,
+    s: &Schema,
+    t: &Schema,
+    u: &Schema,
 ) -> Result<(Migration, ComposeReport), ComposeError> {
     if let (Some(first_codomain), Some(second_domain)) = (&m1.codomain, &m2.domain)
         && first_codomain != second_domain
@@ -311,120 +206,577 @@ pub fn compose_with_report(
             second_domain: second_domain.to_string(),
         });
     }
+    let compiled = [
+        compile_stage(ComposeStage::First, s, t, m1)?,
+        compile_stage(ComposeStage::Second, t, u, m2)?,
+    ];
+    let plans = [
+        plan_stage(ComposeStage::First, s, t, &compiled[0])?,
+        plan_stage(ComposeStage::Second, t, u, &compiled[1])?,
+    ];
+    let first = Stage {
+        src: s,
+        tgt: t,
+        compiled: &compiled[0],
+        plan: &plans[0],
+    };
+    let second = Stage {
+        src: t,
+        tgt: u,
+        compiled: &compiled[1],
+        plan: &plans[1],
+    };
+    let structure = compose_structure(&first, &second)?;
+    let hyper_resolver = compose_fans(&first, &second, &structure)?;
+    let coercions = compose_coercion_tables(&first, &second, &structure, u)?;
 
     let mut report = ComposeReport::default();
-
-    // Compose vertex maps through the shared relabeling kernel: for each v1
-    // in m1.vertex_map, composed[v1] = m2.vertex_map[m1.vertex_map[v1]], with
-    // partial-map (drop-on-miss) semantics.
-    let vertex_composition = compose_relabeling(&m1.vertex_map, &m2.vertex_map, OnMissing::Drop);
-    let vertex_map = vertex_composition.map;
-    report.dropped_vertices = vertex_composition.dropped;
-
-    // Compose edge maps through the same kernel.
-    let edge_composition = compose_relabeling(&m1.edge_map, &m2.edge_map, OnMissing::Drop);
-    let edge_map = edge_composition.map;
-    report.dropped_edges = edge_composition.dropped;
-
-    // Compose hyper-edge maps.
-    let mut hyper_edge_map = HashMap::new();
-    for (he1, he2) in &m1.hyper_edge_map {
-        if let Some(he3) = m2.hyper_edge_map.get(he2) {
-            hyper_edge_map.insert(he1.clone(), he3.clone());
-        } else {
-            report.dropped_hyper_edges.push(he1.clone());
-        }
-    }
-
-    // Compose label maps. A label entry survives only when its governing
-    // hyper-edge survives composition: `he1` must map through
-    // `m1.hyper_edge_map` to an `he2` that `m2.hyper_edge_map` still
-    // carries. Otherwise the label names a hyper-edge absent from G3 and
-    // is dropped.
-    let mut label_map = HashMap::new();
-    for ((he1, label1), label2) in &m1.label_map {
-        let survives = m1
-            .hyper_edge_map
-            .get(he1)
-            .is_some_and(|he2| m2.hyper_edge_map.contains_key(he2));
-        if survives {
-            // `he2` exists and is retained by `m2`.
-            let he2 = &m1.hyper_edge_map[he1];
-            let key2 = (he2.clone(), label2.clone());
-            let composed = m2.label_map.get(&key2).unwrap_or(label2);
-            label_map.insert((he1.clone(), label1.clone()), composed.clone());
-        } else {
-            report.dropped_labels.push((he1.clone(), label1.clone()));
-        }
-    }
-
-    // Compose resolvers. Resolver keys are in the TARGET vertex space
-    // (read by the restrict plan, `RestrictPlan`, after anchor remapping,
-    // on which every restrict engine runs). So m1's resolver
-    // keys are G2 vertices; remap to G3 via m2.vertex_map. Edges are
-    // also in target space and need remapping via m2.edge_map.
-    let mut resolver = HashMap::new();
-    for ((src, tgt), edge) in &m1.resolver {
-        // Remap G2 key vertices to G3 via m2.vertex_map.
-        // If either vertex was dropped by m2, the resolver entry is invalid.
-        let (Some(src3), Some(tgt3)) = (m2.vertex_map.get(src), m2.vertex_map.get(tgt)) else {
-            report
-                .dropped_resolver_keys
-                .push((src.clone(), tgt.clone()));
-            continue;
-        };
-        // Remap G2 edge to G3 via m2.edge_map.
-        if let Some(mapped_edge) = m2.edge_map.get(edge) {
-            resolver.insert((src3.clone(), tgt3.clone()), mapped_edge.clone());
-        } else {
-            report
-                .dropped_resolver_keys
-                .push((src.clone(), tgt.clone()));
-        }
-    }
-    // m2's resolver entries are already in G3 space.
-    for ((src, tgt), edge) in &m2.resolver {
-        resolver
-            .entry((src.clone(), tgt.clone()))
-            .or_insert_with(|| edge.clone());
-    }
-
-    let hyper_resolver = compose_hyper_resolvers(m1, m2);
-
-    // Compose expr_resolvers. Same key convention as the binary resolver
-    // (TARGET vertex space): m1's keys are G2, remap to G3 via m2.vertex_map.
-    let mut expr_resolvers = HashMap::new();
-    for ((src, tgt), expr) in &m1.expr_resolvers {
-        let Some(src3) = m2.vertex_map.get(src) else {
-            continue;
-        };
-        let Some(tgt3) = m2.vertex_map.get(tgt) else {
-            continue;
-        };
-        expr_resolvers.insert((src3.clone(), tgt3.clone()), expr.clone());
-    }
-    // m2's entries are already in G3 space.
-    for ((src, tgt), expr) in &m2.expr_resolvers {
-        expr_resolvers
-            .entry((src.clone(), tgt.clone()))
-            .or_insert_with(|| expr.clone());
-    }
-
-    let coercions = compose_coercion_tables(m1, m2);
+    report_dropped(&first, &second, &structure, m1, &mut report);
+    let (hyper_edge_map, label_map) = compose_labels(m1, m2, &mut report);
 
     let composed = Migration {
-        vertex_map,
-        edge_map,
+        vertex_map: structure.vertices.clone().into_iter().collect(),
+        edge_map: structure.edges.clone().into_iter().collect(),
         hyper_edge_map,
         label_map,
-        resolver,
-        hyper_resolver,
-        expr_resolvers,
+        resolver: structure.resolver.clone().into_iter().collect(),
+        hyper_resolver: hyper_resolver.clone(),
+        expr_resolvers: compose_expr_resolvers(m1, m2, &second),
         coercions,
         domain: m1.domain.clone(),
         codomain: m2.codomain.clone(),
+        severed: structure.severed.clone(),
     };
+    check_realized(&composed, &structure, &hyper_resolver, s, u)?;
     Ok((composed, report))
+}
+
+/// Compose two compiled migrations, `c1` from `s` to `t` and `c2` from `t` to
+/// `u`.
+///
+/// This is [`compose`] on the compiled form, which has no label maps and no
+/// hyper-edge map. A value layer composes when it consists of coercions of
+/// nodes' own values, whose terms run one after the other; any other is
+/// refused.
+///
+/// # Errors
+///
+/// [`ComposeError::NotExecutable`] and [`ComposeError::Inexpressible`], as
+/// [`compose`].
+pub fn compose_compiled(
+    c1: &CompiledMigration,
+    c2: &CompiledMigration,
+    s: &Schema,
+    t: &Schema,
+    u: &Schema,
+) -> Result<CompiledMigration, ComposeError> {
+    let plans = [
+        plan_stage(ComposeStage::First, s, t, c1)?,
+        plan_stage(ComposeStage::Second, t, u, c2)?,
+    ];
+    let first = Stage {
+        src: s,
+        tgt: t,
+        compiled: c1,
+        plan: &plans[0],
+    };
+    let second = Stage {
+        src: t,
+        tgt: u,
+        compiled: c2,
+        plan: &plans[1],
+    };
+    let structure = compose_structure(&first, &second)?;
+    let hyper_resolver = compose_fans(&first, &second, &structure)?;
+    let op_term_assignments = compose_assignments(&first, &second, &structure)?;
+    Ok(CompiledMigration {
+        surviving_verts: structure.vertices.values().cloned().collect(),
+        surviving_edges: structure.edges.values().cloned().collect(),
+        vertex_remap: structure.vertices.into_iter().collect(),
+        edge_remap: structure.edges.into_iter().collect(),
+        resolver: structure.resolver.into_iter().collect(),
+        hyper_resolver,
+        field_transforms: HashMap::new(),
+        conditional_survival: HashMap::new(),
+        op_term_assignments,
+        expansion_path: HashMap::new(),
+        severed: structure.severed,
+    })
+}
+
+fn compile_stage(
+    stage: ComposeStage,
+    src: &Schema,
+    tgt: &Schema,
+    migration: &Migration,
+) -> Result<CompiledMigration, ComposeError> {
+    crate::compile(src, tgt, migration).map_err(|source| ComposeError::NotCompilable {
+        stage,
+        source: Box::new(source),
+    })
+}
+
+fn plan_stage(
+    stage: ComposeStage,
+    src: &Schema,
+    tgt: &Schema,
+    compiled: &CompiledMigration,
+) -> Result<RestrictPlan, ComposeError> {
+    RestrictPlan::compile(src, tgt, compiled).map_err(|source| ComposeError::NotExecutable {
+        stage,
+        source: Box::new(source),
+    })
+}
+
+/// The entries of `m1` that the composite drops.
+fn report_dropped(
+    first: &Stage<'_>,
+    second: &Stage<'_>,
+    structure: &Structure,
+    m1: &Migration,
+    report: &mut ComposeReport,
+) {
+    let mut vertices: Vec<&Name> = m1.vertex_map.keys().collect();
+    vertices.sort_unstable();
+    report.dropped_vertices = vertices
+        .into_iter()
+        .filter(|v| !structure.vertices.contains_key(*v))
+        .cloned()
+        .collect();
+    let mut edges: Vec<&Edge> = m1.edge_map.keys().collect();
+    edges.sort_unstable();
+    report.dropped_edges = edges
+        .into_iter()
+        .filter(|e| first.vertex(&e.src).is_some() && first.vertex(&e.tgt).is_some())
+        .filter(|e| !structure.edges.contains_key(*e))
+        .cloned()
+        .collect();
+    let mut keys: Vec<(&(Name, Name), &Edge)> = m1.resolver.iter().collect();
+    keys.sort_unstable();
+    report.dropped_resolver_keys = keys
+        .into_iter()
+        .filter(|((a, b), edge)| {
+            second.vertex(a).is_none()
+                || second.vertex(b).is_none()
+                || !matches!(
+                    second.plan.edge_image.fate(edge),
+                    Some(panproto_inst::EdgeFate::Keep(_))
+                )
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+}
+
+/// The hyper-edge map and the label map of the composite. A hyper-edge is
+/// mapped when both migrations map it, and a label of a mapped hyper-edge is
+/// renamed by both.
+#[allow(clippy::type_complexity)]
+fn compose_labels(
+    m1: &Migration,
+    m2: &Migration,
+    report: &mut ComposeReport,
+) -> (HashMap<Name, Name>, HashMap<(Name, Name), Name>) {
+    let mut hyper_edge_map = HashMap::new();
+    let mut label_map = HashMap::new();
+    let mut hyper_edges: Vec<(&Name, &Name)> = m1.hyper_edge_map.iter().collect();
+    hyper_edges.sort_unstable();
+    for (source, middle) in hyper_edges {
+        let Some(target) = m2.hyper_edge_map.get(middle) else {
+            report.dropped_hyper_edges.push(source.clone());
+            continue;
+        };
+        hyper_edge_map.insert(source.clone(), target.clone());
+        let mut renamed: std::collections::BTreeSet<&Name> = m1
+            .label_map
+            .keys()
+            .filter(|(hyper_edge, _)| hyper_edge == source)
+            .map(|(_, label)| label)
+            .collect();
+        renamed.extend(
+            m2.label_map
+                .keys()
+                .filter(|(hyper_edge, label)| {
+                    hyper_edge == middle
+                        && !m1.label_map.contains_key(&(source.clone(), label.clone()))
+                })
+                .map(|(_, label)| label),
+        );
+        for label in renamed {
+            let key = (source.clone(), label.clone());
+            let at_middle = m1.label_map.get(&key).unwrap_or(label);
+            let last = m2
+                .label_map
+                .get(&(middle.clone(), at_middle.clone()))
+                .unwrap_or(at_middle);
+            label_map.insert(key, last.clone());
+        }
+    }
+    let mut labels: Vec<&(Name, Name)> = m1.label_map.keys().collect();
+    labels.sort_unstable();
+    report.dropped_labels = labels
+        .into_iter()
+        .filter(|(hyper_edge, _)| !hyper_edge_map.contains_key(hyper_edge))
+        .cloned()
+        .collect();
+    (hyper_edge_map, label_map)
+}
+
+/// The expression resolvers of the composite, keyed by final anchors: those of
+/// `m1` whose key `m2` keeps, and those of `m2`, which win.
+fn compose_expr_resolvers(
+    m1: &Migration,
+    m2: &Migration,
+    second: &Stage<'_>,
+) -> HashMap<(Name, Name), Expr> {
+    let mut composed = HashMap::new();
+    for ((a, b), expr) in &m1.expr_resolvers {
+        if let (Some(a), Some(b)) = (second.vertex(a), second.vertex(b)) {
+            composed.insert((a.clone(), b.clone()), expr.clone());
+        }
+    }
+    for (key, expr) in &m2.expr_resolvers {
+        composed.insert(key.clone(), expr.clone());
+    }
+    composed
+}
+
+/// The single coercion a stage runs at a vertex, as its compiled form states
+/// it.
+fn stage_coercion(stage: &Stage<'_>, vertex: &Name) -> Option<CoercionSpec> {
+    stage
+        .compiled
+        .op_term_assignments
+        .get(vertex)?
+        .iter()
+        .find_map(|assignment| match assignment {
+            TermAssignment::Compute {
+                term,
+                inverse,
+                coercion_class,
+                ..
+            } => Some(CoercionSpec {
+                forward: term.clone(),
+                inverse: inverse.clone(),
+                class: *coercion_class,
+            }),
+            _ => None,
+        })
+}
+
+/// Refuse a first stage that computes values at a vertex the second drops.
+fn refuse_coercion_before_drop(
+    first: &Stage<'_>,
+    structure: &Structure,
+) -> Result<(), ComposeRefusal> {
+    let mut vertices: Vec<&Name> = first
+        .compiled
+        .op_term_assignments
+        .iter()
+        .filter(|(vertex, terms)| !terms.is_empty() && first.vertex(vertex).is_some())
+        .map(|(vertex, _)| vertex)
+        .collect();
+    vertices.sort_unstable();
+    vertices
+        .into_iter()
+        .find(|vertex| !structure.vertices.contains_key(*vertex))
+        .map_or(Ok(()), |vertex| {
+            Err(ComposeRefusal::CoercionBeforeDrop {
+                vertex: vertex.to_string(),
+            })
+        })
+}
+
+/// The coercions of the composite.
+///
+/// At a kept vertex that one stage coerces, that stage's coercion; at one that
+/// both coerce, the second's term applied to the first's. A vertex that
+/// neither coerces, and for whose kinds the final schema registers a coercion,
+/// is refused: compiling the composite would apply it.
+fn compose_coercion_tables(
+    first: &Stage<'_>,
+    second: &Stage<'_>,
+    structure: &Structure,
+    u: &Schema,
+) -> Result<HashMap<Name, CoercionSpec>, ComposeRefusal> {
+    refuse_coercion_before_drop(first, structure)?;
+    let mut composed = HashMap::new();
+    for (vertex, image) in &structure.vertices {
+        let middle = first.vertex(vertex).unwrap_or(vertex);
+        let spec = match (
+            stage_coercion(first, vertex),
+            stage_coercion(second, middle),
+        ) {
+            (Some(one), Some(other)) => {
+                if !substitution_is_exact(&one.forward, &other.forward) {
+                    return Err(ComposeRefusal::CoercionNotComposable {
+                        vertex: vertex.to_string(),
+                    });
+                }
+                Some(compose_coercions(&one, &other))
+            }
+            (Some(spec), None) | (None, Some(spec)) => {
+                if reads_the_instance(&spec.forward) && stage_coercion(first, vertex).is_none() {
+                    return Err(ComposeRefusal::CoercionNotComposable {
+                        vertex: vertex.to_string(),
+                    });
+                }
+                Some(spec)
+            }
+            (None, None) => None,
+        };
+        if let Some(spec) = spec {
+            composed.insert(vertex.clone(), spec);
+        } else if let (Some(source), Some(target)) = (first.src.vertex(vertex), u.vertex(image))
+            && source.kind != target.kind
+            && u.coercions
+                .contains_key(&(source.kind.clone(), target.kind.clone()))
+        {
+            return Err(ComposeRefusal::InferredCoercion {
+                vertex: vertex.to_string(),
+            });
+        }
+    }
+    Ok(composed)
+}
+
+/// The op-to-term assignments of the composite of two compiled stages: at each
+/// kept vertex the first's and then the second's.
+fn compose_assignments(
+    first: &Stage<'_>,
+    second: &Stage<'_>,
+    structure: &Structure,
+) -> Result<HashMap<Name, Vec<TermAssignment>>, ComposeRefusal> {
+    for (stage, which) in [(first, ComposeStage::First), (second, ComposeStage::Second)] {
+        let coerces = |assignment: &TermAssignment| {
+            matches!(
+                assignment,
+                TermAssignment::Compute { target, scope: TermScope::Field, term, .. }
+                    if target == COERCION_INPUT
+                        && (which == ComposeStage::First || !reads_the_instance(term))
+            )
+        };
+        let mut offending: Vec<&Name> = stage
+            .compiled
+            .field_transforms
+            .iter()
+            .filter(|(_, transforms)| !transforms.is_empty())
+            .map(|(vertex, _)| vertex)
+            .chain(
+                stage
+                    .compiled
+                    .op_term_assignments
+                    .iter()
+                    .filter(|(_, terms)| !terms.iter().all(coerces))
+                    .map(|(vertex, _)| vertex),
+            )
+            .collect();
+        offending.sort_unstable();
+        if let Some(vertex) = offending.first() {
+            return Err(ComposeRefusal::ValueLayer {
+                stage: which,
+                vertex: vertex.to_string(),
+            });
+        }
+    }
+    refuse_coercion_before_drop(first, structure)?;
+    let mut composed = HashMap::new();
+    for vertex in structure.vertices.keys() {
+        let middle = first.vertex(vertex).unwrap_or(vertex);
+        let terms: Vec<TermAssignment> = first
+            .compiled
+            .op_term_assignments
+            .get(vertex)
+            .into_iter()
+            .chain(second.compiled.op_term_assignments.get(middle))
+            .flatten()
+            .cloned()
+            .collect();
+        if !terms.is_empty() {
+            composed.insert(vertex.clone(), terms);
+        }
+    }
+    Ok(composed)
+}
+
+/// Whether `expr` reads the instance around the node it is evaluated at.
+fn reads_the_instance(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(_) | Expr::Lit(_) => false,
+        Expr::Lam(_, body) | Expr::Field(body, _) => reads_the_instance(body),
+        Expr::App(f, x) | Expr::Index(f, x) => reads_the_instance(f) || reads_the_instance(x),
+        Expr::Record(fields) => fields.iter().any(|(_, e)| reads_the_instance(e)),
+        Expr::List(items) => items.iter().any(reads_the_instance),
+        Expr::Match { scrutinee, arms } => {
+            reads_the_instance(scrutinee) || arms.iter().any(|(_, e)| reads_the_instance(e))
+        }
+        Expr::Let { value, body, .. } => reads_the_instance(value) || reads_the_instance(body),
+        Expr::Builtin(op, args) => {
+            matches!(
+                op,
+                BuiltinOp::Edge
+                    | BuiltinOp::Children
+                    | BuiltinOp::HasEdge
+                    | BuiltinOp::EdgeCount
+                    | BuiltinOp::Anchor
+                    | BuiltinOp::Edges
+            ) || args.iter().any(reads_the_instance)
+        }
+    }
+}
+
+/// Whether evaluating `second` with `first` substituted for its input is
+/// evaluating `first`, writing the result as a value, and evaluating `second`
+/// on it: `second` reads its input and nothing else, and evaluates it whatever
+/// it is, and the result of `first` is a scalar, or a list of such, which a
+/// value holds exactly.
+fn substitution_is_exact(first: &Expr, second: &Expr) -> bool {
+    panproto_expr::free_vars(second)
+        .iter()
+        .all(|name| &**name == COERCION_INPUT)
+        && !reads_the_instance(second)
+        && evaluates_input(second)
+        && is_exact_value(first)
+}
+
+/// Whether evaluating `expr` always evaluates its input.
+fn evaluates_input(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(name) => &**name == COERCION_INPUT,
+        Expr::Lit(_) | Expr::Lam(..) => false,
+        Expr::Field(body, _) => evaluates_input(body),
+        Expr::App(f, x) | Expr::Index(f, x) => evaluates_input(f) || evaluates_input(x),
+        Expr::Record(fields) => fields.iter().any(|(_, e)| evaluates_input(e)),
+        Expr::List(items) => items.iter().any(evaluates_input),
+        Expr::Match { scrutinee, .. } => evaluates_input(scrutinee),
+        Expr::Let { name, value, body } => {
+            evaluates_input(value) || (&**name != COERCION_INPUT && evaluates_input(body))
+        }
+        Expr::Builtin(op, args) => {
+            args.len() == op.arity()
+                && !matches!(
+                    op,
+                    BuiltinOp::Map
+                        | BuiltinOp::Filter
+                        | BuiltinOp::Fold
+                        | BuiltinOp::FlatMap
+                        | BuiltinOp::Range
+                )
+                && args.iter().any(evaluates_input)
+        }
+    }
+}
+
+/// Whether the literal `expr` evaluates to is the literal of the value it is
+/// written as, read off its form.
+fn is_exact_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(name) => &**name == COERCION_INPUT,
+        Expr::Lit(literal) => is_exact_literal(literal),
+        Expr::List(items) => items.iter().all(is_exact_value),
+        Expr::Match { arms, .. } => arms.iter().all(|(pattern, body)| {
+            matches!(pattern, Pattern::Wildcard | Pattern::Lit(_)) && is_exact_value(body)
+        }),
+        Expr::Builtin(op, args) => args.len() == op.arity() && has_scalar_result(*op),
+        Expr::Lam(..)
+        | Expr::App(..)
+        | Expr::Record(_)
+        | Expr::Field(..)
+        | Expr::Index(..)
+        | Expr::Let { .. } => false,
+    }
+}
+
+fn is_exact_literal(literal: &Literal) -> bool {
+    match literal {
+        Literal::Record(_) | Literal::Closure { .. } => false,
+        Literal::List(items) => items.iter().all(is_exact_literal),
+        _ => true,
+    }
+}
+
+/// Whether a builtin given all its arguments evaluates to a scalar.
+const fn has_scalar_result(op: BuiltinOp) -> bool {
+    matches!(
+        op,
+        BuiltinOp::Sub
+            | BuiltinOp::Mul
+            | BuiltinOp::Div
+            | BuiltinOp::Mod
+            | BuiltinOp::Neg
+            | BuiltinOp::Abs
+            | BuiltinOp::Floor
+            | BuiltinOp::Ceil
+            | BuiltinOp::Round
+            | BuiltinOp::Eq
+            | BuiltinOp::Neq
+            | BuiltinOp::Lt
+            | BuiltinOp::Lte
+            | BuiltinOp::Gt
+            | BuiltinOp::Gte
+            | BuiltinOp::And
+            | BuiltinOp::Or
+            | BuiltinOp::Not
+            | BuiltinOp::Upper
+            | BuiltinOp::Lower
+            | BuiltinOp::Trim
+            | BuiltinOp::Replace
+            | BuiltinOp::Join
+            | BuiltinOp::Length
+            | BuiltinOp::Len
+            | BuiltinOp::TruncateStr
+            | BuiltinOp::IntToFloat
+            | BuiltinOp::FloatToInt
+            | BuiltinOp::IntToStr
+            | BuiltinOp::FloatToStr
+            | BuiltinOp::StrToInt
+            | BuiltinOp::StrToFloat
+            | BuiltinOp::TypeOf
+            | BuiltinOp::IsNull
+            | BuiltinOp::IsList
+            | BuiltinOp::HasField
+            | BuiltinOp::ToString
+            | BuiltinOp::ParseDecimal
+            | BuiltinOp::DecimalToFloat
+            | BuiltinOp::Add
+    )
+}
+
+/// Check that the composite document compiles to the plan its structure
+/// states.
+fn check_realized(
+    composed: &Migration,
+    structure: &Structure,
+    hyper_resolver: &panproto_inst::HyperResolverTable,
+    s: &Schema,
+    u: &Schema,
+) -> Result<(), ComposeRefusal> {
+    let refuse = |detail: String| ComposeRefusal::NotRealized { detail };
+    let compiled = crate::compile(s, u, composed).map_err(|e| refuse(e.to_string()))?;
+    let stated = CompiledMigration {
+        surviving_verts: structure.vertices.values().cloned().collect(),
+        vertex_remap: structure.vertices.clone().into_iter().collect(),
+        edge_remap: structure.edges.clone().into_iter().collect(),
+        resolver: structure.resolver.clone().into_iter().collect(),
+        hyper_resolver: hyper_resolver.clone(),
+        severed: structure.severed.clone(),
+        ..CompiledMigration::default()
+    };
+    let plan = |migration: &CompiledMigration| {
+        RestrictPlan::compile(s, u, migration).map_err(|e| refuse(e.to_string()))
+    };
+    let (compiled_plan, stated_plan) = (plan(&compiled)?, plan(&stated)?);
+    if compiled_plan.edge_image != stated_plan.edge_image {
+        return Err(refuse("the images of the edges differ".to_owned()));
+    }
+    if compiled_plan.contraction != stated_plan.contraction {
+        return Err(refuse("the contractions differ".to_owned()));
+    }
+    if compiled.vertex_remap != stated.vertex_remap
+        || compiled.surviving_verts != stated.surviving_verts
+    {
+        return Err(refuse("the images of the vertices differ".to_owned()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -504,6 +856,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let c = compose(&id_mig, &m).unwrap();
@@ -529,6 +882,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let id_mig = Migration::identity(
@@ -561,6 +915,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let m2 = Migration {
@@ -574,6 +929,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let m3 = Migration {
@@ -587,6 +943,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let left = compose(&compose(&m1, &m2).unwrap(), &m3).unwrap();
@@ -620,6 +977,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let m2 = Migration {
@@ -636,6 +994,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let m3 = Migration {
@@ -652,6 +1011,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let left = compose(&compose(&m1, &m2).unwrap(), &m3).unwrap();
@@ -684,6 +1044,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         // m2 only maps "c", dropping "d"
@@ -698,6 +1059,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let c = compose(&m1, &m2).unwrap();
@@ -767,6 +1129,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         // m2 maps only "c", dropping "d" and the edge c->d.
         let m2 = Migration {
@@ -780,6 +1143,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let (composed, report) = compose_with_report(&m1, &m2).unwrap();

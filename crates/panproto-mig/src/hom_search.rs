@@ -596,6 +596,7 @@ pub fn morphism_to_migration(found: &FoundMorphism) -> crate::Migration {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     }
 }
 

@@ -166,6 +166,7 @@ fn rename_all_migration(schema: &Schema) -> Migration {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     }
 }
 

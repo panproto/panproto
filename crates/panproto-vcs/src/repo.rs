@@ -2589,6 +2589,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let (dom, cod, morph) = panproto_mig::induced_theory_morphism(&old, &new, &crossed);

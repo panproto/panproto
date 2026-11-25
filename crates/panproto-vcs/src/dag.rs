@@ -915,6 +915,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig01_id = store.put(&Object::Migration {
             src: s0_id,
@@ -937,6 +938,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig12_id = store.put(&Object::Migration {
             src: s1_id,
@@ -1030,6 +1032,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let bad_mig_id = store.put(&Object::Migration {
             src: s_src_id,
@@ -1085,6 +1088,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig_id = store.put(&Object::Migration {
             src: s_src_id,
@@ -1166,6 +1170,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig01_id = store.put(&Object::Migration {
             src: s0_id,
@@ -1189,6 +1194,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig12_id = store.put(&Object::Migration {
             src: s1_id,
@@ -1276,6 +1282,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig01_id = store.put(&Object::Migration {
             src: s0_id,
@@ -1299,6 +1306,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig12_id = store.put(&Object::Migration {
             src: s1_id,

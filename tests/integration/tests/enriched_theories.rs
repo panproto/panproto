@@ -1269,6 +1269,7 @@ fn provenance_rename() -> Result<(), Box<dyn std::error::Error>> {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Verify provenance: old_name maps to new_name.
@@ -1294,6 +1295,7 @@ fn provenance_rename() -> Result<(), Box<dyn std::error::Error>> {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let composed = panproto_mig::compose(&mig, &id_mig)?;

@@ -342,6 +342,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let diag = validate_migration(&schema, &schema, &migration);
         assert!(diag.is_clean());
@@ -362,6 +363,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let diag = validate_migration(&schema, &schema, &migration);
         assert_ne!(diag.migration_warnings, Vec::<String>::new());
@@ -400,6 +402,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         }
     }
 

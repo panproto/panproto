@@ -489,6 +489,7 @@ fn custom_protocol_projection_migration() -> Result<(), Box<dyn std::error::Erro
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let compiled = compile(&src_schema, &tgt_schema, &migration)?;

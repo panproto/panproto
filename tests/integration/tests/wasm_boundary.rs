@@ -61,6 +61,7 @@ fn migration_msgpack_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let bytes = rmp_serde::to_vec(&migration)?;
