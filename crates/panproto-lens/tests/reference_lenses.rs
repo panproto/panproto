@@ -20020,3 +20020,245 @@ proptest! {
         }
     }
 }
+
+/// `f := 10 / x` at `p`, reading the child `x`, and the successor of its own
+/// value, with its inverse, at `v`.
+struct QuotientOfChild;
+
+impl QuotientOfChild {
+    fn child(graph: &RefGraph, node: u32) -> Option<i64> {
+        let mut children = graph
+            .edges
+            .values()
+            .filter(|edge| edge.src == node && edge.label.name.as_deref() == Some("x"))
+            .map(|edge| &graph.nodes[&edge.tgt]);
+        match (children.next().map(|child| &child.value), children.next()) {
+            (Some(Some(RefPresence::Present(RefValue::Int(value)))), None) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+impl ValueLayer for QuotientOfChild {
+    fn canonical_semantics(&self) -> ValueLayerSemantics {
+        ValueLayerSemantics {
+            domain: "panproto-lens/graph-test/quotient-of-child",
+            version: 1,
+            canonical_payload: Vec::new(),
+        }
+    }
+
+    fn survives(&self, _: &RefGraph, _: &RefNode) -> Result<bool, RefPredicateRefusal> {
+        Ok(true)
+    }
+
+    fn transform(
+        &self,
+        source: &RefGraph,
+        node: &RefNode,
+    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), LayerRefusal> {
+        let mut fields = node.fields.clone();
+        let mut value = node.value.clone();
+        if node.anchor == "p" {
+            let quotient = Self::child(source, node.id)
+                .filter(|divisor| *divisor != 0)
+                .map(|divisor| 10 / divisor)
+                .ok_or_else(|| LayerRefusal {
+                    kind: "field_transform_failed".to_owned(),
+                    detail: "f".to_owned(),
+                })?;
+            fields.insert("f".to_owned(), RefValue::Int(quotient));
+        } else if let Some(RefPresence::Present(RefValue::Int(own))) = value {
+            value = Some(RefPresence::Present(RefValue::Int(own + 1)));
+        }
+        Ok((fields, value))
+    }
+
+    fn restore(
+        &self,
+        view: &RefNode,
+        original_fields: Option<&BTreeMap<String, RefValue>>,
+        original_value: Option<&Option<RefPresence>>,
+    ) -> RefRestored {
+        let fields = original_fields
+            .cloned()
+            .unwrap_or_else(|| view.fields.clone());
+        let own = |value: Option<&RefPresence>| match value {
+            Some(RefPresence::Present(RefValue::Int(own))) => Some(*own),
+            _ => None,
+        };
+        let recorded = original_value.and_then(Option::as_ref);
+        let value = match (own(view.value.as_ref()), own(recorded)) {
+            (Some(shown), Some(source)) if source + 1 == shown => recorded.cloned(),
+            (Some(shown), _) => Some(RefPresence::Present(RefValue::Int(shown - 1))),
+            _ => view.value.clone(),
+        };
+        RefRestored::admitted(fields, value)
+    }
+
+    fn restore_from(
+        &self,
+        baseline: &RefGraph,
+        view: &RefNode,
+        original_fields: Option<&BTreeMap<String, RefValue>>,
+        original_value: Option<&Option<RefPresence>>,
+    ) -> RefRestored {
+        let node = &baseline.nodes[&view.id];
+        if node.anchor != "p" {
+            return self.restore(view, original_fields, original_value);
+        }
+        if self.transform(baseline, node).is_err() {
+            return RefRestored::admitted(node.fields.clone(), node.value.clone());
+        }
+        // The run wrote `f`; every other field is the view's.
+        let mut fields = view.fields.clone();
+        match node.fields.get("f") {
+            Some(source) => fields.insert("f".to_owned(), source.clone()),
+            None => fields.remove("f"),
+        };
+        RefRestored::admitted(fields, view.value.clone())
+    }
+
+    fn replay_refusal(&self, _: &RefNode, field: &str) -> PutFieldRefusal {
+        let field = field.to_owned();
+        if field == "f" {
+            PutFieldRefusal::DerivedCellEdited { field }
+        } else {
+            PutFieldRefusal::TransformNotInvertible { field }
+        }
+    }
+}
+
+/// The graph of one `p` node 0 over the `v` node its edge names, and two `v`
+/// nodes 1 and 2 with the given values.
+fn quotient_graph(
+    fields: &[(&str, i64)],
+    values: [i64; 2],
+    (edge, child): (u32, u32),
+) -> RefGraph {
+    let mut graph = RefGraph::default();
+    let mut parent = RefNode::new(0, "p");
+    parent.fields = fields
+        .iter()
+        .map(|(field, value)| ((*field).to_owned(), RefValue::Int(*value)))
+        .collect();
+    graph.nodes.insert(0, parent);
+    for (id, value) in [1, 2].into_iter().zip(values) {
+        let mut node = RefNode::new(id, "v");
+        node.value = Some(RefPresence::Present(RefValue::Int(value)));
+        graph.nodes.insert(id, node);
+    }
+    graph.edges.insert(
+        edge,
+        RefGEdge {
+            src: 0,
+            tgt: child,
+            label: RefSEdge::new("p", "v", "prop", Some("x")),
+            position: None,
+        },
+    );
+    graph
+}
+
+/// The baseline run refuses a node whose new child's recorded value is zero,
+/// while the restored child's value is not: the replay on the restored
+/// source decides the node, and no edit of the node that the replay does not
+/// reproduce is admitted.
+#[test]
+fn a_refusing_baseline_run_leaves_the_replay_to_decide_the_node() {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::CoercionClass;
+    use panproto_inst::FieldTransform as F;
+
+    let schema = RefSchema::default()
+        .vertex("p", "object")
+        .vertex("v", "integer")
+        .edge("p", "v", "prop", Some("x"))
+        .edge("p", "v", "prop", Some("f"));
+    let mut compiled = prod_migration(&RefMigration {
+        surviving_verts: schema.vertices.keys().cloned().collect(),
+        surviving_edges: schema.edges.clone(),
+        ..RefMigration::default()
+    });
+    let step = |op, left, right| Expr::Builtin(op, vec![left, right]);
+    compiled.field_transforms.insert(
+        "p".into(),
+        vec![F::ComputeField {
+            target_key: "f".to_owned(),
+            expr: step(
+                BuiltinOp::Div,
+                Expr::Lit(Literal::Int(10)),
+                Expr::Var("x".into()),
+            ),
+            inverse: None,
+            coercion_class: CoercionClass::Projection,
+        }],
+    );
+    compiled.field_transforms.insert(
+        "v".into(),
+        vec![F::ApplyExpr {
+            key: "__value__".to_owned(),
+            expr: step(
+                BuiltinOp::Add,
+                Expr::Var("v".into()),
+                Expr::Lit(Literal::Int(1)),
+            ),
+            inverse: Some(step(
+                BuiltinOp::Sub,
+                Expr::Var("v".into()),
+                Expr::Lit(Literal::Int(1)),
+            )),
+            coercion_class: CoercionClass::Iso,
+        }],
+    );
+    let mut migration = ref_migration(&compiled);
+    migration.output_fields = reference_output_fields(&compiled);
+    let production = Lens {
+        compiled,
+        src_schema: prod_schema(&schema),
+        tgt_schema: prod_schema(&schema),
+    };
+    let pair = Pair::with_production(
+        schema.clone(),
+        schema,
+        migration,
+        &QuotientOfChild,
+        production,
+    );
+    let source = quotient_graph(&[("k", 0)], [1, 0], (10, 1));
+    let view = quotient_graph(&[("k", 0), ("f", 10)], [2, 1], (10, 1));
+    assert_eq!(replay_refusal_view(&pair, &source), view);
+
+    let derived = "DerivedCellEdited Node(0) f";
+    let independent = "TransformNotInvertible Node(0) k";
+    let refused = "SurvivalPredicateRefused Node(0) EvaluationFailed";
+    for (f, k, shown, expected) in [
+        (2, 0, 6, vec![]),
+        (10, 0, 6, vec![derived]),
+        (2, 3, 6, vec![independent]),
+        (10, 3, 6, vec![derived, independent]),
+        // The new child still holds zero, so get refuses the node.
+        (10, 0, 1, vec![refused]),
+        (2, 3, 1, vec![refused]),
+    ] {
+        let edited = quotient_graph(&[("k", k), ("f", f)], [2, shown], (11, 2));
+        let production =
+            production_put(&pair, &source, &edited).map(without_evaluator_messages);
+        let reference =
+            reference_strict_put(&pair, &source, &edited).map(without_evaluator_messages);
+        assert_eq!(production, reference, "f={f} k={k} shown={shown}");
+        let outcome = production.expect("get of the source succeeds");
+        if expected.is_empty() {
+            let restored = outcome.put.expect("the view is in the domain");
+            assert_eq!(
+                restored,
+                quotient_graph(&[("k", 0)], [1, 5], (11, 2)),
+                "the restored source"
+            );
+            assert_eq!(replay_refusal_view(&pair, &restored), edited);
+        } else {
+            let domain = outcome.domain.expect_err("the view is outside the domain");
+            assert_eq!(domain, expected, "f={f} k={k} shown={shown}");
+        }
+    }
+}
