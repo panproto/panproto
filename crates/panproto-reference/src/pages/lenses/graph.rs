@@ -689,20 +689,17 @@ impl GraphLens<'_> {
                 .or_else(|| c.dropped_nodes.get(&n).map(|x| x.anchor.clone()))
         };
         errs.extend(self.synth_violations(view, c, &anchor_of));
-        let mut refusals = BTreeMap::new();
         for (id, anchor) in &anchors {
             let n = &view.nodes[id];
             let mut node = Node {
                 anchor: anchor.clone(),
                 ..n.clone()
             };
-            if !is_fan_node(view, *id) {
-                let restored =
-                    self.vl
-                        .restore(n, c.original_fields.get(id), c.original_values.get(id));
-                node.fields = restored.fields;
-                node.value = restored.value;
-                refusals.insert(*id, restored.refusals);
+            if let Some(fields) = c.original_fields.get(id) {
+                node.fields.clone_from(fields);
+            }
+            if let Some(value) = c.original_values.get(id) {
+                node.value.clone_from(value);
             }
             out.nodes.insert(*id, node);
         }
@@ -734,6 +731,21 @@ impl GraphLens<'_> {
             }
         }
         let restored: BTreeSet<u32> = anchors.into_keys().collect();
+        let baseline = out.clone();
+        let mut refusals = BTreeMap::new();
+        for id in restored.iter().filter(|id| !is_fan_node(view, **id)) {
+            let layer = self.vl.restore_from(
+                &baseline,
+                &view.nodes[id],
+                c.original_fields.get(id),
+                c.original_values.get(id),
+            );
+            if let Some(node) = out.nodes.get_mut(id) {
+                node.fields = layer.fields;
+                node.value = layer.value;
+            }
+            refusals.insert(*id, layer.refusals);
+        }
         errs.extend(self.next_get_violations(&restored, &out));
         errs.extend(self.replay_violations(view, &out, &refusals));
         errs.extend(self.source_violations(&restored, &out));

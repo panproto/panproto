@@ -1210,6 +1210,20 @@ pub mod restrict {
             original_value: Option<&Option<Presence>>,
         ) -> Restored;
 
+        /// [`ValueLayer::restore`] with the baseline source put reconstructs,
+        /// in which `view`'s node holds its recorded payload. A layer whose
+        /// transform reads other nodes runs its baseline there; a layer that
+        /// reads its own node alone needs no more than that node.
+        fn restore_from(
+            &self,
+            _: &Graph,
+            view: &Node,
+            original_fields: Option<&BTreeMap<String, Value>>,
+            original_value: Option<&Option<Presence>>,
+        ) -> Restored {
+            self.restore(view, original_fields, original_value)
+        }
+
         /// The refusal of a coordinate of `node`, named `field`, at which the
         /// node's transform on the restored source differs from the view and
         /// which [`ValueLayer::restore`] did not refuse. It arises only where

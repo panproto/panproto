@@ -1991,21 +1991,17 @@ fn native_restore_visible(
     for (id, node) in state.presented.nodes.iter().filter(|(id, _)| {
         !carrier_complement.synthesized_nodes.contains_key(id) && !undetermined.contains(id)
     }) {
-        let mut restored = Node {
+        let mut baseline = Node {
             anchor: state.anchors[id].clone(),
             ..node.clone()
         };
-        if !native_is_fan(&state.presented, *id) {
-            let layer = lens.vl.restore(
-                node,
-                complement.original_fields.get(id),
-                complement.original_values.get(id),
-            );
-            restored.fields = layer.fields;
-            restored.value = layer.value;
-            state.refusals.insert(*id, layer.refusals);
+        if let Some(fields) = complement.original_fields.get(id) {
+            baseline.fields.clone_from(fields);
         }
-        state.restored.nodes.insert(*id, restored);
+        if let Some(value) = complement.original_values.get(id) {
+            baseline.value.clone_from(value);
+        }
+        state.restored.nodes.insert(*id, baseline);
     }
     for (id, label) in labels {
         let edge = &state.presented.edges[&id];
@@ -2166,6 +2162,32 @@ fn native_restore_residue(complement: &Complement, state: &mut NativeRestoreStat
     );
 }
 
+/// Restore the payloads of the visible nodes from the baseline tree.
+fn native_restore_payloads(
+    lens: &GraphLens<'_>,
+    complement: &Complement,
+    visible: &BTreeSet<u32>,
+    state: &mut NativeRestoreState,
+) {
+    let baseline = state.restored.clone();
+    for id in visible
+        .iter()
+        .filter(|id| !native_is_fan(&state.presented, **id))
+    {
+        let layer = lens.vl.restore_from(
+            &baseline,
+            &state.presented.nodes[id],
+            complement.original_fields.get(id),
+            complement.original_values.get(id),
+        );
+        if let Some(node) = state.restored.nodes.get_mut(id) {
+            node.fields = layer.fields;
+            node.value = layer.value;
+        }
+        state.refusals.insert(*id, layer.refusals);
+    }
+}
+
 fn native_restore(
     lens: &GraphLens<'_>,
     view: &Tree,
@@ -2183,7 +2205,9 @@ fn native_restore(
         native_reanchor_collisions(lens, counterfactual, collisions, &mut state);
     }
     if native_restore_visible(lens, restore_complement, complement, &mut state) {
+        let visible: BTreeSet<u32> = state.restored.nodes.keys().copied().collect();
         native_restore_residue(restore_complement, &mut state);
+        native_restore_payloads(lens, restore_complement, &visible, &mut state);
         let violations = native_source_violations(lens, &state);
         state.errors.extend(violations);
     }
