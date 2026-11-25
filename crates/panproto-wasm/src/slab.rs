@@ -11,7 +11,7 @@ use std::sync::Arc;
 use panproto_core::gat::{Name, Theory};
 use panproto_core::inst::{CompiledMigration, FieldTransform};
 use panproto_core::io::ProtocolRegistry;
-use panproto_core::lens::{ProtolensChain, SymmetricLens};
+use panproto_core::lens::{ProtolensChain, StagedLens, SymmetricLens};
 use panproto_core::lens_dsl::{CompiledLens, steps::CompiledStage};
 use panproto_core::schema::{Protocol, Schema};
 use panproto_core::vcs::{DataSetObject, MemStore};
@@ -29,10 +29,7 @@ pub enum Resource {
     Protocol(Protocol),
     /// A built schema.
     Schema(Arc<Schema>),
-    /// A compiled migration ready for per-record application.
-    Migration(CompiledMigration),
-    /// A compiled migration bundled with its source and target schemas,
-    /// needed for lens put operations and accurate schema reconstruction.
+    /// A compiled migration with its source and target schemas.
     MigrationWithSchemas {
         /// The compiled migration.
         compiled: CompiledMigration,
@@ -41,6 +38,8 @@ pub enum Resource {
         /// The target schema (post-migration).
         tgt_schema: Arc<Schema>,
     },
+    /// A lens of several stages that no one migration composes.
+    StagedLens(StagedLens),
     /// An I/O protocol registry with the 50 base protocol codecs.
     IoRegistry(Box<ProtocolRegistry>),
     /// A GAT theory.
@@ -249,15 +248,19 @@ pub fn as_schema(resource: &Resource) -> Result<&Schema, WasmError> {
 }
 
 /// Extract a `CompiledMigration` reference from a resource, or return
-/// a type mismatch error. Accepts both `Migration` and
-/// `MigrationWithSchemas` variants.
+/// a type mismatch error.
 pub const fn as_migration(resource: &Resource) -> Result<&CompiledMigration, WasmError> {
     match resource {
-        Resource::Migration(m) | Resource::MigrationWithSchemas { compiled: m, .. } => Ok(m),
-        _ => Err(WasmError::TypeMismatch {
-            expected: "Migration",
-            actual: resource_type_name(resource),
-        }),
+        Resource::MigrationWithSchemas { compiled, .. } => Ok(compiled),
+        _ => Err(not_a_migration(resource)),
+    }
+}
+
+/// The type mismatch of a resource that is not a compiled migration.
+pub const fn not_a_migration(resource: &Resource) -> WasmError {
+    WasmError::TypeMismatch {
+        expected: "Migration",
+        actual: resource_type_name(resource),
     }
 }
 
@@ -393,8 +396,8 @@ const fn resource_type_name(resource: &Resource) -> &'static str {
     match resource {
         Resource::Protocol(_) => "Protocol",
         Resource::Schema(_) => "Schema",
-        Resource::Migration(_) => "Migration",
         Resource::MigrationWithSchemas { .. } => "MigrationWithSchemas",
+        Resource::StagedLens(_) => "StagedLens",
         Resource::IoRegistry(_) => "IoRegistry",
         Resource::Theory(_) => "Theory",
         Resource::VcsRepo(_) => "VcsRepo",
@@ -412,10 +415,6 @@ const fn resource_type_name_ref(resource: &Resource) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
-
-    use panproto_core::inst::CompiledMigration;
-    use panproto_core::schema::Protocol;
 
     use super::*;
 
@@ -431,19 +430,12 @@ mod tests {
         }
     }
 
-    fn test_migration() -> CompiledMigration {
-        CompiledMigration {
-            surviving_verts: HashSet::new(),
-            surviving_edges: HashSet::new(),
-            vertex_remap: HashMap::new(),
-            edge_remap: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            field_transforms: HashMap::new(),
-            conditional_survival: HashMap::new(),
-            op_term_assignments: HashMap::new(),
-            expansion_path: HashMap::new(),
-            severed: std::collections::BTreeSet::new(),
+    fn test_migration() -> Resource {
+        let schema = Arc::new(Schema::default());
+        Resource::MigrationWithSchemas {
+            compiled: CompiledMigration::default(),
+            src_schema: Arc::clone(&schema),
+            tgt_schema: schema,
         }
     }
 
@@ -473,7 +465,7 @@ mod tests {
     fn free_and_reuse_slot() {
         let h1 = alloc(Resource::Protocol(test_protocol()));
         free(h1);
-        let h2 = alloc(Resource::Migration(test_migration()));
+        let h2 = alloc(test_migration());
         // Should reuse the freed slot.
         assert_eq!(h1, h2);
         free(h2);
@@ -497,7 +489,7 @@ mod tests {
     #[test]
     fn alloc_multiple_resources() {
         let h1 = alloc(Resource::Protocol(test_protocol()));
-        let h2 = alloc(Resource::Migration(test_migration()));
+        let h2 = alloc(test_migration());
         assert_ne!(h1, h2);
 
         let r1 = try_get(h1, |r| {
@@ -519,7 +511,7 @@ mod tests {
     #[test]
     fn with_two_resources_works() {
         let h1 = alloc(Resource::Protocol(test_protocol()));
-        let h2 = alloc(Resource::Migration(test_migration()));
+        let h2 = alloc(test_migration());
         let result = try_get_two(h1, h2, |r1, r2| {
             as_protocol(r1)?;
             as_migration(r2)?;

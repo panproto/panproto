@@ -422,67 +422,114 @@ impl From<schema::ValidationError> for SerializableValidationError {
     }
 }
 
-/// Extract migration and schema references from a resource.
-///
-/// Returns references to the compiled migration and the source/target schemas.
-/// For `MigrationWithSchemas`, uses `Arc::clone()` for O(1) schema sharing.
-/// For bare `Migration`, builds minimal schemas from surviving vertices/edges.
-pub(super) fn extract_migration_ref(
-    r: &Resource,
-) -> Result<
-    (
-        &CompiledMigration,
-        panproto_core::schema::Schema,
-        panproto_core::schema::Schema,
-    ),
-    WasmError,
-> {
-    if let Resource::MigrationWithSchemas {
-        compiled,
-        src_schema,
-        tgt_schema,
-    } = r
-    {
-        // Arc::deref + clone; still clones the Schema. For truly zero-cost
-        // sharing, the downstream APIs would need to accept &Schema.
-        Ok((compiled, (**src_schema).clone(), (**tgt_schema).clone()))
-    } else {
-        let compiled = slab::as_migration(r)?;
-        let minimal = build_minimal_schema(compiled);
-        Ok((compiled, minimal.clone(), minimal))
+/// A compiled migration with its source and target schemas.
+type CarriedMigration<'r> = (
+    &'r CompiledMigration,
+    &'r std::sync::Arc<Schema>,
+    &'r std::sync::Arc<Schema>,
+);
+
+/// The compiled migration a resource holds, with its two schemas.
+pub(super) const fn migration_with_schemas(
+    resource: &Resource,
+) -> Result<CarriedMigration<'_>, WasmError> {
+    match resource {
+        Resource::MigrationWithSchemas {
+            compiled,
+            src_schema,
+            tgt_schema,
+        } => Ok((compiled, src_schema, tgt_schema)),
+        other => Err(slab::not_a_migration(other)),
     }
 }
 
-/// Extract migration and schemas as owned values from a resource.
-///
-/// Same as [`extract_migration_ref`] but clones the compiled migration,
-/// which is needed for lens operations that require ownership.
+/// The compiled migration a resource holds, with copies of its two schemas.
+pub(super) fn extract_migration_ref(
+    r: &Resource,
+) -> Result<(&CompiledMigration, Schema, Schema), WasmError> {
+    let (compiled, src_schema, tgt_schema) = migration_with_schemas(r)?;
+    Ok((compiled, (**src_schema).clone(), (**tgt_schema).clone()))
+}
+
+/// Copies of the compiled migration a resource holds and of its two schemas,
+/// for lens operations that take them.
 pub(super) fn extract_migration_owned(
     r: &Resource,
-) -> Result<
-    (
-        CompiledMigration,
-        panproto_core::schema::Schema,
-        panproto_core::schema::Schema,
-    ),
-    WasmError,
-> {
-    if let Resource::MigrationWithSchemas {
+) -> Result<(CompiledMigration, Schema, Schema), WasmError> {
+    let (compiled, src_schema, tgt_schema) = extract_migration_ref(r)?;
+    Ok((compiled.clone(), src_schema, tgt_schema))
+}
+
+/// The lens a resource holds: a compiled migration with its schemas is a lens
+/// of one stage.
+pub(super) fn staged_lens(r: &Resource) -> Result<lens::StagedLens, WasmError> {
+    if let Resource::StagedLens(staged) = r {
+        return Ok(staged.clone());
+    }
+    let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
+    Ok(lens::Lens {
         compiled,
         src_schema,
         tgt_schema,
-    } = r
-    {
-        Ok((
-            compiled.clone(),
-            (**src_schema).clone(),
-            (**tgt_schema).clone(),
-        ))
-    } else {
-        let compiled = slab::as_migration(r)?;
-        let schema = build_minimal_schema(compiled);
-        Ok((compiled.clone(), schema.clone(), schema))
     }
+    .into())
+}
+
+/// A handle to `staged`, a compiled migration with its schemas where it has one
+/// stage.
+pub(super) fn alloc_staged_lens(staged: lens::StagedLens) -> u32 {
+    let Some(only) = staged.single() else {
+        return slab::alloc(Resource::StagedLens(staged));
+    };
+    slab::alloc(Resource::MigrationWithSchemas {
+        compiled: only.compiled.clone(),
+        src_schema: std::sync::Arc::new(only.src_schema.clone()),
+        tgt_schema: std::sync::Arc::new(only.tgt_schema.clone()),
+    })
+}
+
+/// The complement of a lens of several stages on the wire: the encoding of
+/// each part.
+#[derive(Serialize, Deserialize)]
+struct StagedComplementWire {
+    stages: Vec<Vec<u8>>,
+}
+
+/// The bytes of a complement: those of its one part, or of every part.
+pub(super) fn encode_staged_complement(
+    complement: &[lens::Complement],
+) -> Result<Vec<u8>, WasmError> {
+    let failed = |e: rmp_serde::encode::Error| WasmError::SerializationFailed {
+        reason: format!("complement: {e}"),
+    };
+    let mut stages = Vec::with_capacity(complement.len());
+    for part in complement {
+        stages.push(rmp_serde::to_vec_named(part).map_err(failed)?);
+    }
+    match <[Vec<u8>; 1]>::try_from(stages) {
+        Ok([only]) => Ok(only),
+        Err(stages) => rmp_serde::to_vec_named(&StagedComplementWire { stages }).map_err(failed),
+    }
+}
+
+/// Decode the complement of a lens of `stage_count` stages, with the checks of
+/// [`decode_complement`] on each part.
+pub(super) fn decode_staged_complement(
+    bytes: &[u8],
+    stage_count: usize,
+    what: &str,
+) -> Result<Vec<lens::Complement>, WasmError> {
+    if stage_count == 1 {
+        return Ok(vec![decode_complement(bytes, what)?]);
+    }
+    let wire: StagedComplementWire =
+        rmp_serde::from_slice(bytes).map_err(|e| WasmError::DeserializationFailed {
+            reason: format!("{what}: {e}"),
+        })?;
+    wire.stages
+        .iter()
+        .map(|part| decode_complement(part, what))
+        .collect()
 }
 
 /// Build a theory registry for a protocol by name.
@@ -527,75 +574,6 @@ pub(super) fn builtin_protocol_names() -> Vec<String> {
 /// (`rss-atom`), its underscore form (`rss_atom`), and each alias.
 pub(super) fn lookup_builtin_protocol(name: &str) -> Option<panproto_core::schema::Protocol> {
     protocols::registry::descriptor(name).map(|descriptor| (descriptor.protocol)())
-}
-
-/// Build a minimal `Schema` from a `CompiledMigration`'s surviving
-/// vertex and edge sets. This is a fallback used when the full schema
-/// is not available (e.g., when a bare `Resource::Migration` handle is
-/// used instead of `Resource::MigrationWithSchemas`).
-pub(super) fn build_minimal_schema(compiled: &CompiledMigration) -> panproto_core::schema::Schema {
-    use panproto_core::gat::Name;
-    use panproto_core::schema::{Edge, Schema, Vertex};
-    use smallvec::SmallVec;
-
-    let mut vertices = HashMap::new();
-    for v in &compiled.surviving_verts {
-        vertices.insert(
-            v.clone(),
-            Vertex {
-                id: v.clone(),
-                kind: "unknown".into(),
-                nsid: None,
-            },
-        );
-    }
-
-    let mut edges = HashMap::new();
-    let mut outgoing: HashMap<Name, SmallVec<Edge, 4>> = HashMap::new();
-    let mut incoming: HashMap<Name, SmallVec<Edge, 4>> = HashMap::new();
-    let mut between: HashMap<(Name, Name), SmallVec<Edge, 2>> = HashMap::new();
-
-    // Sorted, because `surviving_edges` is a `HashSet` and its iteration order
-    // is seeded per process. The indices built here are slices, and a reader
-    // that takes a slice position rather than a value would otherwise answer
-    // differently on each run for one unchanged migration.
-    let mut ordered_edges: Vec<&Edge> = compiled.surviving_edges.iter().collect();
-    ordered_edges.sort_unstable();
-
-    for e in ordered_edges {
-        edges.insert(e.clone(), e.kind.clone());
-        outgoing.entry(e.src.clone()).or_default().push(e.clone());
-        incoming.entry(e.tgt.clone()).or_default().push(e.clone());
-        between
-            .entry((e.src.clone(), e.tgt.clone()))
-            .or_default()
-            .push(e.clone());
-    }
-
-    Schema {
-        protocol: String::new(),
-        vertices,
-        edges,
-        hyper_edges: HashMap::new(),
-        constraints: HashMap::new(),
-        required: HashMap::new(),
-        nsids: HashMap::new(),
-        entries: Vec::new(),
-        variants: HashMap::new(),
-        orderings: HashMap::new(),
-        recursion_points: HashMap::new(),
-        spans: HashMap::new(),
-        usage_modes: HashMap::new(),
-        nominal: HashMap::new(),
-        coercions: HashMap::new(),
-        mergers: HashMap::new(),
-        defaults: HashMap::new(),
-        policies: HashMap::new(),
-        outgoing,
-        incoming,
-        between,
-        ..Default::default()
-    }
 }
 
 thread_local! {

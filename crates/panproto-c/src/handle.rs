@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use panproto_core::gat::{Model, Theory};
 use panproto_core::inst::CompiledMigration;
 use panproto_core::io::ProtocolRegistry;
-use panproto_core::lens::{ProtolensChain, SymmetricLens};
+use panproto_core::lens::{ProtolensChain, StagedLens, SymmetricLens};
 use panproto_core::lens_dsl::CompiledLens;
 use panproto_core::schema::{Protocol, Schema};
 use panproto_core::vcs::{DataSetObject, Repository};
@@ -90,6 +90,8 @@ pub enum Resource {
         /// The target schema (post-migration).
         tgt_schema: Arc<Schema>,
     },
+    /// A lens of several stages that no one migration composes.
+    StagedLens(Box<StagedLens>),
     /// An I/O protocol registry with all built-in protocol codecs.
     IoRegistry(Box<ProtocolRegistry>),
     /// A GAT theory.
@@ -182,10 +184,14 @@ impl Resource {
     ///
     /// # Errors
     ///
-    /// Returns [`FfiError::TypeMismatch`] when the variant is neither.
+    /// Returns [`FfiError::NotSingleStage`] for a lens of several stages, and
+    /// [`FfiError::TypeMismatch`] for every other variant.
     pub fn as_migration(&self) -> Result<&CompiledMigration, FfiError> {
         match self {
             Self::Migration(m) | Self::MigrationWithSchemas { compiled: m, .. } => Ok(m),
+            Self::StagedLens(lens) => Err(FfiError::NotSingleStage {
+                stages: lens.stage_count(),
+            }),
             _ => Err(FfiError::TypeMismatch {
                 expected: "Migration",
                 actual: self.type_name(),
@@ -384,6 +390,7 @@ impl Resource {
             Self::Schema(_) => "Schema",
             Self::Migration(_) => "Migration",
             Self::MigrationWithSchemas { .. } => "MigrationWithSchemas",
+            Self::StagedLens(_) => "StagedLens",
             Self::IoRegistry(_) => "IoRegistry",
             Self::Theory(_) => "Theory",
             Self::Model(_) => "Model",

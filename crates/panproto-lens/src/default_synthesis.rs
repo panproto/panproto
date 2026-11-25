@@ -40,7 +40,9 @@ pub fn attach_defaults(
         .vertices
         .iter()
         .filter(|(id, _)| {
-            !lens.src_schema.vertices.contains_key(*id) && !remapped_targets.contains(*id)
+            let kept = lens.src_schema.vertices.contains_key(*id)
+                && lens.compiled.surviving_verts.contains(*id);
+            !kept && !remapped_targets.contains(*id)
         })
         .collect();
     added_vertices.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));

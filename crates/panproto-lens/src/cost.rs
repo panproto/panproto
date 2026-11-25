@@ -330,6 +330,7 @@ mod quantale_laws {
                         tgt,
                         edge_name,
                         edge_kind,
+                        through: Vec::new(),
                     }
                 }),
             arb_name().prop_map(|nat_trans_name| ComplementConstructor::NatTransKernel {

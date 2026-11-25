@@ -381,6 +381,7 @@ fn table_residue(
             tgt,
             edge_name,
             edge_kind,
+            ..
         } => {
             for edge in schema.edges.keys().filter(|edge| {
                 edge.src == *src

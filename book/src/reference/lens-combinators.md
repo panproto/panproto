@@ -40,12 +40,14 @@ These functions are on-demand checks over their supplied values. Property tests 
 
 | Module | Main return types | Contents |
 |---|---|---|
-| [`protolens::elementary`](https://docs.rs/panproto-lens/latest/panproto_lens/protolens/elementary/) | `Protolens` | `add_sort`, `drop_sort`, sort and operation renames, edge operations, equations, pullback, coercion, and scoped transforms. |
+| [`protolens::elementary`](https://docs.rs/panproto-lens/latest/panproto_lens/protolens/elementary/) | `Protolens` | `add_sort`, `drop_sort`, `remove_sort`, sort and operation renames, edge operations, equations, pullback, coercion, and scoped transforms. |
 | [`protolens::combinators`](https://docs.rs/panproto-lens/latest/panproto_lens/protolens/combinators/) | `ProtolensChain` or `Protolens` | `rename_field`, `remove_field`, `add_field`, `hoist_field`, `nest_field`, `pipeline`, and `map_items`. |
 | [`compose`](https://docs.rs/panproto-lens/latest/panproto_lens/compose/) | `Result<Lens, LensError>` | Sequential composition of two concrete lenses. |
 | [`symmetric`](https://docs.rs/panproto-lens/latest/panproto_lens/symmetric/) | `SymmetricLens` | Bidirectional transforms with a shared complement. |
 | [`fibration`](https://docs.rs/panproto-lens/latest/panproto_lens/fibration/) | checker results | Cartesian-lift and factorization checks over supplied data. |
 | [`enrichment_registry`](https://docs.rs/panproto-lens/latest/panproto_lens/enrichment_registry/) | registered trait objects | Cross-crate lookup for schema-enrichment synthesis, including layout. |
+
+`remove_field` drops a field with everything below it: its lens severs the edges into the field, so nothing below it is reattached, also where the schema uses the same vertices elsewhere, and the complement keeps the subtree. `drop_sort` drops a vertex and contracts across it, and is refused on an instance for which the target has no edge to contract to. `hoist_field` adds that edge first. [Removing a field](../correctness/lenses.md#L-lenses-21) states the difference.
 
 The full parameter types are the public Rust signatures in those module indexes. Several elementary constructors accept `impl Into<Name>`. Checked coercion constructors additionally return `Result` when their finite honesty samples fail. The elementary `pullback` constructor stores a supplied `TheoryMorphism` in `TheoryTransform::Pullback`. It does not construct a categorical pullback object or return a certificate of a pullback universal property.
 

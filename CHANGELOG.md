@@ -14,6 +14,8 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 
 - **Composition of compiled migrations** (`panproto-mig`): `compose_compiled`, which C, WASM and TypeScript compose with.
 
+- **Lenses of several stages** (`panproto-lens`): `StagedLens` holds a chain whose steps no one migration composes as one lens, with one complement. `ProtolensChain::instantiate_staged` and `CompiledLens::instantiate_staged` return it; Python, TypeScript, C and the CLI get, put and check laws with it. ([#404](https://github.com/panproto/panproto/issues/404))
+
 ### Changed
 
 - **Composition is sequential get, or a refusal** (`panproto-mig`): `compose` and `compose_with_report` take the three schemas, and the composite has the get of the two migrations in sequence. Pairs for which no migration has it are refused with a `ComposeRefusal`. ([#398](https://github.com/panproto/panproto/issues/398))
@@ -22,13 +24,23 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 
 - **The refusal of an unresolved contraction names severing** (`panproto-inst`): the message of `RestrictError::NoEdgeFound`.
 
+- **The steps of a chain state its migration** (`panproto-lens`): a chain reads each vertex and edge through its steps, so no vertex is paired with another by kind, and data is nested only where a step nests it. `ComplementConstructor::DroppedEdge` has a `through` field, which `nest_field` fills. `add_field` is one step. ([#403](https://github.com/panproto/panproto/issues/403))
+
 ### Removed
+
+- `FfiError::from_single_lens_error` (`panproto-c`). `NotSingleStage` is returned where a compiled migration is required and the lens has several stages.
 
 - `ComposeError::EdgeNotInDomain`, which nothing returned; the schema-less compositions of Swift (`Migration.composed(with:)`, `+`, `pipeline`, `isComposable`) and Haskell (`composeMigrationsPure`, the `Semigroup` instance, `pipeline`).
 
 ### Fixed
 
 - **Composing two migrations brought back what the first dropped** (`panproto-mig`): an edge that a migration drops between two vertices it keeps was kept by the composite when the final schema had an edge of its kind and name. ([#398](https://github.com/panproto/panproto/issues/398))
+
+- **A chain that removes a field and adds another showed the removed value in the added field** (`panproto-lens`). ([#403](https://github.com/panproto/panproto/issues/403))
+
+- **Chains of two or more steps could not be instantiated from Python, or from a compiled document in C, WASM and the CLI** (`panproto-lens-dsl`, `panproto-py`). ([#404](https://github.com/panproto/panproto/issues/404))
+
+- **A default of a field removed and added again in one chain was lost** (`panproto-lens`).
 
 - **Composition in C and WASM lost coercions and resolvers' images** (`panproto-c`, `panproto-wasm`): the maps of the two handles were chained without their schemas.
 

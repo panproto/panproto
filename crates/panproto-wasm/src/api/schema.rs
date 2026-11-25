@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use panproto_core::{
     check,
-    inst::{self, CompiledMigration, WInstance, identity::schema_digest},
+    inst::{self, WInstance, identity::schema_digest},
     lens::{self},
     mig::{self, Migration},
     protocols,
-    schema::{self, Schema, SchemaBuilder},
+    schema::{self, SchemaBuilder},
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -21,7 +21,8 @@ use crate::slab::{self, Resource};
 use super::BuildOp;
 use super::helpers::{
     SchemaDiff, SerializableValidationError, build_theory_registry, compute_diff,
-    extract_migration_owned, extract_migration_ref,
+    decode_staged_complement, encode_staged_complement, extract_migration_ref,
+    migration_with_schemas, staged_lens,
 };
 
 /// Register a protocol specification and return a handle.
@@ -523,25 +524,14 @@ pub fn get_record(migration: u32, record: &[u8]) -> Result<Vec<u8>, JsError> {
         })?;
 
     let (view, complement) = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-
-        lens::get(&lens_obj, &instance).map_err(|e| WasmError::LiftFailed {
-            reason: e.to_string(),
-        })
+        staged_lens(r)?
+            .get(&instance)
+            .map_err(|e| WasmError::LiftFailed {
+                reason: e.to_string(),
+            })
     })?;
 
-    let complement_bytes = rmp_serde::to_vec_named(&complement).map_err(|e| -> JsError {
-        WasmError::SerializationFailed {
-            reason: format!("complement: {e}"),
-        }
-        .into()
-    })?;
+    let complement_bytes = encode_staged_complement(&complement).map_err(JsError::from)?;
 
     let result = GetResult {
         view,
@@ -572,20 +562,14 @@ pub fn put_record(migration: u32, view: &[u8], complement: &[u8]) -> Result<Vec<
             reason: format!("view: {e}"),
         })?;
 
-    let comp = super::helpers::decode_complement(complement, "complement")?;
-
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-
-        lens::put(&lens_obj, &view_instance, &comp).map_err(|e| WasmError::PutFailed {
-            reason: e.to_string(),
-        })
+        let the_lens = staged_lens(r)?;
+        let comp = decode_staged_complement(complement, the_lens.stage_count(), "complement")?;
+        the_lens
+            .put(&view_instance, &comp)
+            .map_err(|e| WasmError::PutFailed {
+                reason: e.to_string(),
+            })
     })?;
 
     rmp_serde::to_vec_named(&result).map_err(|e| -> JsError {
@@ -678,12 +662,13 @@ pub(super) fn get_json_engine(
             reason: e.to_string(),
         })?;
 
-    let (compiled, src_schema, tgt_schema) = slab::try_get(migration, extract_migration_owned)?;
+    let the_lens = slab::try_get(migration, staged_lens)?;
+    let (src_schema, tgt_schema) = (the_lens.src_schema(), the_lens.tgt_schema());
 
-    let src_root = find_root(root_vertex, &src_schema)?;
+    let src_root = find_root(root_vertex, src_schema)?;
     let instance = inst::parse_json(
-        &src_schema,
-        &super::helpers::protocol_of(&src_schema),
+        src_schema,
+        &super::helpers::protocol_of(src_schema),
         &src_root,
         &json_value,
     )
@@ -691,25 +676,15 @@ pub(super) fn get_json_engine(
         reason: e.to_string(),
     })?;
 
-    let lens_obj = lens::Lens {
-        compiled,
-        src_schema,
-        tgt_schema: tgt_schema.clone(),
-    };
-
-    let (view, complement) =
-        lens::get(&lens_obj, &instance).map_err(|e| WasmError::LiftFailed {
-            reason: e.to_string(),
-        })?;
+    let (view, complement) = the_lens.get(&instance).map_err(|e| WasmError::LiftFailed {
+        reason: e.to_string(),
+    })?;
 
     let view_json =
-        inst::to_json(&tgt_schema, &view).map_err(|e| WasmError::SerializationFailed {
+        inst::to_json(tgt_schema, &view).map_err(|e| WasmError::SerializationFailed {
             reason: e.to_string(),
         })?;
-    let complement_bytes =
-        rmp_serde::to_vec_named(&complement).map_err(|e| WasmError::SerializationFailed {
-            reason: format!("complement: {e}"),
-        })?;
+    let complement_bytes = encode_staged_complement(&complement)?;
 
     let result = GetJsonResult {
         view: view_json,
@@ -757,15 +732,15 @@ pub(super) fn put_json_engine(
             reason: e.to_string(),
         })?;
 
-    let comp = super::helpers::decode_complement(complement, "complement")?;
-
     let result = slab::try_get(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
+        let the_lens = staged_lens(r)?;
+        let comp = decode_staged_complement(complement, the_lens.stage_count(), "complement")?;
+        let tgt_schema = the_lens.tgt_schema();
 
-        let tgt_root = find_root(root_vertex, &tgt_schema)?;
+        let tgt_root = find_root(root_vertex, tgt_schema)?;
         let view_instance = inst::parse_json(
-            &tgt_schema,
-            &super::helpers::protocol_of(&tgt_schema),
+            tgt_schema,
+            &super::helpers::protocol_of(tgt_schema),
             &tgt_root,
             &view_json,
         )
@@ -773,31 +748,23 @@ pub(super) fn put_json_engine(
             reason: e.to_string(),
         })?;
 
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema: src_schema.clone(),
-            tgt_schema,
-        };
-
-        // `parse_json` numbers the view's nodes afresh; give each the id
-        // `get` gave the node at its position, which the complement's
-        // residue is keyed by.
-        let view_instance = lens::align_view_to_complement(&lens_obj, &view_instance, &comp)
-            .map_err(|e| WasmError::PutFailed {
-                reason: e.to_string(),
-            })?;
-        // `parse_json` reads a computed field `to_json` wrote as a child on
-        // the edge it names; move it back among its node's fields, where
-        // `get` wrote it and where `put` reads it.
-        let view_instance =
-            lens::fold_computed_children_into_fields(&lens_obj, &view_instance, &comp);
-        let restored =
-            lens::put(&lens_obj, &view_instance, &comp).map_err(|e| WasmError::PutFailed {
-                reason: e.to_string(),
-            })?;
-
-        inst::to_json(&src_schema, &restored).map_err(|e| WasmError::SerializationFailed {
+        // `parse_json` numbers the view's nodes afresh, and reads a computed
+        // field `to_json` wrote as a child on the edge it names. Give each
+        // node the id `get` gave the node at its position, which the
+        // complement's residue is keyed by, and each computed field its place
+        // among its node's fields.
+        let put_failed = |e: lens::LensError| WasmError::PutFailed {
             reason: e.to_string(),
+        };
+        let view_instance = the_lens
+            .align_view(&view_instance, &comp)
+            .map_err(put_failed)?;
+        let restored = the_lens.put(&view_instance, &comp).map_err(put_failed)?;
+
+        inst::to_json(the_lens.src_schema(), &restored).map_err(|e| {
+            WasmError::SerializationFailed {
+                reason: e.to_string(),
+            }
         })
     })?;
 
@@ -835,12 +802,13 @@ pub fn put_json_without_complement(
         })?;
 
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
+        let the_lens = staged_lens(r)?;
+        let tgt_schema = the_lens.tgt_schema();
 
-        let tgt_root = find_root(root_vertex, &tgt_schema)?;
+        let tgt_root = find_root(root_vertex, tgt_schema)?;
         let view_instance = inst::parse_json(
-            &tgt_schema,
-            &super::helpers::protocol_of(&tgt_schema),
+            tgt_schema,
+            &super::helpers::protocol_of(tgt_schema),
             &tgt_root,
             &view_json,
         )
@@ -848,20 +816,16 @@ pub fn put_json_without_complement(
             reason: e.to_string(),
         })?;
 
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema: src_schema.clone(),
-            tgt_schema,
-        };
+        let restored = the_lens
+            .put_without_complement(&view_instance)
+            .map_err(|e| WasmError::PutFailed {
+                reason: e.to_string(),
+            })?;
 
-        let restored = lens::put_without_complement(&lens_obj, &view_instance).map_err(|e| {
-            WasmError::PutFailed {
+        inst::to_json(the_lens.src_schema(), &restored).map_err(|e| {
+            WasmError::SerializationFailed {
                 reason: e.to_string(),
             }
-        })?;
-
-        inst::to_json(&src_schema, &restored).map_err(|e| WasmError::SerializationFailed {
-            reason: e.to_string(),
         })
     })?;
 
@@ -887,13 +851,9 @@ pub fn put_json_without_complement(
 #[wasm_bindgen]
 pub fn lens_isomorphism_obstruction(migration: u32) -> Result<String, JsError> {
     let obstruction = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        Ok(lens_obj.obstruction_to_isomorphism().unwrap_or_default())
+        Ok(staged_lens(r)?
+            .obstruction_to_isomorphism()
+            .unwrap_or_default())
     })?;
     Ok(obstruction)
 }
@@ -924,20 +884,19 @@ fn find_root(
 
 /// Compose two compiled migrations into a single migration.
 ///
-/// Both handles carry their schemas, and the target schema of `m1` is the
+/// The target schema of `m1` is the
 /// source schema of `m2`. Returns a handle to the composite, which carries the
 /// source schema of `m1` and the target schema of `m2`: `get` along it is
 /// `get` along `m1` and then `m2`, up to the ids of the edges it contracts to.
 ///
 /// # Errors
 ///
-/// Returns `JsError` if either handle is invalid or carries no schemas, if the
-/// schemas do not meet, or if the two in sequence are not one migration.
+/// Returns `JsError` if either handle is invalid, if the schemas do not meet, or if the two in sequence are not one migration.
 #[wasm_bindgen]
 pub fn compose_migrations(m1: u32, m2: u32) -> Result<u32, JsError> {
     let composed = slab::with_two_resources(m1, m2, |r1, r2| {
-        let (c1, source, left) = with_schemas(r1)?;
-        let (c2, right, target) = with_schemas(r2)?;
+        let (c1, source, left) = migration_with_schemas(r1)?;
+        let (c2, right, target) = migration_with_schemas(r2)?;
         let failed = |reason: String| WasmError::ComposeFailed { reason };
         if schema_digest(left) != schema_digest(right) {
             return Err(failed(
@@ -955,27 +914,6 @@ pub fn compose_migrations(m1: u32, m2: u32) -> Result<u32, JsError> {
     })?;
     Ok(slab::alloc(composed))
 }
-
-/// A migration with the two schemas its handle carries.
-fn with_schemas(resource: &Resource) -> Result<CarriedMigration<'_>, WasmError> {
-    match resource {
-        Resource::MigrationWithSchemas {
-            compiled,
-            src_schema,
-            tgt_schema,
-        } => Ok((compiled, src_schema, tgt_schema)),
-        other => {
-            slab::as_migration(other)?;
-            Err(WasmError::ComposeFailed {
-                reason: "the migration handle carries no schemas, which composition needs"
-                    .to_owned(),
-            })
-        }
-    }
-}
-
-/// A compiled migration with its source and target schemas.
-type CarriedMigration<'r> = (&'r CompiledMigration, &'r Arc<Schema>, &'r Arc<Schema>);
 
 /// Diff two schemas, returning a `MessagePack`-encoded diff report.
 ///

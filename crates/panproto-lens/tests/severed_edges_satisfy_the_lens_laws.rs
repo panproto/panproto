@@ -268,7 +268,7 @@ fn remove_field_drops_the_field_and_what_lies_below_it() {
         assert_eq!(complement.dropped_nodes.len(), 1 + 3 * tags as usize);
         let report = check_laws_report::<TreeShape>(&lens, &source, &());
         assert!(report.is_ok(), "{report:?}");
-        let mut edited = view.clone();
+        let mut edited = view;
         edited.nodes.get_mut(&4).unwrap().value =
             Some(FieldPresence::Present(Value::Str("b".into())));
         let restored = put(&lens, &edited, &complement).unwrap();

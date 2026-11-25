@@ -274,16 +274,13 @@ pub fn load_schema_from_store(store: &dyn vcs::Store, id: vcs::ObjectId) -> Resu
 ///
 /// The view is read under the lens's target schema, the schema `get` wrote
 /// it in, with `protocol`; `parse_json` numbers its nodes afresh. With a
-/// complement,
-/// [`align_view_to_complement`](lens::align_view_to_complement) first gives
-/// every node at a position `get` produced the id `get` gave it, which the
-/// complement's residue is keyed by, and a node the view adds a fresh id.
-/// `parse_json` reads a computed field that `to_json` wrote as a child on
-/// the edge it names, so
-/// [`fold_computed_children_into_fields`](lens::fold_computed_children_into_fields)
-/// then moves each such child back among its node's fields, where `get`
-/// wrote it and where `put` reads it. Without a complement, the view is put
-/// through [`put_without_complement`](lens::put_without_complement), which
+/// complement, [`align_view`](lens::StagedLens::align_view) first gives every
+/// node at a position `get` produced the id `get` gave it, which the
+/// complement's residue is keyed by, and a node the view adds a fresh id, and
+/// moves each computed field that `to_json` wrote as a child back among its
+/// node's fields, where `get` wrote it and where `put` reads it. Without a
+/// complement, the view is put through
+/// [`put_without_complement`](lens::StagedLens::put_without_complement), which
 /// succeeds exactly for the lenses it certifies as isomorphisms.
 ///
 /// # Errors
@@ -291,24 +288,20 @@ pub fn load_schema_from_store(store: &dyn vcs::Store, id: vcs::ObjectId) -> Resu
 /// Returns an error if the view does not parse under the target schema,
 /// cannot be aligned to the complement, or the put refuses it.
 pub fn put_json_view(
-    the_lens: &lens::Lens,
+    the_lens: &lens::StagedLens,
     protocol: &Protocol,
     view_json: &serde_json::Value,
-    complement: Option<&lens::Complement>,
+    complement: Option<&[lens::Complement]>,
 ) -> Result<inst::WInstance> {
-    let tgt_schema = &the_lens.tgt_schema;
+    let tgt_schema = the_lens.tgt_schema();
     let root_vertex = infer_root_vertex(tgt_schema)?;
     let view = inst::parse_json(tgt_schema, protocol, root_vertex.as_str(), view_json)
         .into_diagnostic()
         .wrap_err("failed to parse the view under the lens target schema")?;
     complement
         .map_or_else(
-            || lens::put_without_complement(the_lens, &view),
-            |complement| {
-                let view = lens::align_view_to_complement(the_lens, &view, complement)?;
-                let view = lens::fold_computed_children_into_fields(the_lens, &view, complement);
-                lens::put(the_lens, &view, complement)
-            },
+            || the_lens.put_without_complement(&view),
+            |complement| the_lens.put(&the_lens.align_view(&view, complement)?, complement),
         )
         .into_diagnostic()
         .wrap_err("lens put (backward) failed")
@@ -331,7 +324,7 @@ pub fn convert_single_file(
     path: &Path,
     src_schema: &Schema,
     tgt_schema: &Schema,
-    the_lens: &lens::Lens,
+    the_lens: &lens::StagedLens,
     direction: &str,
 ) -> Result<String> {
     let data_json: serde_json::Value = load_json(path)?;
@@ -349,7 +342,8 @@ pub fn convert_single_file(
         )
         .into_diagnostic()
         .wrap_err("failed to parse data as W-type instance")?;
-        let (view, _complement) = lens::get(the_lens, &instance)
+        let (view, _complement) = the_lens
+            .get(&instance)
             .into_diagnostic()
             .wrap_err("lens get (forward) failed")?;
         view

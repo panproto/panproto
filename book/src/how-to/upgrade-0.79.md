@@ -46,6 +46,16 @@ Composing a path of commits composes between the schemas of its commits, and fai
 
 A hyper-edge map names which hyper-edges correspond and retargets no fan; a fan resolver does. The composite's fan resolver is computed from the two fan resolvers alone, where it was keyed through the hyper-edge maps.
 
+## Chains of lens steps
+
+A chain has the get and the put of its steps in sequence. Its migration is read through the steps: a vertex that a step removes is not paired with one that another step adds, and the data of a dropped edge is nested under added vertices only where a step says so, as `nest_field` does. A chain of `add_sort`, `add_edge` and `drop_edge` steps that relied on nesting being inferred uses `nest_field` instead. A chain whose steps no one migration composes is refused by `ProtolensChain::instantiate` with `LensError::NotSingleStage`, and is a lens of several stages elsewhere.
+
+In Python, `chain.instantiate` returns a `Lens` for every chain that has one, where it refused most chains of two or more steps. `Lens.stage_count` says of how many stages. The complement is one value, and `Complement.to_dict` gives `{"stages": [...]}` for a lens of several stages.
+
+In C and TypeScript, instantiating and composing return such a lens where they refused it. The operations of a lens take it; those of a compiled migration refuse it, in C with `NotSingleStage`. The typed complements of the Swift and Haskell bindings hold the complement of a lens of one stage.
+
+A default that a step adds is a field of the parent node. When a later step of the same chain changes the edge into the added field, the lens of the whole chain shows the default as the final schema names it, and the steps run one at a time leave it under the name it was added with.
+
 ## Inverting
 
 `invert` refuses a migration that severs an edge.

@@ -334,10 +334,11 @@ pub enum LensError {
     },
 
     /// A caller that can store only one compiled lens received a path whose
-    /// tree normal form has more than one group.
+    /// tree normal form has more than one group, or a chain whose steps have no
+    /// one migration as their composite.
     #[error("lens path has {stages} normal-form groups; one is required")]
     NotSingleStage {
-        /// Number of normal-form groups in the path.
+        /// Number of normal-form groups in the path, or of steps in the chain.
         stages: usize,
     },
 

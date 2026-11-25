@@ -41,7 +41,7 @@ pub fn apply_lens_to_dir(
     entries: &[std::fs::DirEntry],
     src_schema: &Schema,
     tgt_schema: &Schema,
-    the_lens: &lens::Lens,
+    the_lens: &lens::StagedLens,
     direction: &str,
     out_dir: &Path,
 ) -> Result<(u64, u64)> {
@@ -89,6 +89,8 @@ pub fn migrate_data_between_schemas(
         .into_diagnostic()
         .wrap_err("failed to generate lens for data migration")?;
 
+    let the_lens = lens::StagedLens::from(result.lens);
+
     let entries = read_json_dir(data_dir)?;
     let total = entries.len();
     println!("\nMigrating {total} data file(s) in {}", data_dir.display());
@@ -105,7 +107,7 @@ pub fn migrate_data_between_schemas(
             &entry.path(),
             &old_schema,
             &new_schema,
-            &result.lens,
+            &the_lens,
             "forward",
         ) {
             Ok(output_json) => {
@@ -197,7 +199,7 @@ pub fn cmd_migrate(
         &entries,
         src_schema,
         tgt_schema,
-        &result.lens,
+        &result.lens.into(),
         direction,
         out_dir,
     )?;

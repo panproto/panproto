@@ -58,7 +58,7 @@ pub fn cmd_data_sync(
         &entries,
         &old_schema,
         &new_schema,
-        &result.lens,
+        &result.lens.into(),
         "forward",
         data_dir,
     )?;

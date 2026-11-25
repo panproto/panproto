@@ -59,6 +59,7 @@ pub mod lens_shape;
 pub mod optic;
 pub mod protolens;
 pub mod protolens_nat;
+pub mod staged;
 pub mod symbolic;
 pub mod symmetric;
 pub mod table_lens;
@@ -127,6 +128,7 @@ pub use protolens::{
 pub use protolens_nat::{
     ProtolensNaturalitySquare, check_protolens_naturality, protolens_naturality_square,
 };
+pub use staged::{StagedLens, recorded_view_root};
 pub use symbolic::{
     SymbolicStep, cancels_to_identity, elementary_get_steps, proves_get_put, proves_put_get,
     simplify_steps,

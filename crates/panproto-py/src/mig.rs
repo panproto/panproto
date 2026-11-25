@@ -293,7 +293,7 @@ impl PyCompiledMigration {
             inner: view,
             schema: Arc::clone(&self.tgt_schema),
         };
-        Ok((view_inst, PyComplement { inner: complement }))
+        Ok((view_inst, PyComplement::single(complement)))
     }
 
     /// Put: reconstruct the source from a view and the complement a prior
@@ -319,13 +319,8 @@ impl PyCompiledMigration {
     /// Instance
     ///     The reconstructed instance of the source schema.
     fn put(&self, view: &PyInstance, complement: &PyComplement) -> PyResult<PyInstance> {
-        let lens_obj = self.as_lens();
-        let restored = panproto_core::lens::put(&lens_obj, &view.inner, &complement.inner)
-            .map_err(|e| crate::error::MigrationError::new_err(format!("put failed: {e}")))?;
-        Ok(PyInstance {
-            inner: restored,
-            schema: Arc::clone(&self.src_schema),
-        })
+        self.to_lens()
+            .put_with(view, complement, crate::error::MigrationError::new_err)
     }
 
     /// Put: reconstruct the source from a JSON view and the complement a
@@ -358,7 +353,7 @@ impl PyCompiledMigration {
     ///     If the view cannot be aligned to the complement or ``put``
     ///     refuses it.
     fn put_json(&self, view_json: &str, complement: &PyComplement) -> PyResult<String> {
-        crate::lens::put_json_view(&self.as_lens(), view_json, &complement.inner)
+        crate::lens::put_json_view(&self.to_lens().inner, view_json, &complement.stages)
             .map_err(|e| e.into_py(crate::error::MigrationError::new_err))
     }
 
@@ -389,7 +384,7 @@ impl PyCompiledMigration {
     ///     at another vertex than the view ``get`` returned, or no fresh id
     ///     is left.
     fn align_view(&self, view: &PyInstance, complement: &PyComplement) -> PyResult<PyInstance> {
-        crate::lens::align_view(&self.as_lens(), view, &complement.inner)
+        crate::lens::align_view(&self.to_lens().inner, view, &complement.stages)
             .map_err(|e| e.into_py(crate::error::MigrationError::new_err))
     }
 
@@ -404,7 +399,7 @@ impl PyCompiledMigration {
     /// goes through ``auto_generate``.
     fn to_lens(&self) -> PyLens {
         PyLens {
-            inner: Arc::new(self.as_lens()),
+            inner: self.as_lens().into(),
         }
     }
 
@@ -530,11 +525,11 @@ pub fn check_existence(
 ///     The migration that runs first.
 /// mig2 : `Migration`
 ///     The migration that runs second.
-/// src_schema : `Schema`
+/// `src_schema` : Schema
 ///     The source schema of ``mig1``.
-/// mid_schema : `Schema`
+/// `mid_schema` : Schema
 ///     The target schema of ``mig1`` and the source schema of ``mig2``.
-/// tgt_schema : `Schema`
+/// `tgt_schema` : Schema
 ///     The target schema of ``mig2``.
 ///
 /// Returns

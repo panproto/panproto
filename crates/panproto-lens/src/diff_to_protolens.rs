@@ -26,7 +26,7 @@ use crate::error::LensError;
 use crate::protolens::{
     Protolens, ProtolensChain, apply_add_edge_to_schema, apply_add_schema_vertex_record,
     apply_change_schema_vertex_kind, apply_drop_edge_from_schema, apply_drop_schema_vertex,
-    elementary, rebuild_indices, same_vertex_namespace_metadata, sever_unresolved_drops,
+    elementary, rebuild_indices, same_vertex_namespace_metadata, state_dropped_data,
 };
 
 /// A kind change for a single vertex.
@@ -184,7 +184,7 @@ fn diff_to_protolens_with_defaults(
     validate_exact_target(diff, old_schema, new_schema)?;
 
     // The transforms of a diff read no protocol.
-    sever_unresolved_drops(ProtolensChain::new(steps), old_schema, &Protocol::default())
+    state_dropped_data(ProtolensChain::new(steps), old_schema, &Protocol::default())
 }
 
 /// Apply the supported structural operations with the same implementation used

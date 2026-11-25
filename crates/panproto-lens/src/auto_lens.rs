@@ -1369,7 +1369,7 @@ fn protolens_from_alignment_mode_with_defaults(
     steps.extend(target_extension_steps(alignment, src, tgt, defaults));
 
     // The structural transforms of an alignment read no protocol.
-    crate::protolens::sever_unresolved_drops(
+    crate::protolens::state_dropped_data(
         ProtolensChain::new(steps),
         src,
         &panproto_schema::Protocol::default(),
