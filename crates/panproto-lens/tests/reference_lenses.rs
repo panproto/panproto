@@ -12539,6 +12539,7 @@ fn assert_false_precondition_protolens_refusal() {
                 TheoryConstraint::Unconstrained,
             ),
             complement_constructor: ComplementConstructor::Empty,
+            composition: panproto_lens::Composition::Step,
         };
         let empty_schema = Schema::default();
         let expected_reasons = vec![
@@ -12902,6 +12903,7 @@ fn assert_malformed_fan_protolens_application_refusal() {
         source: identity_endofunctor(),
         target: identity_endofunctor(),
         complement_constructor: ComplementConstructor::Empty,
+        composition: panproto_lens::Composition::Step,
     };
     let production_error = panproto_lens::graph_protolens::apply(
         &production,

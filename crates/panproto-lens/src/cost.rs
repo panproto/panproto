@@ -379,6 +379,7 @@ mod quantale_laws {
             source: id_endofunctor(),
             target: id_endofunctor(),
             complement_constructor: cc,
+            composition: crate::Composition::Step,
         }
     }
 

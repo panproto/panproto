@@ -187,7 +187,7 @@ pub fn instantiate_stages(
         let running_schema = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
         let mut lens = match chain.instantiate(running_schema, protocol) {
             Err(LensError::NotSingleStage { .. }) if stage.is_none() && chain.len() > 1 => {
-                for step in chain.steps {
+                for step in chain.stages()? {
                     let running_schema = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
                     lenses.push(step.instantiate_checked(running_schema, protocol)?);
                 }

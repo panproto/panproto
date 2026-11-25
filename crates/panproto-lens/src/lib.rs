@@ -30,6 +30,7 @@
 pub mod asymmetric;
 pub mod auto_lens;
 pub mod candidate;
+mod chain_fusion;
 pub mod coercion_laws;
 pub mod complement_type;
 pub mod compose;
@@ -60,6 +61,7 @@ pub mod optic;
 pub mod protolens;
 pub mod protolens_nat;
 pub mod staged;
+mod step_migration;
 pub mod symbolic;
 pub mod symmetric;
 pub mod table_lens;
@@ -121,9 +123,10 @@ pub use lens_shape::{GraphShape, LensShape, TreeShape};
 pub use optic::{OpticKind, classify_transform, refine_scoped_optic};
 pub use panproto_inst::{ErrorDetail, PutDomainError};
 pub use protolens::{
-    ComplementConstructor, FleetResult, Protolens, ProtolensChain, SchemaConstraint, SeveredEdges,
-    apply_to_fleet, combinators, elementary, horizontal_compose as protolens_horizontal,
-    lift_chain, lift_protolens, vertical_compose as protolens_vertical,
+    ComplementConstructor, Composition, FleetResult, Protolens, ProtolensChain, SchemaConstraint,
+    SeveredEdges, apply_to_fleet, combinators, elementary,
+    horizontal_compose as protolens_horizontal, lift_chain, lift_protolens,
+    vertical_compose as protolens_vertical,
 };
 pub use protolens_nat::{
     ProtolensNaturalitySquare, check_protolens_naturality, protolens_naturality_square,
@@ -148,7 +151,7 @@ use panproto_schema::Schema;
 /// schema. The `get` direction projects data forward (restricting to the
 /// target view), while `put` restores the original source from a modified
 /// view and the complement.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Lens {
     /// The compiled migration driving the restrict operation.
     pub compiled: CompiledMigration,

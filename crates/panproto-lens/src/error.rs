@@ -342,6 +342,15 @@ pub enum LensError {
         stages: usize,
     },
 
+    /// A chain holds some of the parts of a step, or not in their order.
+    #[error("the {parts} parts of step `{step}` are not together and in order in the chain")]
+    IncompleteStep {
+        /// The step's name.
+        step: panproto_gat::Name,
+        /// How many parts the step has.
+        parts: usize,
+    },
+
     /// A source was asked to be reconstructed from a view alone, but the
     /// lens is not an isomorphism, so its complement is not terminal and
     /// distinct sources share the given view.

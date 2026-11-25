@@ -46,7 +46,7 @@
 //! - [`vertical_compose`]: `(η, θ) ↦ λS. compose(η(S), θ(G(S)))`
 //! - [`horizontal_compose`]: `(η, θ) ↦ λS. η(S) applied in parallel with θ(S)`
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use panproto_gat::{Name, Operation, Sort, Theory, TheoryEndofunctor, TheoryTransform};
@@ -58,6 +58,7 @@ use smallvec::SmallVec;
 
 use crate::Lens;
 use crate::error::LensError;
+use crate::step_migration::StepStatement;
 
 // ---------------------------------------------------------------------------
 // Helper: extract the inner Arc<str> from a Name
@@ -212,6 +213,39 @@ pub struct Protolens {
     pub target: TheoryEndofunctor,
     /// How the complement type depends on the schema.
     pub complement_constructor: ComplementConstructor,
+    /// What the protolens is made of.
+    #[serde(default, skip_serializing_if = "Composition::is_step")]
+    pub composition: Composition,
+}
+
+/// What a protolens is made of.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub enum Composition {
+    /// A step, whose migration its transform and its complement constructor
+    /// state.
+    #[default]
+    Step,
+    /// In a chain, a part of a step that several protolenses state together.
+    Part {
+        /// The name of the step.
+        step: Name,
+        /// The place of the part in the step.
+        index: usize,
+        /// How many parts the step has.
+        of: usize,
+    },
+    /// Parts that state one migration together.
+    Together(Vec<Protolens>),
+    /// Steps in sequence. The lens is the composite of their lenses.
+    Fused(Vec<Protolens>),
+}
+
+impl Composition {
+    /// Whether this is [`Composition::Step`].
+    #[must_use]
+    pub const fn is_step(&self) -> bool {
+        matches!(self, Self::Step)
+    }
 }
 
 impl Protolens {
@@ -292,11 +326,30 @@ impl Protolens {
     /// remains a static complement requirement rather than being guessed onto a
     /// source node.
     ///
+    /// A fused protolens instantiates as the composite of the lenses of its
+    /// steps.
+    ///
     /// # Errors
     ///
     /// Returns [`LensError::ProtolensError`] if either endofunctor's
-    /// transform fails to apply.
+    /// transform fails to apply, and [`LensError::NotSingleStage`] if no one
+    /// lens is the composite of a fused protolens's steps.
     pub fn instantiate(&self, schema: &Schema, protocol: &Protocol) -> Result<Lens, LensError> {
+        self.instantiate_at(schema, protocol, false)
+    }
+
+    /// [`Self::instantiate`], with the precondition of every part checked at its
+    /// running schema if `check`.
+    fn instantiate_at(
+        &self,
+        schema: &Schema,
+        protocol: &Protocol,
+        check: bool,
+    ) -> Result<Lens, LensError> {
+        if let Composition::Fused(steps) = &self.composition {
+            return compose_steps(&step_lenses(steps, schema, protocol, check)?);
+        }
+
         // 1. Compute source schema: F(S)
         let src_schema = if matches!(self.source.transform, TheoryTransform::Identity) {
             schema.clone()
@@ -304,38 +357,18 @@ impl Protolens {
             apply_theory_transform_to_schema(&self.source.transform, schema, protocol)?
         };
 
-        // 2. Compute the target schema G(S), and the images of the elements of
-        // F(S): where F is the identity, G's steps act on them one by one. The
-        // transforms are evaluated once, since a step may run a driver.
-        let (tgt_schema, images) = if matches!(self.source.transform, TheoryTransform::Identity) {
-            ElementImages::of(&self.target.transform, schema, protocol)?
+        // 2. Compute the target schema G(S) and the migration from F(S) to it:
+        // where F is the identity, the parts of the step act on the elements of
+        // F(S) one by one.
+        let statement = if matches!(self.source.transform, TheoryTransform::Identity) {
+            StepStatement::of(self, schema, protocol, check)?
         } else {
             let tgt_schema =
                 apply_theory_transform_to_schema(&self.target.transform, schema, protocol)?;
-            let images = ElementImages::between(&src_schema, &tgt_schema);
-            (tgt_schema, images)
+            StepStatement::between(&src_schema, tgt_schema, &self.complement_constructor)
         };
-
-        // 3. Compute the migration from F(S) to G(S)
-        let severed = severed_edges(&self.complement_constructor, &src_schema);
-        let nested = nested_pairs(&self.complement_constructor);
-        // A vertex nested under an added one that stays when it is dropped
-        // leaves a node of the added vertex, which no migration makes of an
-        // edge into a dropped vertex.
-        if let ComplementConstructor::Composite(parts) = &self.complement_constructor
-            && nested.iter().any(|((parent, child), through)| {
-                images.vertices.contains(parent)
-                    && src_schema.vertices.contains_key(child)
-                    && !images.vertices.contains(child)
-                    && through.iter().any(|v| tgt_schema.vertices.contains_key(v))
-            })
-        {
-            return Err(LensError::NotSingleStage {
-                stages: parts.len(),
-            });
-        }
-        let compiled =
-            compute_migration_between(&src_schema, &tgt_schema, &images, &severed, &nested);
+        let compiled = statement.migration(&src_schema)?;
+        let tgt_schema = statement.target;
 
         let mut lens = Lens {
             compiled,
@@ -887,11 +920,20 @@ pub fn vertical_compose(eta: &Protolens, theta: &Protolens) -> Result<Protolens,
         theta.complement_constructor.clone(),
     ]);
 
+    let target = if matches!(theta.source.transform, TheoryTransform::Identity) {
+        TheoryEndofunctor {
+            transform: compose_balanced(&[&eta.target.transform, &theta.target.transform]),
+            ..theta.target.clone()
+        }
+    } else {
+        theta.target.clone()
+    };
     Ok(Protolens {
         name: Name::from(format!("{}.{}", theta.name, eta.name)),
         source,
-        target: theta.target.clone(),
+        target,
         complement_constructor: complement,
+        composition: Composition::Fused(vec![eta.clone(), theta.clone()]),
     })
 }
 
@@ -915,6 +957,7 @@ pub fn horizontal_compose(eta: &Protolens, theta: &Protolens) -> Result<Protolen
         source,
         target,
         complement_constructor: complement,
+        composition: Composition::Step,
     })
 }
 
@@ -976,43 +1019,102 @@ impl ProtolensChain {
         self.steps[0].applicable_to(schema)
     }
 
-    /// Instantiate the chain at a specific schema, producing a composed
-    /// [`Lens`] via fused single-pass migration computation.
+    /// The steps of the chain, each as one protolens: the parts of a step state
+    /// one migration together.
     ///
-    /// All steps are collapsed into one composite endofunctor whose
-    /// migration is then computed in one pass. This preserves
-    /// migration-level metadata (e.g. `expansion_path`) that sequential
-    /// composition aggregates only partially. The fused form and the
-    /// sequential form agree under the round-trip lens laws — the
-    /// sequential form is exposed as [`Self::instantiate_sequential`]
-    /// and is exercised by property tests in the laws module.
+    /// # Errors
+    ///
+    /// [`LensError::IncompleteStep`] where the parts of a step are not all
+    /// there, next to each other and in order.
+    pub fn stages(&self) -> Result<Vec<Protolens>, LensError> {
+        let mut stages = Vec::new();
+        let mut rest = self.steps.as_slice();
+        while let Some((first, after)) = rest.split_first() {
+            rest = after;
+            match &first.composition {
+                Composition::Part { step, of, .. } => {
+                    let whole = std::iter::once(first)
+                        .chain(after)
+                        .take(*of)
+                        .enumerate()
+                        .take_while(|(place, part)| {
+                            matches!(&part.composition, Composition::Part { step: s, index, of: n }
+                                if s == step && index == place && n == of)
+                        })
+                        .map(|(_, part)| part)
+                        .collect::<Vec<_>>();
+                    if whole.len() != *of {
+                        return Err(LensError::IncompleteStep {
+                            step: step.clone(),
+                            parts: *of,
+                        });
+                    }
+                    rest = &after[whole.len() - 1..];
+                    stages.push(join(&whole));
+                }
+                Composition::Fused(steps) => stages.extend(steps.iter().cloned()),
+                Composition::Step | Composition::Together(_) => stages.push(first.clone()),
+            }
+        }
+        Ok(stages)
+    }
+
+    /// The chain as one step, whose parts state one migration together.
+    #[must_use]
+    pub(crate) fn joined(mut self) -> Self {
+        if self.steps.len() < 2 {
+            return self;
+        }
+        let names: Vec<&str> = self.steps.iter().map(|step| step.name.as_str()).collect();
+        let step = Name::from(names.join("."));
+        let of = self.steps.len();
+        for (index, part) in self.steps.iter_mut().enumerate() {
+            part.composition = Composition::Part {
+                step: step.clone(),
+                index,
+                of,
+            };
+        }
+        self
+    }
+
+    /// Instantiate the chain at a schema, as one lens: the lens whose get is
+    /// that of the steps' lenses in sequence, and whose put is that of the
+    /// steps' lenses run back.
     ///
     /// # Errors
     ///
     /// Returns [`LensError::ProtolensError`] if a step's precondition fails
-    /// at its running schema or a schema transform fails, or
+    /// at its running schema or a schema transform fails,
     /// [`LensError::CompositionMismatch`] if adjacent steps' endofunctors
-    /// are not composable. An empty chain remains the identity lens.
+    /// are not composable, and [`LensError::NotSingleStage`] where no one lens
+    /// is known to be the composite ([`Self::instantiate_staged`] then runs the
+    /// steps in sequence). An empty chain is the identity lens.
     pub fn instantiate(&self, schema: &Schema, protocol: &Protocol) -> Result<Lens, LensError> {
         if self.steps.is_empty() {
             return Ok(identity_lens(schema));
         }
-        self.check_applicability_with(schema, protocol)
-            .map_err(|reasons| {
-                LensError::ProtolensError(format!(
-                    "chain not applicable at its running schema: {}",
-                    reasons.join("; ")
-                ))
-            })?;
-        if self.steps.len() == 1 {
-            return self.steps[0].instantiate(schema, protocol);
-        }
-        let fused = self.fuse()?;
-        fused.instantiate(schema, protocol)
+        compose_steps(&self.lenses(schema, protocol)?)
     }
 
-    /// Instantiate the chain as one lens: of one stage where the steps have one
-    /// migration as their composite, and otherwise of one stage per step.
+    /// The lenses of the steps, each at the target schema of the one before. Each
+    /// step's precondition is checked there.
+    fn lenses(&self, schema: &Schema, protocol: &Protocol) -> Result<Vec<Lens>, LensError> {
+        let stages = self.stages()?;
+        for window in stages.windows(2) {
+            if !protolens_composable(&window[0], &window[1]) {
+                return Err(LensError::ProtolensError(format!(
+                    "chain not applicable at its running schema: adjacent steps disagree: \
+                     `{}.target` ≢ `{}.source`",
+                    window[0].name, window[1].name,
+                )));
+            }
+        }
+        step_lenses(&stages, schema, protocol, true)
+    }
+
+    /// Instantiate the chain as one lens: of one stage where
+    /// [`Self::instantiate`] gives one, and otherwise of one stage per step.
     ///
     /// # Errors
     ///
@@ -1023,81 +1125,43 @@ impl ProtolensChain {
         schema: &Schema,
         protocol: &Protocol,
     ) -> Result<crate::StagedLens, LensError> {
-        match self.instantiate(schema, protocol) {
+        let lenses = self.lenses(schema, protocol)?;
+        match compose_steps(&lenses) {
             Err(LensError::NotSingleStage { .. }) => {}
             lens => return lens.map(Into::into),
-        }
-        let mut lenses: Vec<Lens> = Vec::with_capacity(self.steps.len());
-        for step in &self.steps {
-            let running = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
-            lenses.push(step.instantiate(running, protocol)?);
         }
         let mut lenses = lenses.into_iter();
         let first = lenses.next().unwrap_or_else(|| identity_lens(schema));
         crate::StagedLens::new(first, lenses.collect())
     }
 
-    /// Sequential instantiation: instantiate each step at the running
-    /// schema and fold the resulting lenses via
-    /// [`crate::compose::compose`]. Exercises the lens laws end-to-end
-    /// on real intermediate states. Some migration metadata that the
-    /// fused form computes globally (e.g. `expansion_path`) is not
-    /// recovered by sequential composition; for that reason
-    /// [`Self::instantiate`] uses the fused form by default.
+    /// Sequential instantiation: the path of the lenses of the steps, each at
+    /// the target schema of the one before.
     ///
     /// # Errors
     ///
-    /// Returns [`LensError::ProtolensError`] if any step's transform
-    /// fails, or [`LensError::CompositionMismatch`] if adjacent steps'
-    /// endofunctors are not composable.
+    /// Returns [`LensError::ProtolensError`] if a step is not applicable or its
+    /// transform fails, or [`LensError::CompositionMismatch`] if adjacent
+    /// steps' endofunctors are not composable.
     pub fn instantiate_sequential(
         &self,
         schema: &Schema,
         protocol: &Protocol,
     ) -> Result<crate::LensPath, LensError> {
-        if self.steps.is_empty() {
-            return Ok(crate::LensPath::identity(schema));
-        }
-        if self.steps.len() == 1 {
-            return self.steps[0]
-                .instantiate(schema, protocol)
-                .map(crate::LensPath::single);
-        }
-
         for window in self.steps.windows(2) {
             if !protolens_composable(&window[0], &window[1]) {
                 return Err(LensError::CompositionMismatch);
             }
         }
-
-        let mut running_schema = schema.clone();
-        let mut steps_iter = self.steps.iter();
-        // Bootstrap with the first step (chain is non-empty by the
-        // early-return above).
-        let first = steps_iter.next().ok_or_else(|| {
-            LensError::ProtolensError("chain unexpectedly empty after non-empty check".into())
-        })?;
-        if !first.applicable_to(&running_schema) {
-            return Err(LensError::ProtolensError(format!(
-                "step `{}` not applicable to running schema",
-                first.name,
-            )));
+        let mut path: Option<crate::LensPath> = None;
+        for lens in self.lenses(schema, protocol)? {
+            let stage = crate::LensPath::single(lens);
+            path = Some(match path {
+                Some(path) => path.then(&stage)?,
+                None => stage,
+            });
         }
-        let first_lens = first.instantiate(&running_schema, protocol)?;
-        running_schema = first_lens.tgt_schema.clone();
-        let mut composed = crate::LensPath::single(first_lens);
-        for step in steps_iter {
-            if !step.applicable_to(&running_schema) {
-                return Err(LensError::ProtolensError(format!(
-                    "step `{}` not applicable to running schema",
-                    step.name,
-                )));
-            }
-            let step_lens = step.instantiate(&running_schema, protocol)?;
-            running_schema = step_lens.tgt_schema.clone();
-            composed = composed.then(&crate::LensPath::single(step_lens))?;
-        }
-        Ok(composed)
+        Ok(path.unwrap_or_else(|| crate::LensPath::identity(schema)))
     }
 
     /// Instantiate this chain as an [`crate::EditLens`] at a specific schema.
@@ -1180,11 +1244,12 @@ impl ProtolensChain {
         Ok(())
     }
 
-    /// Fuse all steps into a single `Protolens` by composing endofunctors.
+    /// Fuse all steps into a single `Protolens`.
     ///
-    /// The fused protolens applies all transforms in one pass, avoiding
-    /// intermediate schema materialization. The complement constructor
-    /// becomes `Composite` of all individual complements.
+    /// Its lens at a schema is the composite of the lenses of the steps, as
+    /// [`Self::instantiate`] gives it, or is refused as that is. Its transform
+    /// composes the steps' transforms, and its complement constructor is the
+    /// `Composite` of theirs.
     ///
     /// Adjacent endofunctors must agree: for every pair `(stepᵢ,
     /// stepᵢ₊₁)`, `stepᵢ.target ≡ stepᵢ₊₁.source` (structural equality
@@ -1199,65 +1264,102 @@ impl ProtolensChain {
         if self.steps.is_empty() {
             return Err(LensError::ProtolensError("cannot fuse empty chain".into()));
         }
-        if self.steps.len() == 1 {
-            return Ok(self.steps[0].clone());
-        }
-
         for window in self.steps.windows(2) {
             if !protolens_composable(&window[0], &window[1]) {
                 return Err(LensError::CompositionMismatch);
             }
         }
-
-        let source = self.steps[0].source.clone();
-
-        // Compose all target transforms into a single balanced Compose
-        // tree, so a long chain does not nest as deep as it is long.
-        let transforms: Vec<&TheoryTransform> =
-            self.steps.iter().map(|s| &s.target.transform).collect();
-        let combined_transform = compose_balanced(&transforms);
-
-        let target = TheoryEndofunctor {
-            name: Arc::from(
-                self.steps
-                    .iter()
-                    .map(|s| s.target.name.to_string())
-                    .collect::<Vec<_>>()
-                    .join("."),
-            ),
-            precondition: source.precondition.clone(),
-            transform: combined_transform,
-        };
-
-        let sub_complements: Vec<_> = self
-            .steps
-            .iter()
-            .map(|s| s.complement_constructor.clone())
-            .collect();
-        let complement = if sub_complements
-            .iter()
-            .all(|c| matches!(c, ComplementConstructor::Empty))
-        {
-            ComplementConstructor::Empty
+        let stages = self.stages()?;
+        let all: Vec<&Protolens> = self.steps.iter().collect();
+        let mut fused = join(&all);
+        if let [only] = stages.as_slice() {
+            fused.composition = only.composition.clone();
         } else {
-            ComplementConstructor::Composite(sub_complements)
-        };
-
-        let name = Name::from(
-            self.steps
-                .iter()
-                .map(|s| s.name.to_string())
-                .collect::<Vec<_>>()
-                .join("."),
-        );
-
-        Ok(Protolens {
-            name,
-            source,
-            target,
-            complement_constructor: complement,
-        })
+            fused.composition = Composition::Fused(stages);
+        }
+        Ok(fused)
     }
+}
+
+/// The step that `parts` state together.
+pub(crate) fn join(parts: &[&Protolens]) -> Protolens {
+    if let [only] = parts {
+        return as_step((*only).clone());
+    }
+    // One balanced `Compose` tree, so that a long chain does not nest as deep
+    // as it is long.
+    let transforms: Vec<&TheoryTransform> = parts.iter().map(|s| &s.target.transform).collect();
+    let dotted = |names: Vec<String>| names.join(".");
+    let source = parts[0].source.clone();
+    let target = TheoryEndofunctor {
+        name: Arc::from(dotted(
+            parts.iter().map(|s| s.target.name.to_string()).collect(),
+        )),
+        precondition: source.precondition.clone(),
+        transform: compose_balanced(&transforms),
+    };
+    let complements: Vec<_> = parts
+        .iter()
+        .map(|s| s.complement_constructor.clone())
+        .collect();
+    let complement_constructor = if complements
+        .iter()
+        .all(|c| matches!(c, ComplementConstructor::Empty))
+    {
+        ComplementConstructor::Empty
+    } else {
+        ComplementConstructor::Composite(complements)
+    };
+    Protolens {
+        name: Name::from(dotted(parts.iter().map(|s| s.name.to_string()).collect())),
+        source,
+        target,
+        complement_constructor,
+        composition: Composition::Together(
+            parts
+                .iter()
+                .map(|part| (*part).clone())
+                .map(as_step)
+                .collect(),
+        ),
+    }
+}
+
+/// `part` as a step of its own.
+fn as_step(mut part: Protolens) -> Protolens {
+    if matches!(part.composition, Composition::Part { .. }) {
+        part.composition = Composition::Step;
+    }
+    part
+}
+
+/// The lenses of `steps`, each at the target schema of the one before.
+fn step_lenses(
+    steps: &[Protolens],
+    schema: &Schema,
+    protocol: &Protocol,
+    check: bool,
+) -> Result<Vec<Lens>, LensError> {
+    let mut lenses: Vec<Lens> = Vec::with_capacity(steps.len());
+    for step in steps {
+        let running = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
+        let lens = step.instantiate_at(running, protocol, check)?;
+        lenses.push(lens);
+    }
+    Ok(lenses)
+}
+
+/// The one lens that is the composite of `lenses`, which are not none.
+fn compose_steps(lenses: &[Lens]) -> Result<Lens, LensError> {
+    let not_single = || LensError::NotSingleStage {
+        stages: lenses.len(),
+    };
+    let (first, rest) = lenses.split_first().ok_or_else(not_single)?;
+    rest.iter()
+        .try_fold(first.clone(), |fused, next| {
+            crate::chain_fusion::fuse_pair(&fused, next)
+        })
+        .ok_or_else(not_single)
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,7 +1478,19 @@ pub fn lift_protolens(protolens: &Protolens, morphism: &panproto_gat::TheoryMorp
         source: lift_endofunctor(&protolens.source, morphism),
         target: lift_endofunctor(&protolens.target, morphism),
         complement_constructor: protolens.complement_constructor.clone(),
+        composition: match &protolens.composition {
+            Composition::Fused(steps) => Composition::Fused(lift_all(steps, morphism)),
+            Composition::Together(parts) => Composition::Together(lift_all(parts, morphism)),
+            other => other.clone(),
+        },
     }
+}
+
+fn lift_all(steps: &[Protolens], morphism: &panproto_gat::TheoryMorphism) -> Vec<Protolens> {
+    steps
+        .iter()
+        .map(|step| lift_protolens(step, morphism))
+        .collect()
 }
 
 /// Lift an entire protolens chain along a theory morphism.
@@ -1409,7 +1523,7 @@ pub mod elementary {
     use panproto_schema::Vertex;
     use std::sync::Arc;
 
-    use super::{ComplementConstructor, Protolens, SeveredEdges, name_arc_clone};
+    use super::{ComplementConstructor, Composition, Protolens, SeveredEdges, name_arc_clone};
 
     /// Short, lowercase slug for a [`panproto_gat::ValueKind`] used to
     /// disambiguate `sort_coerce` protolens names by target carrier.
@@ -1484,6 +1598,7 @@ pub mod elementary {
                 element_kind: format!("{vertex_kind}"),
                 default_value: default,
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1522,6 +1637,7 @@ pub mod elementary {
                 element_kind: vertex_kind.to_string(),
                 default_value: default,
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1543,6 +1659,7 @@ pub mod elementary {
                 transform: TheoryTransform::DropSchemaVertex { vertex_id: id_arc },
             },
             complement_constructor: ComplementConstructor::DroppedSortData { sort: vertex_id },
+            composition: Composition::Step,
         }
     }
 
@@ -1575,6 +1692,7 @@ pub mod elementary {
                 },
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -1618,6 +1736,7 @@ pub mod elementary {
                 element_kind: format!("{vertex_kind}"),
                 default_value: None,
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1640,6 +1759,7 @@ pub mod elementary {
                 transform: TheoryTransform::DropSort(Arc::clone(&arc)),
             },
             complement_constructor: ComplementConstructor::DroppedSortData { sort: sort_name },
+            composition: Composition::Step,
         }
     }
 
@@ -1682,6 +1802,7 @@ pub mod elementary {
                 },
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -1719,6 +1840,7 @@ pub mod elementary {
                 element_kind: format!("{kind}"),
                 default_value: None,
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1740,6 +1862,7 @@ pub mod elementary {
                 transform: TheoryTransform::DropOp(Arc::clone(&arc)),
             },
             complement_constructor: ComplementConstructor::DroppedOpData { op: op_name },
+            composition: Composition::Step,
         }
     }
 
@@ -1788,6 +1911,7 @@ pub mod elementary {
                 element_kind: format!("{edge_kind}"),
                 default_value: None,
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1840,6 +1964,7 @@ pub mod elementary {
                 edge_kind: Name::from(""),
                 through: Vec::new(),
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1875,6 +2000,7 @@ pub mod elementary {
                 element_kind: edge.kind.to_string(),
                 default_value: None,
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1912,6 +2038,7 @@ pub mod elementary {
                 edge_kind: edge.kind.clone(),
                 through: Vec::new(),
             },
+            composition: Composition::Step,
         }
     }
 
@@ -1938,6 +2065,7 @@ pub mod elementary {
                 },
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -1958,6 +2086,7 @@ pub mod elementary {
                 transform: TheoryTransform::AddEquation(eq),
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -1979,6 +2108,7 @@ pub mod elementary {
                 transform: TheoryTransform::DropEquation(Arc::clone(&arc)),
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -1999,6 +2129,7 @@ pub mod elementary {
                 transform: TheoryTransform::Pullback(morphism),
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -2031,6 +2162,7 @@ pub mod elementary {
                     op: Name::from(&*deq_name),
                 }
             },
+            composition: Composition::Step,
         }
     }
 
@@ -2086,6 +2218,7 @@ pub mod elementary {
                 transform: TheoryTransform::DropDirectedEquation(Arc::clone(&arc)),
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -2137,6 +2270,7 @@ pub mod elementary {
                 },
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: Composition::Step,
         }
     }
 
@@ -2214,6 +2348,7 @@ pub mod elementary {
                 },
             },
             complement_constructor,
+            composition: Composition::Step,
         }
     }
 
@@ -2279,6 +2414,18 @@ pub mod elementary {
     pub fn scoped(focus: impl Into<Name>, inner: Protolens) -> Protolens {
         let focus = focus.into();
         let focus_arc = name_arc_clone(&focus);
+        let each = |steps: Vec<Protolens>| -> Vec<Protolens> {
+            steps
+                .into_iter()
+                .map(|step| scoped(focus.clone(), step))
+                .collect()
+        };
+        let composition = match inner.composition {
+            Composition::Fused(steps) => Composition::Fused(each(steps)),
+            Composition::Together(parts) => Composition::Together(each(parts)),
+            part @ Composition::Part { .. } => part,
+            Composition::Step => Composition::Step,
+        };
         let inner_name = inner.name;
         let inner_transform = inner.target.transform;
         let inner_complement = inner.complement_constructor;
@@ -2301,6 +2448,7 @@ pub mod elementary {
                 focus,
                 inner: Box::new(inner_complement),
             },
+            composition,
         }
     }
 }
@@ -2388,18 +2536,11 @@ pub mod combinators {
         let field_vertex = field_vertex.into();
         let property_name = property_name.into();
         let field_kind = field_kind.into();
-        one_step(ProtolensChain::new(vec![
+        ProtolensChain::new(vec![
             elementary::add_sort(field_vertex.clone(), field_kind, default),
             elementary::add_edge(parent, field_vertex, property_name, "prop"),
-        ]))
-    }
-
-    /// `chain` as one step. A default is placed by the edge that a step adds to
-    /// the vertex, so the two additions are not steps of their own.
-    fn one_step(chain: ProtolensChain) -> ProtolensChain {
-        chain
-            .fuse()
-            .map_or(chain, |step| ProtolensChain::new(vec![step]))
+        ])
+        .joined()
     }
 
     /// Hoist a nested field up one level, collapsing the intermediate vertex.
@@ -2425,6 +2566,7 @@ pub mod combinators {
             // Then drop the intermediate, which cascades its edges.
             elementary::drop_sort(intermediate),
         ])
+        .joined()
     }
 
     /// Nest a direct child under a new intermediate vertex.
@@ -2496,6 +2638,7 @@ pub mod combinators {
                 new_intermediate,
             ),
         ])
+        .joined()
     }
 
     /// `step`, which drops one edge, with the data on the edge nested under
@@ -2533,654 +2676,13 @@ pub mod combinators {
     }
 }
 
-/// What a transform does with each vertex and edge of the schema it is applied
-/// to, read off its elementary steps.
-///
-/// A transform keeps a vertex when every step does, and then under its id, since
-/// no elementary transform renames a vertex. It keeps an edge when every step
-/// does, under the edge its renames give it. A vertex that one step removes is
-/// not the vertex of that id that a later step adds.
-struct ElementImages {
-    /// The source vertices that every step keeps.
-    vertices: HashSet<Name>,
-    /// The source edges that every step keeps, with their images.
-    edges: HashMap<Edge, Edge>,
-}
-
-impl ElementImages {
-    /// The images of a pair of schemas that no transform relates step by step:
-    /// the vertices and edges they share.
-    fn between(src: &Schema, tgt: &Schema) -> Self {
-        Self {
-            vertices: src
-                .vertices
-                .keys()
-                .filter(|id| tgt.vertices.contains_key(*id))
-                .cloned()
-                .collect(),
-            edges: src
-                .edges
-                .keys()
-                .filter(|edge| tgt.edges.contains_key(*edge))
-                .map(|edge| (edge.clone(), edge.clone()))
-                .collect(),
-        }
-    }
-
-    /// The target schema of a transform, and the images of the elements of
-    /// `schema`.
-    fn of(
-        transform: &TheoryTransform,
-        schema: &Schema,
-        protocol: &Protocol,
-    ) -> Result<(Schema, Self), LensError> {
-        let mut images = Self {
-            vertices: schema.vertices.keys().cloned().collect(),
-            edges: schema
-                .edges
-                .keys()
-                .map(|edge| (edge.clone(), edge.clone()))
-                .collect(),
-        };
-        let mut running = schema.clone();
-        images.follow(transform, &mut running, protocol)?;
-        Ok((running, images))
-    }
-
-    fn follow(
-        &mut self,
-        transform: &TheoryTransform,
-        running: &mut Schema,
-        protocol: &Protocol,
-    ) -> Result<(), LensError> {
-        if let TheoryTransform::Compose(first, second) = transform {
-            self.follow(first, running, protocol)?;
-            return self.follow(second, running, protocol);
-        }
-        let next = apply_theory_transform_to_schema(transform, running, protocol)?;
-        self.vertices.retain(|id| next.vertices.contains_key(id));
-        let vertices = &self.vertices;
-        let running_schema = &*running;
-        self.edges.retain(|_, edge| {
-            *edge = renamed_edge(transform, edge, running_schema);
-            next.edges.contains_key(edge)
-                && vertices.contains(&edge.src)
-                && vertices.contains(&edge.tgt)
-        });
-        *running = next;
-        Ok(())
-    }
-}
-
-/// The name a transform gives `edge`, an edge of `schema`, if it keeps it.
-fn renamed_edge(transform: &TheoryTransform, edge: &Edge, schema: &Schema) -> Edge {
-    match transform {
-        TheoryTransform::RenameEdgeName {
-            src_sort,
-            tgt_sort,
-            old_name,
-            new_name,
-        } => {
-            let mut renamed = edge.clone();
-            if *edge.src == **src_sort
-                && *edge.tgt == **tgt_sort
-                && edge.name.as_deref() == Some(&**old_name)
-            {
-                renamed.name = Some(Name::from(&**new_name));
-            }
-            if renamed != *edge && schema.edges.contains_key(&renamed) {
-                edge.clone()
-            } else {
-                renamed
-            }
-        }
-        TheoryTransform::RenameOp { old, new } => renamed_kind(edge, old, new),
-        TheoryTransform::Pullback(morphism) => morphism
-            .op_map
-            .iter()
-            .filter_map(|(old, assignment)| assignment.as_op().map(|new| (old, new)))
-            .filter(|(old, new)| old != new)
-            .fold(edge.clone(), |edge, (old, new)| {
-                renamed_kind(&edge, old, new)
-            }),
-        TheoryTransform::ScopedTransform { inner, .. } => renamed_edge(inner, edge, schema),
-        TheoryTransform::Compose(first, second) => {
-            renamed_edge(second, &renamed_edge(first, edge, schema), schema)
-        }
-        _ => edge.clone(),
-    }
-}
-
-fn renamed_kind(edge: &Edge, old: &str, new: &str) -> Edge {
-    let mut renamed = edge.clone();
-    if *edge.kind == *old {
-        renamed.kind = Name::from(new);
-    }
-    renamed
-}
-
-/// The vertices of `schema` that `constructor` removes by severing, each with
-/// the edges into it that are severed.
-fn severed_edges(
-    constructor: &ComplementConstructor,
-    schema: &Schema,
-) -> BTreeMap<Name, BTreeSet<Edge>> {
-    let mut severed = BTreeMap::new();
-    collect_severed_edges(constructor, schema, &mut severed);
-    severed
-}
-
-fn collect_severed_edges(
-    constructor: &ComplementConstructor,
-    schema: &Schema,
-    severed: &mut BTreeMap<Name, BTreeSet<Edge>>,
-) {
-    match constructor {
-        ComplementConstructor::SeveredSortData { sort, edges } => {
-            let vertices = schema
-                .vertices
-                .iter()
-                .filter(|(id, vertex)| *id == sort || vertex.kind == *sort)
-                .map(|(id, _)| id);
-            let into: Vec<&Edge> = match edges {
-                SeveredEdges::All => {
-                    let vertices: HashSet<&Name> = vertices.collect();
-                    for vertex in &vertices {
-                        severed.entry((*vertex).clone()).or_default();
-                    }
-                    schema
-                        .edges
-                        .keys()
-                        .filter(|edge| vertices.contains(&edge.tgt))
-                        .collect()
-                }
-                SeveredEdges::These(these) => these
-                    .iter()
-                    .filter(|edge| schema.edges.contains_key(*edge))
-                    .collect(),
-            };
-            for edge in into {
-                severed
-                    .entry(edge.tgt.clone())
-                    .or_default()
-                    .insert(edge.clone());
-            }
-        }
-        ComplementConstructor::Composite(parts) => {
-            for part in parts {
-                collect_severed_edges(part, schema, severed);
-            }
-        }
-        ComplementConstructor::Scoped { inner, .. } => {
-            collect_severed_edges(inner, schema, severed);
-        }
-        _ => {}
-    }
-}
-
-/// The pairs of vertices whose edge steps drop with the data on it nested, each
-/// with the vertices it is nested under.
-type NestedPairs = BTreeMap<(Name, Name), Vec<Name>>;
-
-/// The pairs `constructor` nests. A step that nests an edge of the path of an
-/// earlier one lengthens that path.
-fn nested_pairs(constructor: &ComplementConstructor) -> NestedPairs {
-    fn collect(constructor: &ComplementConstructor, nested: &mut NestedPairs) {
-        match constructor {
-            ComplementConstructor::DroppedEdge {
-                src, tgt, through, ..
-            } if !through.is_empty() => {
-                for ((parent, child), path) in nested.iter_mut() {
-                    let mut stations = vec![parent.clone()];
-                    stations.append(path);
-                    stations.push(child.clone());
-                    let mut longer = Vec::with_capacity(stations.len() + through.len());
-                    for hop in stations.windows(2) {
-                        longer.push(hop[0].clone());
-                        if hop[0] == *src && hop[1] == *tgt {
-                            longer.extend(through.iter().cloned());
-                        }
-                    }
-                    path.extend(longer.into_iter().skip(1));
-                }
-                nested.insert((src.clone(), tgt.clone()), through.clone());
-            }
-            ComplementConstructor::Composite(parts) => {
-                for part in parts {
-                    collect(part, nested);
-                }
-            }
-            ComplementConstructor::Scoped { inner, .. } => collect(inner, nested),
-            _ => {}
-        }
-    }
-    let mut nested = NestedPairs::new();
-    collect(constructor, &mut nested);
-    nested
-}
-
-/// `chain` with what its steps say of the elements they drop and add together:
-/// an edge dropped between two vertices that the target joins only through
-/// added ones is nested along that path, and the edges into dropped vertices
-/// are severed as [`sever_unresolved_drops`] says.
-///
-/// This reads the steps of a difference of schemas, which do not say where the
-/// data of a dropped edge goes.
-///
-/// # Errors
-///
-/// The errors of evaluating the chain's transforms at `src`.
-pub(crate) fn state_dropped_data(
-    mut chain: ProtolensChain,
-    src: &Schema,
-    protocol: &Protocol,
-) -> Result<ProtolensChain, LensError> {
-    let mut running = src.clone();
-    let mut schemas = vec![running.clone()];
-    for step in &chain.steps {
-        running = apply_theory_transform_to_schema(&step.target.transform, &running, protocol)?;
-        schemas.push(running.clone());
-    }
-    let mut paths: Vec<_> = compute_expansion_paths(src, &running).into_iter().collect();
-    paths.sort();
-    for ((parent, child), through) in paths {
-        // The step after which no edge joins the pair.
-        let Some(step) = schemas.windows(2).rposition(|pair| {
-            !pair[0].edges_between(&parent, &child).is_empty()
-                && pair[1].edges_between(&parent, &child).is_empty()
-        }) else {
-            continue;
-        };
-        let Some(edge) = src.edges_between(&parent, &child).first().cloned() else {
-            continue;
-        };
-        let constructor = &mut chain.steps[step].complement_constructor;
-        let nested = ComplementConstructor::DroppedEdge {
-            src: parent,
-            tgt: child,
-            edge_name: edge.name,
-            edge_kind: edge.kind,
-            through,
-        };
-        *constructor = match std::mem::replace(constructor, ComplementConstructor::Empty) {
-            ComplementConstructor::DroppedEdge { .. } => nested,
-            other => ComplementConstructor::Composite(vec![other, nested]),
-        };
-    }
-    sever_unresolved_drops(chain, src, protocol)
-}
-
-/// `chain` with the edges into the vertices it drops severed, exactly where no
-/// contraction through them resolves in its target.
-///
-/// A vertex that the chain drops leaves what lies below it to contraction. An
-/// edge into it lies on the walks of some contraction pairs; when the target
-/// determines an edge for none of them, contraction along the edge refuses
-/// every instance it runs on, and the edge is severed instead. Where the target
-/// determines one, as after a hoist, the chain contracts.
-///
-/// # Errors
-///
-/// The errors of evaluating the chain's transforms at `src`.
-fn sever_unresolved_drops(
-    mut chain: ProtolensChain,
-    src: &Schema,
-    protocol: &Protocol,
-) -> Result<ProtolensChain, LensError> {
-    let drops = |step: &Protolens| {
-        matches!(
-            step.complement_constructor,
-            ComplementConstructor::DroppedSortData { .. }
-        )
-    };
-    if !chain.steps.iter().any(drops) {
-        return Ok(chain);
-    }
-    let transforms: Vec<&TheoryTransform> =
-        chain.steps.iter().map(|s| &s.target.transform).collect();
-    let transform = compose_balanced(&transforms);
-    let (tgt, images) = ElementImages::of(&transform, src, protocol)?;
-    let nested = chain
-        .steps
-        .iter()
-        .map(|step| step.complement_constructor.clone())
-        .collect();
-    let nested = nested_pairs(&ComplementConstructor::Composite(nested));
-    let migration = compute_migration_between(src, &tgt, &images, &BTreeMap::new(), &nested);
-    let Ok(plan) = panproto_inst::ContractionPlan::compile(src, &tgt, &migration) else {
-        return Ok(chain);
-    };
-    let mut through: BTreeSet<&Edge> = BTreeSet::new();
-    let mut resolved: BTreeSet<&Edge> = BTreeSet::new();
-    for pair in plan.pairs.values() {
-        through.extend(&pair.region);
-        if !matches!(
-            pair.resolution,
-            panproto_inst::PairResolution::Unresolved(_)
-        ) {
-            resolved.extend(&pair.region);
-        }
-    }
-    let removed = |vertex: &Name| {
-        let image = migration.vertex_remap.get(vertex).unwrap_or(vertex);
-        !migration.surviving_verts.contains(image)
-    };
-    let severed: Vec<Edge> = through
-        .difference(&resolved)
-        .filter(|edge| removed(&edge.tgt))
-        .map(|edge| (*edge).clone())
-        .collect();
-    if severed.is_empty() {
-        return Ok(chain);
-    }
-    let first = chain.steps.iter().position(drops).unwrap_or_default();
-    let mut by_step: BTreeMap<usize, Vec<Edge>> = BTreeMap::new();
-    for edge in severed {
-        let step = chain
-            .steps
-            .iter()
-            .position(|step| {
-                matches!(
-                    &step.complement_constructor,
-                    ComplementConstructor::DroppedSortData { sort } if *sort == edge.tgt
-                )
-            })
-            .unwrap_or(first);
-        by_step.entry(step).or_default().push(edge);
-    }
-    for (step, edges) in by_step {
-        if let ComplementConstructor::DroppedSortData { sort } =
-            chain.steps[step].complement_constructor.clone()
-        {
-            chain.steps[step].complement_constructor = ComplementConstructor::SeveredSortData {
-                sort,
-                edges: SeveredEdges::These(edges),
-            };
-        }
-    }
-    Ok(chain)
-}
-
-/// The severed edges that decide something: those into a vertex that survives,
-/// and those on a walk between two surviving vertices whose inner vertices do
-/// not survive. Severing any other edge into a dropped vertex changes no view.
-fn deciding_severed_edges(
-    src: &Schema,
-    migration: &CompiledMigration,
-    severed: &BTreeMap<Name, BTreeSet<Edge>>,
-) -> BTreeSet<Edge> {
-    let survives = |vertex: &Name| {
-        let image = migration.vertex_remap.get(vertex).unwrap_or(vertex);
-        migration.surviving_verts.contains(image)
-    };
-    // The dropped vertices that a surviving vertex reaches through dropped
-    // ones (forward), and those that reach one.
-    let reached = |forward: bool| {
-        let mut reached: HashSet<&Name> = HashSet::new();
-        loop {
-            let before = reached.len();
-            for edge in src.edges.keys() {
-                let (near, far) = if forward {
-                    (&edge.src, &edge.tgt)
-                } else {
-                    (&edge.tgt, &edge.src)
-                };
-                if !survives(far) && (survives(near) || reached.contains(near)) {
-                    reached.insert(far);
-                }
-            }
-            if reached.len() == before {
-                return reached;
-            }
-        }
-    };
-    let (from_kept, to_kept) = (reached(true), reached(false));
-    severed
-        .values()
-        .flatten()
-        .filter(|edge| {
-            survives(&edge.tgt)
-                || ((survives(&edge.src) || from_kept.contains(&edge.src))
-                    && to_kept.contains(&edge.tgt))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Build the [`CompiledMigration`] that gives every source vertex and edge the
-/// image `images` states.
-///
-/// Of the edges `severed` names, the migration severs those that decide something, and none
-/// of them has an image.
-fn compute_migration_between(
-    src: &Schema,
-    tgt: &Schema,
-    images: &ElementImages,
-    severed: &BTreeMap<Name, BTreeSet<Edge>>,
-    nested: &NestedPairs,
-) -> CompiledMigration {
-    let surviving_verts = images.vertices.clone();
-    let mut surviving_edges: HashSet<Edge> = images
-        .edges
-        .iter()
-        .filter(|(edge, image)| edge == image)
-        .map(|(edge, _)| edge.clone())
-        .collect();
-
-    // A generated endpoint resolver may repeat a unique target edge, but it
-    // must not choose one of several parallel edges. Such a choice is
-    // semantic and cannot be recovered from the endpoint pair alone.
-    let mut resolver_candidates: HashMap<(Name, Name), Option<Edge>> = HashMap::new();
-    for edge in tgt.edges.keys() {
-        if surviving_verts.contains(&edge.src) && surviving_verts.contains(&edge.tgt) {
-            resolver_candidates
-                .entry((edge.src.clone(), edge.tgt.clone()))
-                .and_modify(|candidate| *candidate = None)
-                .or_insert_with(|| Some(edge.clone()));
-        }
-    }
-    let resolver: HashMap<(Name, Name), Edge> = resolver_candidates
-        .into_iter()
-        .filter_map(|(pair, candidate)| candidate.map(|edge| (pair, edge)))
-        .collect();
-
-    // A renamed edge survives; it just answers to a different name. Recording
-    // both spellings keeps the rename visible to everything that reasons about
-    // the migration itself.
-    let mut edge_remap: HashMap<Edge, Edge> = images
-        .edges
-        .iter()
-        .filter(|(edge, image)| edge != image)
-        .map(|(edge, image)| (edge.clone(), image.clone()))
-        .collect();
-    for (src_edge, tgt_edge) in &edge_remap {
-        surviving_edges.insert(src_edge.clone());
-        surviving_edges.insert(tgt_edge.clone());
-    }
-
-    // The pairs a step nests, where the edge it drops is one of the source and
-    // the steps after it keep the path it nests along.
-    let expansion_path: HashMap<(Name, Name), Vec<Name>> = nested
-        .iter()
-        .filter(|((parent, child), through)| {
-            let mut path = vec![parent];
-            path.extend(through.iter());
-            path.push(child);
-            !src.edges_between(parent, child).is_empty()
-                && tgt.edges_between(parent, child).is_empty()
-                && images.vertices.contains(parent)
-                && images.vertices.contains(child)
-                && path
-                    .windows(2)
-                    .all(|hop| !tgt.edges_between(hop[0], hop[1]).is_empty())
-        })
-        .map(|(pair, through)| (pair.clone(), through.clone()))
-        .collect();
-
-    edge_remap.retain(|edge, _| !severed.get(&edge.tgt).is_some_and(|s| s.contains(edge)));
-    let mut migration = CompiledMigration {
-        surviving_verts,
-        surviving_edges,
-        vertex_remap: HashMap::new(),
-        edge_remap,
-        resolver,
-        hyper_resolver: HashMap::new(),
-        field_transforms: HashMap::new(),
-        conditional_survival: HashMap::new(),
-        op_term_assignments: HashMap::new(),
-        expansion_path,
-        severed: BTreeSet::new(),
-    };
-    // Of an edge that a step drops between two vertices that stay, only
-    // severing says so where the target has an edge between them, which a later
-    // step added: the rules for an edge without an image would find it.
-    migration.severed = deciding_severed_edges(src, &migration, severed);
-    migration.severed.extend(
-        src.edges
-            .keys()
-            .filter(|edge| {
-                !images.edges.contains_key(*edge)
-                    && images.vertices.contains(&edge.src)
-                    && images.vertices.contains(&edge.tgt)
-                    && !tgt.edges_between(&edge.src, &edge.tgt).is_empty()
-            })
-            .cloned(),
-    );
-    migration
-}
-
-/// Detect `(src_parent, src_child)` pairs that had a direct arc in the
-/// source schema but only a multi-hop path in the target, and record the
-/// sequence of intermediate target anchor ids to insert during forward
-/// evaluation.
-///
-/// The algorithm:
-///
-/// 1. Collect vertex ids that exist in `tgt` but not `src` (the "new"
-///    intermediates introduced by nest-style transforms).
-/// 2. For every `(u, v)` pair such that `src` has an edge `u -> v` that
-///    no longer exists in `tgt`, BFS outward from `u` in `tgt`, walking
-///    only through new intermediates, until `v` is reached.
-/// 3. Record the intermediate path (endpoints excluded) in
-///    `expansion_path[(u, v)]`.
-fn compute_expansion_paths(src: &Schema, tgt: &Schema) -> HashMap<(Name, Name), Vec<Name>> {
-    let mut paths: HashMap<(Name, Name), Vec<Name>> = HashMap::new();
-
-    // Vertices added by the migration (present in tgt but not src).
-    // These are the only vertices we'll route through when synthesizing
-    // an expansion path; otherwise we'd pick up pre-existing paths that
-    // were never meant as nest intermediates.
-    let new_in_tgt: HashSet<Name> = tgt
-        .vertices
-        .keys()
-        .filter(|v| !src.vertices.contains_key(*v))
-        .cloned()
-        .collect();
-
-    if new_in_tgt.is_empty() {
-        return paths;
-    }
-
-    // Source vertex pairs that had a direct arc.
-    let mut src_pairs: HashSet<(Name, Name)> = HashSet::new();
-    for edge in src.edges.keys() {
-        src_pairs.insert((edge.src.clone(), edge.tgt.clone()));
-    }
-
-    // Target vertex pairs that still have a direct arc.
-    let mut tgt_pairs: HashSet<(Name, Name)> = HashSet::new();
-    for edge in tgt.edges.keys() {
-        tgt_pairs.insert((edge.src.clone(), edge.tgt.clone()));
-    }
-
-    for (src_v, tgt_v) in src_pairs {
-        // Only consider pairs that survived as vertices in tgt (otherwise
-        // the arc has nothing to expand into).
-        if !tgt.vertices.contains_key(&src_v) || !tgt.vertices.contains_key(&tgt_v) {
-            continue;
-        }
-        // If the direct arc still exists in tgt, no expansion is needed.
-        if tgt_pairs.contains(&(src_v.clone(), tgt_v.clone())) {
-            continue;
-        }
-        // BFS from `src_v` to `tgt_v` in tgt, restricted to interior hops
-        // through new-in-tgt intermediates.
-        if let Some(intermediates) = bfs_through_new(tgt, &src_v, &tgt_v, &new_in_tgt) {
-            paths.insert((src_v, tgt_v), intermediates);
-        }
-    }
-
-    paths
-}
-
-/// BFS in `tgt` from `start` to `end`, allowing interior hops only
-/// through vertices in `new_verts`. Returns the interior of the path
-/// (start and end excluded). Returns `None` if no such path exists or
-/// if the only path is a direct arc (in which case no expansion is
-/// needed and the caller handles it via `resolve_edge`).
-fn bfs_through_new(
-    tgt: &Schema,
-    start: &Name,
-    end: &Name,
-    new_verts: &HashSet<Name>,
-) -> Option<Vec<Name>> {
-    use std::collections::VecDeque;
-
-    let mut prev: HashMap<Name, Name> = HashMap::new();
-    let mut visited: HashSet<Name> = HashSet::new();
-    let mut queue: VecDeque<Name> = VecDeque::new();
-    visited.insert(start.clone());
-    queue.push_back(start.clone());
-
-    while let Some(v) = queue.pop_front() {
-        if v == *end {
-            // Reconstruct the interior by walking `prev` backwards.
-            let mut interior: Vec<Name> = Vec::new();
-            let mut cursor = v;
-            while let Some(p) = prev.get(&cursor) {
-                if *p == *start {
-                    break;
-                }
-                interior.push(p.clone());
-                cursor = p.clone();
-            }
-            interior.reverse();
-            return if interior.is_empty() {
-                // No interior: the only path is a direct arc, which
-                // resolve_edge already handles.
-                None
-            } else {
-                Some(interior)
-            };
-        }
-        if let Some(out_edges) = tgt.outgoing.get(&v) {
-            for edge in out_edges {
-                let next = &edge.tgt;
-                if visited.contains(next) {
-                    continue;
-                }
-                // The terminal step must land on `end`. Interior hops
-                // must go through vertices newly added in tgt.
-                let interior_ok = *next == *end || new_verts.contains(next);
-                if !interior_ok {
-                    continue;
-                }
-                visited.insert(next.clone());
-                prev.insert(next.clone(), v.clone());
-                queue.push_back(next.clone());
-            }
-        }
-    }
-    None
-}
-
 /// Apply a theory transform to a schema, producing a new schema.
 ///
 /// This is the bridge between GAT-level (Theory) and schema-level (Schema).
 /// The `protocol` parameter is threaded through for recursive calls but
 /// is not directly consulted by the current transform implementations.
 #[allow(clippy::only_used_in_recursion, clippy::too_many_lines)]
-fn apply_theory_transform_to_schema(
+pub(crate) fn apply_theory_transform_to_schema(
     transform: &TheoryTransform,
     schema: &Schema,
     protocol: &Protocol,
@@ -3350,73 +2852,75 @@ fn apply_scoped_schema_transform(
     inner: &TheoryTransform,
     protocol: &Protocol,
 ) -> Result<Schema, LensError> {
-    // 1. Find all vertices reachable from focus via outgoing edges (BFS).
-    let mut reachable: std::collections::HashSet<Name> = std::collections::HashSet::new();
-    let mut queue: std::collections::VecDeque<Name> = std::collections::VecDeque::new();
-    let focus_name = Name::from(&**focus);
-    if schema.vertices.contains_key(&focus_name) {
-        reachable.insert(focus_name.clone());
-        queue.push_back(focus_name);
+    let scope = scope_of(schema, &Name::from(&**focus), None);
+    let sub_schema = scoped_schema(schema, &scope);
+    let transformed = apply_theory_transform_to_schema(inner, &sub_schema, protocol)?;
+    Ok(replace_scope(schema, &scope, transformed))
+}
+
+/// The vertices of `schema` that `focus` reaches along edges, with it, among
+/// those of `within`.
+pub(crate) fn scope_of(
+    schema: &Schema,
+    focus: &Name,
+    within: Option<&std::collections::HashSet<Name>>,
+) -> std::collections::HashSet<Name> {
+    let mut reachable = std::collections::HashSet::new();
+    let mut pending = Vec::new();
+    let allowed = |vertex: &Name| {
+        schema.vertices.contains_key(vertex) && within.is_none_or(|w| w.contains(vertex))
+    };
+    if allowed(focus) {
+        reachable.insert(focus.clone());
+        pending.push(focus.clone());
     }
-    while let Some(v) = queue.pop_front() {
-        for edge in schema.outgoing_edges(&v) {
-            if reachable.insert(edge.tgt.clone()) {
-                queue.push_back(edge.tgt.clone());
+    while let Some(vertex) = pending.pop() {
+        for edge in schema.outgoing_edges(&vertex) {
+            if allowed(&edge.tgt) && reachable.insert(edge.tgt.clone()) {
+                pending.push(edge.tgt.clone());
             }
         }
     }
+    reachable
+}
 
-    // 2. Build the sub-schema from reachable vertices and edges.
-    let sub_vertices: HashMap<Name, Vertex> = schema
-        .vertices
-        .iter()
-        .filter(|(id, _)| reachable.contains(*id))
-        .map(|(id, v)| (id.clone(), v.clone()))
-        .collect();
-    let sub_edges: HashMap<panproto_schema::Edge, Name> = schema
-        .edges
-        .iter()
-        .filter(|(e, _)| reachable.contains(&e.src) && reachable.contains(&e.tgt))
-        .map(|(e, k)| (e.clone(), k.clone()))
-        .collect();
-    let sub_constraints: HashMap<Name, Vec<panproto_schema::Constraint>> = schema
-        .constraints
-        .iter()
-        .filter(|(id, _)| reachable.contains(*id))
-        .map(|(id, c)| (id.clone(), c.clone()))
-        .collect();
-    let sub_defaults: HashMap<Name, panproto_expr::Expr> = schema
-        .defaults
-        .iter()
-        .filter(|(id, _)| reachable.contains(*id))
-        .map(|(id, d)| (id.clone(), d.clone()))
-        .collect();
+/// The part of `schema` over the vertices of `scope`.
+pub(crate) fn scoped_schema(schema: &Schema, scope: &std::collections::HashSet<Name>) -> Schema {
     let mut sub_schema = schema.clone();
-    sub_schema.vertices = sub_vertices;
-    sub_schema.edges = sub_edges;
-    sub_schema.constraints = sub_constraints;
-    sub_schema.defaults = sub_defaults;
+    sub_schema.vertices.retain(|id, _| scope.contains(id));
+    sub_schema
+        .edges
+        .retain(|edge, _| scope.contains(&edge.src) && scope.contains(&edge.tgt));
+    sub_schema.constraints.retain(|id, _| scope.contains(id));
+    sub_schema.defaults.retain(|id, _| scope.contains(id));
+    rebuild_adjacency(&mut sub_schema);
+    sub_schema
+}
 
-    // 3. Apply inner transform to the sub-schema.
-    let transformed_sub = apply_theory_transform_to_schema(inner, &sub_schema, protocol)?;
-
-    // 4. Pushout: replace the reachable sub-schema with its transformed version,
-    //    preserving cross-boundary edges.
+/// `schema` with its part over `scope` replaced by `transformed`. An edge between
+/// the part and the rest stays as far as its ends do.
+pub(crate) fn replace_scope(
+    schema: &Schema,
+    scope: &std::collections::HashSet<Name>,
+    transformed: Schema,
+) -> Schema {
     let mut result = schema.clone();
-    result.vertices.retain(|id, _| !reachable.contains(id));
+    result.vertices.retain(|id, _| !scope.contains(id));
     result
         .edges
-        .retain(|e, _| !(reachable.contains(&e.src) && reachable.contains(&e.tgt)));
-    result.constraints.retain(|id, _| !reachable.contains(id));
-    result.defaults.retain(|id, _| !reachable.contains(id));
-    result.vertices.extend(transformed_sub.vertices);
-    result.edges.extend(transformed_sub.edges);
-    result.constraints.extend(transformed_sub.constraints);
-    result.defaults.extend(transformed_sub.defaults);
-
-    // 5. Rebuild adjacency indices.
+        .retain(|e, _| !(scope.contains(&e.src) && scope.contains(&e.tgt)));
+    result.constraints.retain(|id, _| !scope.contains(id));
+    result.defaults.retain(|id, _| !scope.contains(id));
+    result.vertices.extend(transformed.vertices);
+    result.edges.extend(transformed.edges);
+    result.constraints.extend(transformed.constraints);
+    result.defaults.extend(transformed.defaults);
+    let vertices = &result.vertices;
+    result
+        .edges
+        .retain(|edge, _| vertices.contains_key(&edge.src) && vertices.contains_key(&edge.tgt));
     rebuild_adjacency(&mut result);
-    Ok(result)
+    result
 }
 
 /// Install a coercion spec keyed on `(sort, sort)` in the schema's
@@ -4917,6 +4421,7 @@ mod tests {
                 transform: panproto_gat::TheoryTransform::Identity,
             },
             complement_constructor: ComplementConstructor::Empty,
+            composition: super::Composition::Step,
         };
         let result = p.check_applicability(&schema);
         assert!(result.is_err());

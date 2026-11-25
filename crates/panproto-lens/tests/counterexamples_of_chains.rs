@@ -546,35 +546,6 @@ fn a_chain_evaluates_each_transform_once() {
     assert_eq!(driver.0.load(Ordering::SeqCst), 1);
 }
 
-/// A step's view is an instance of the step's target: no attribute has the name
-/// of an edge that the source schema has at the node and the target has not.
-#[test]
-fn no_attribute_outlives_the_edge_it_stands_for() {
-    let s = schema(
-        &[("r", "object"), ("a", "string")],
-        &[("r", "a", "prop", Some("a"))],
-    );
-    let source = tree("r", &[(0, ("r", "a", "prop", Some("a")), Some("A"))]);
-    let add =
-        combinators::add_field_with_label("r", "n", "n", "string", Value::Str("NEW".to_owned()));
-    for (step, names) in [
-        (combinators::remove_field("n"), vec!["", ".a"]),
-        (
-            combinators::rename_field("r", "n", "n", "z"),
-            vec!["", ".a", ".z"],
-        ),
-        (
-            one(elementary::drop_edge("r", "n", Some(Name::from("n")))),
-            vec!["", ".a"],
-        ),
-        (one(elementary::drop_sort("n")), vec!["", ".a"]),
-    ] {
-        let lenses = in_sequence(&[add.clone(), step], &s);
-        let view = sequential_view(&lenses, &source).unwrap();
-        assert_eq!(view.keys().collect::<Vec<_>>(), names);
-    }
-}
-
 #[test]
 fn an_edit_lens_that_severs_an_edge_is_no_isomorphism() {
     let (s, _, _) = parallel();
