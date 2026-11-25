@@ -705,7 +705,9 @@ impl RestrictError {
     ///     ErrorDetail::Restrict {
     ///         key: Some(key),
     ///         kind: "no_edge_found".to_owned(),
-    ///         message: "no edge found between a and b in target schema".to_owned(),
+    ///         message: "no edge found between a and b in target schema; resolve the pair, \
+    ///                   or sever the source edge that leads there to drop what lies below it"
+    ///             .to_owned(),
     ///     },
     /// );
     /// ```
