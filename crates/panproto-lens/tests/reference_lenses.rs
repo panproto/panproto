@@ -20394,6 +20394,10 @@ mod replayed_rows {
         }
     }
 
+    fn row(view: &mut RefTable, id: u32) -> &mut BTreeMap<String, RefValue> {
+        &mut view.rows.get_mut(&id).expect("a view row").1
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Stage {
         None,
@@ -20411,17 +20415,16 @@ mod replayed_rows {
         ];
 
         fn apply(self, view: &mut RefTable) {
-            let mut row = |id: u32| &mut view.rows.get_mut(&id).expect("a view row").1;
             match self {
                 Self::None => {}
                 Self::Predicate => {
-                    row(0).insert("keep".to_owned(), RefValue::Int(1));
+                    row(view, 0).insert("keep".to_owned(), RefValue::Int(1));
                 }
                 Self::Transform => {
-                    row(0).remove("n");
+                    row(view, 0).remove("n");
                 }
                 Self::Contraction => {
-                    row(5).insert("keep".to_owned(), RefValue::Bool(false));
+                    row(view, 5).insert("keep".to_owned(), RefValue::Bool(false));
                 }
             }
         }
@@ -20441,7 +20444,7 @@ mod replayed_rows {
     const EDITS: [&[&str]; 6] = [&[], &["f"], &["s"], &["w"], &["f", "s"], &["f", "s", "w"]];
 
     fn edit(view: &mut RefTable, id: u32, columns: &[&str]) {
-        let cells = &mut view.rows.get_mut(&id).expect("a view row").1;
+        let cells = row(view, id);
         for column in columns {
             cells.insert((*column).to_owned(), RefValue::Int(7));
         }
@@ -20489,15 +20492,17 @@ mod replayed_rows {
                         without_messages(production_table_put(&pair, &source, &edited));
                     let reference = without_messages(reference_table_put(&pair, &source, &edited));
                     assert_eq!(production, reference, "{stage:?} {first:?} {second:?}");
-                    // A row whose transform refuses has no replay, but a
-                    // changed cell with no writer is derived all the same.
+                    // A row whose transform refuses its baseline and its
+                    // restored cells gives no cells to compare.
                     let judged = |row: u32, column: &str| {
-                        let replayed = !(stage == Stage::Transform && row == 0);
-                        match column {
-                            "w" => replayed
-                                .then(|| format!("TransformNotInvertible Row({row}) {column}")),
-                            _ => Some(format!("DerivedCellEdited Row({row}) {column}")),
-                        }
+                        (stage != Stage::Transform || row != 0).then(|| {
+                            let kind = if column == "w" {
+                                "TransformNotInvertible"
+                            } else {
+                                "DerivedCellEdited"
+                            };
+                            format!("{kind} Row({row}) {column}")
+                        })
                     };
                     let reports = |row: u32, columns: &[&str]| {
                         columns

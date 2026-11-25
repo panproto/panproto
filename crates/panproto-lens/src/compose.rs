@@ -1712,13 +1712,10 @@ mod tests {
             .test_unwrap("root exists")
             .anchor = Name::from("b");
         sequential_view.schema_root = Name::from("b");
-        // `b` is no vertex the second get keeps, so no put returns a node
-        // restored there.
-        assert!(hides_the_root(&crate::asymmetric::put(
-            &second,
-            &sequential_view,
-            &second_complement
-        )));
+        let intermediate = crate::asymmetric::put(&second, &sequential_view, &second_complement)
+            .test_unwrap("second put uses identity extension outside c");
+        let sequential = crate::asymmetric::put(&first, &intermediate, &first_complement)
+            .test_unwrap("first put maps b back to a");
 
         let candidate = fuse(&first, &second).test_unwrap("the structural migrations compose");
         let (mut fused_view, fused_complement) =
@@ -1734,17 +1731,9 @@ mod tests {
             &fused_view,
             &fused_complement
         )));
-        // The anchors the two puts restore differ: `a` through the first
-        // lens's reverse map, and `b` through the candidate's identity
-        // extension.
-        assert_eq!(middle.nodes[&0].anchor, Name::from("b"));
-        assert_eq!(
-            crate::asymmetric::put(&first, &middle, &first_complement)
-                .test_unwrap("first put maps b back to a")
-                .nodes[&0]
-                .anchor,
-            Name::from("a")
-        );
+        // The candidate's own identity extension restores `b`, which its get
+        // does not keep, where the sequence restores `a`.
+        assert_eq!(sequential.nodes[&0].anchor, Name::from("a"));
         assert!(
             tree_fusion(&first, &second).is_none(),
             "two non-identity relabelings must remain atomic on outside-schema anchors"
