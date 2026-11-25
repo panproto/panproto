@@ -19808,7 +19808,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 use panproto_reference::enumerate::lenses::{
-    ReplayFieldEdit, ReplayRefusalCarrier, ReplayRefusalCase, ReplayRefusalStage,
+    ReplayRefusalCarrier, ReplayRefusalCase, ReplayRefusalStage,
     for_each_replay_refusal_case, refuse_replay_at, replay_refusal_carrier,
     replay_refusal_case_count,
 };
