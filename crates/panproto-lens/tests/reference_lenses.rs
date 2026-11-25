@@ -20474,7 +20474,7 @@ mod replayed_rows {
     /// A refusal of the get of the restored source, at any stage the edit of
     /// a view can reach, hides no edited cell of any row: the report has the
     /// one refusal and every edited derived or rewritten cell.
-    pub(super) fn every_edit_is_reported() {
+    pub fn every_edit_is_reported() {
         let pair = pair();
         let source = source();
         let view = view_of(&pair, &source);
@@ -20540,7 +20540,7 @@ mod replayed_rows {
 
     /// Any edits of any cells of the rows give one report on both sides,
     /// and an admitted view is the view of its restored source.
-    pub(super) fn random_edits(edits: &[(u32, &str, Option<i64>)]) -> Result<(), TestCaseError> {
+    pub fn random_edits(edits: &[(u32, &str, Option<i64>)]) -> Result<(), TestCaseError> {
         let pair = pair();
         let source = source();
         let mut view = view_of(&pair, &source);
@@ -20674,7 +20674,7 @@ mod replayed_trees {
                     view.nodes.get_mut(&2).expect("node 2").fields.remove("n");
                 }
                 Self::Contraction => {
-                    view.nodes.get_mut(&5).expect("node 5").anchor = "c".to_owned();
+                    "c".clone_into(&mut view.nodes.get_mut(&5).expect("node 5").anchor);
                     for (parent, child, label) in &mut view.arcs {
                         if (*parent, *child) == (0, 5) {
                             *label = RefSEdge::new("a", "c", "rel", Some("direct"));
@@ -20740,7 +20740,7 @@ mod replayed_trees {
 
     /// A refusal of the tree get of the restored source, and a root it does
     /// not keep, hide no edited derived field of any node.
-    pub(super) fn every_edit_is_reported() {
+    pub fn every_edit_is_reported() {
         use panproto_reference::enumerate::lenses::ReplayFieldEdit;
 
         let pair = pair();
@@ -20792,7 +20792,7 @@ mod replayed_trees {
 
     /// Any edits of the fields of the tree's nodes give one report on
     /// both sides, and an admitted view is the view of its source.
-    pub(super) fn random_edits(
+    pub fn random_edits(
         edits: &[(u32, &str, Option<i64>)],
         contraction: bool,
     ) -> Result<(), TestCaseError> {
