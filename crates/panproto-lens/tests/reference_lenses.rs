@@ -19808,9 +19808,8 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 use panproto_reference::enumerate::lenses::{
-    ReplayRefusalCarrier, ReplayRefusalCase, ReplayRefusalStage,
-    for_each_replay_refusal_case, refuse_replay_at, replay_refusal_carrier,
-    replay_refusal_case_count,
+    ReplayRefusalCarrier, ReplayRefusalCase, ReplayRefusalStage, for_each_replay_refusal_case,
+    refuse_replay_at, replay_refusal_carrier, replay_refusal_case_count,
 };
 
 /// The transforms of the replay carrier's program.
@@ -20131,11 +20130,7 @@ impl ValueLayer for QuotientOfChild {
 
 /// The graph of one `p` node 0 over the `v` node its edge names, and two `v`
 /// nodes 1 and 2 with the given values.
-fn quotient_graph(
-    fields: &[(&str, i64)],
-    values: [i64; 2],
-    (edge, child): (u32, u32),
-) -> RefGraph {
+fn quotient_graph(fields: &[(&str, i64)], values: [i64; 2], (edge, child): (u32, u32)) -> RefGraph {
     let mut graph = RefGraph::default();
     let mut parent = RefNode::new(0, "p");
     parent.fields = fields
@@ -20242,8 +20237,7 @@ fn a_refusing_baseline_run_leaves_the_replay_to_decide_the_node() {
         (2, 3, 1, vec![refused]),
     ] {
         let edited = quotient_graph(&[("k", k), ("f", f)], [2, shown], (11, 2));
-        let production =
-            production_put(&pair, &source, &edited).map(without_evaluator_messages);
+        let production = production_put(&pair, &source, &edited).map(without_evaluator_messages);
         let reference =
             reference_strict_put(&pair, &source, &edited).map(without_evaluator_messages);
         assert_eq!(production, reference, "f={f} k={k} shown={shown}");
