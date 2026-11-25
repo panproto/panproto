@@ -509,7 +509,7 @@ fn undetermined_arc_edges(
                     .src_schema
                     .edges_between(&p.anchor, &c.anchor)
                     .iter()
-                    .filter(|candidate| edge_image(lens, candidate) == **view_edge);
+                    .filter(|candidate| edge_image(lens, candidate).as_ref() == Some(*view_edge));
                 preimages.next() == Some(edge) && preimages.next().is_none()
             });
         if !determined {
@@ -1281,7 +1281,7 @@ fn structural_violations(
             .src_schema
             .edges_between(src_anchor, tgt_anchor)
             .iter()
-            .filter(|candidate| edge_image(lens, candidate) == *edge)
+            .filter(|candidate| edge_image(lens, candidate).as_ref() == Some(edge))
             .count();
         let elem = ViewRef::Arc {
             parent: *parent,
@@ -1513,7 +1513,7 @@ fn produced_by_get(
         || complement
             .arc_edges
             .get(&(parent, child))
-            .is_some_and(|recorded| edge_image(lens, recorded) == *edge)
+            .is_some_and(|recorded| edge_image(lens, recorded).as_ref() == Some(edge))
 }
 
 /// Survival predicates that are not true after writing the view back.
@@ -2039,7 +2039,8 @@ pub(crate) fn vertex_survives(lens: &Lens, vertex: &Name) -> bool {
 /// it contracts that pair and resolves it to a single edge.
 ///
 /// The pair is contracted when both vertices survive and `b` is reached from
-/// `a` in the source schema through at least one interior vertex, one that
+/// `a` in the source schema, along edges that are not severed, through at
+/// least one interior vertex, one that
 /// does not survive or carries a survival predicate (so some of its nodes
 /// are dropped). Its label is the resolver's entry for the image pair, or
 /// the unique target edge between the images.
@@ -2049,13 +2050,16 @@ fn contracted_pair_label(lens: &Lens, a: &Name, b: &Name) -> Option<Edge> {
     }
     let interior =
         |v: &Name| !vertex_survives(lens, v) || lens.compiled.conditional_survival.contains_key(v);
+    let out = |v: &Name| {
+        lens.src_schema
+            .outgoing
+            .get(v)
+            .into_iter()
+            .flatten()
+            .filter(|edge| !lens.compiled.severed.contains(*edge))
+    };
     let mut visited: HashSet<&Name> = HashSet::new();
-    let mut frontier: Vec<&Name> = lens
-        .src_schema
-        .outgoing
-        .get(a)
-        .into_iter()
-        .flatten()
+    let mut frontier: Vec<&Name> = out(a)
         .map(|edge| &edge.tgt)
         .filter(|v| interior(v))
         .collect();
@@ -2064,7 +2068,7 @@ fn contracted_pair_label(lens: &Lens, a: &Name, b: &Name) -> Option<Edge> {
         if !visited.insert(v) {
             continue;
         }
-        for edge in lens.src_schema.outgoing.get(v).into_iter().flatten() {
+        for edge in out(v) {
             if &edge.tgt == b {
                 reached = true;
             }
@@ -2124,7 +2128,7 @@ fn restored_anchor<'a>(
     let from_source = complement.original_parent.contains_key(&id) || recorded_edge.is_some();
     let edge_kept = match (view_arc, recorded_edge) {
         (Some((_, view_edge)), Some(recorded_edge)) => {
-            edge_image(lens, recorded_edge) == *view_edge
+            edge_image(lens, recorded_edge).as_ref() == Some(view_edge)
         }
         // `get` records an arc's edge only when the view label does not
         // determine it; otherwise the label still fits the recorded anchor
@@ -3771,7 +3775,7 @@ fn find_original_arc(
     let recorded = arc_edges.get(&(parent_id, child_id));
     if let Some(edge) = recorded
         && endpoints.is_none_or(|(src, tgt)| edge.src == *src && edge.tgt == *tgt)
-        && view_edge.is_none_or(|view_edge| edge_image(lens, edge) == *view_edge)
+        && view_edge.is_none_or(|view_edge| edge_image(lens, edge).as_ref() == Some(view_edge))
     {
         return Some((parent_id, child_id, edge.clone()));
     }
@@ -3784,28 +3788,35 @@ fn find_original_arc(
     // The source schema between the restored anchors: a complement that
     // predates `arc_edges`, or a recorded edge a view edit made stale.
     let (src_anchor, tgt_anchor) = endpoints?;
-    let candidates = lens.src_schema.edges_between(src_anchor, tgt_anchor);
+    let candidates = || {
+        lens.src_schema
+            .edges_between(src_anchor, tgt_anchor)
+            .iter()
+            .filter(|edge| !lens.compiled.severed.contains(*edge))
+    };
     let chosen = view_edge
         .and_then(|view_edge| {
-            candidates
-                .iter()
-                .find(|candidate| edge_image(lens, candidate) == *view_edge)
+            candidates().find(|candidate| edge_image(lens, candidate).as_ref() == Some(view_edge))
         })
-        .or_else(|| candidates.first())
+        .or_else(|| candidates().next())
         .or(recorded);
     chosen.map(|edge| (parent_id, child_id, edge.clone()))
 }
 
-/// The view edge `get` carries source edge `source` onto, by the rule
+/// The view edge `get` carries source edge `source` onto, or `None` for a
+/// severed edge, by the rule
 /// `wtype_restrict` applies to a direct source arc: its entry in the
 /// explicit edge remap; else the target edge with the same kind and label
 /// across the remapped endpoints; else, when `source` is the only source
-/// edge between its endpoints, the resolver's edge for the remapped
-/// endpoint pair. With none of these the same kind and label across the
+/// edge between its endpoints that is not severed, the resolver's edge for
+/// the remapped endpoint pair. With none of these the same kind and label across the
 /// remapped endpoints is returned, which is no target edge.
-fn edge_image(lens: &Lens, source: &Edge) -> Edge {
+fn edge_image(lens: &Lens, source: &Edge) -> Option<Edge> {
+    if lens.compiled.severed.contains(source) {
+        return None;
+    }
     if let Some(mapped) = lens.compiled.edge_remap.get(source) {
-        return mapped.clone();
+        return Some(mapped.clone());
     }
     let remap = |vertex: &Name| {
         lens.compiled
@@ -3821,21 +3832,23 @@ fn edge_image(lens: &Lens, source: &Edge) -> Edge {
         name: source.name.clone(),
     };
     if lens.tgt_schema.edges.contains_key(&carried) {
-        return carried;
+        return Some(carried);
     }
     if lens
         .src_schema
         .edges_between(&source.src, &source.tgt)
-        .len()
+        .iter()
+        .filter(|edge| !lens.compiled.severed.contains(*edge))
+        .count()
         == 1
         && let Some(resolved) = lens
             .compiled
             .resolver
             .get(&(carried.src.clone(), carried.tgt.clone()))
     {
-        return resolved.clone();
+        return Some(resolved.clone());
     }
-    carried
+    Some(carried)
 }
 
 #[cfg(test)]

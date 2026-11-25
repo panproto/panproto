@@ -21,7 +21,7 @@
 //! Complement policies (from the schema's policy sorts) determine how
 //! the complement reacts to view edits.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use panproto_gat::{CoercionClass, DirectedEquation, Name, Theory};
@@ -888,13 +888,17 @@ impl EditLens {
                 panproto_inst::complement::tree_id_floor(pipeline.source()).unwrap_or(u32::MAX),
             );
         }
-        // Step 1: anchor survival.
+        // Step 1: anchor survival. A node inserted along a severed edge, or
+        // below one, is dropped whatever its anchor.
         let target_anchor = self
             .compiled
             .vertex_remap
             .get(&node.anchor)
             .unwrap_or(&node.anchor);
-        if !self.compiled.surviving_verts.contains(target_anchor) {
+        if self.compiled.severed.contains(&edge)
+            || self.below_severed_arc(parent)
+            || !self.compiled.surviving_verts.contains(target_anchor)
+        {
             self.complement.dropped_nodes.insert(child_id, node);
             self.complement.dropped_arcs.push((parent, child_id, edge));
             return Ok(TreeEdit::Identity);
@@ -946,6 +950,30 @@ impl EditLens {
             node: remapped_node,
             edge: remapped_edge,
         })
+    }
+
+    /// Whether the path from `id` up to its nearest ancestor in the view
+    /// crosses an arc of a severed edge, so that nothing below `id` is in the
+    /// view.
+    fn below_severed_arc(&self, id: u32) -> bool {
+        if self.compiled.severed.is_empty() {
+            return false;
+        }
+        let Some(pipeline) = self.pipeline.as_ref() else {
+            return false;
+        };
+        let mut current = id;
+        let mut seen = HashSet::new();
+        while self.complement.dropped_nodes.contains_key(&current) && seen.insert(current) {
+            let Some((_, Some((parent, edge)))) = pipeline.node_snapshot(current) else {
+                return false;
+            };
+            if self.compiled.severed.contains(&edge) {
+                return true;
+            }
+            current = parent;
+        }
+        false
     }
 
     /// The source parent of `id` in the source as the edits seen so far
