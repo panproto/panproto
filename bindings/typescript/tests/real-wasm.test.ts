@@ -832,7 +832,12 @@ describe('chains of lens steps', () => {
             key: 'any',
             record: {
               type: 'object',
-              properties: { a: { type: 'string' }, b: { type: 'string' }, c: { type: 'string' } },
+              properties: {
+                a: { type: 'string' },
+                b: { type: 'string' },
+                c: { type: 'string' },
+                d: { type: 'string' },
+              },
             },
           },
         },
@@ -872,10 +877,9 @@ describe('chains of lens steps', () => {
   it('a step that computes a value after a rename', () => {
     const view = viewOf([
       { rename_field: { old: 'a', new: 'z' } },
-      { compute_field: { target: 'b', expr: 'z ++ "!"' } },
-    ]) as Record<string, unknown>;
-    expect(view.z).toBe('A');
-    expect(view.b).toBe('A!');
+      { compute_field: { target: 'd', expr: 'z ++ "!"' } },
+    ]);
+    expect(view).toEqual({ z: 'A', b: 'B', c: 'C', d: 'A!' });
   });
 });
 
