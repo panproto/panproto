@@ -19,13 +19,13 @@ use panproto_reference::pages::representation::canonical::{
 };
 use panproto_reference::rel::{self, RelSchema};
 use panproto_reference::restrict::{
-    EngineError, ErrorKey, LayerRefusal, NoValueLayer, PlanError, PredicateRefusal,
+    LayerRefusal, NoValueLayer, PlanError, PredicateRefusal,
     PutFieldRefusal, Restored, RestrictError, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::{Key, KeyPart, KeyRole, KeyScope, Schema};
 use panproto_reference::table::{
     self, CellFate, DroppedRow, IdentityError, IdentityPolicy, IdentityStatus, RowIdsExhausted,
-    TableBoundaries, TableCheckError, TableComplement, TableLens, TableOperationalError, TablePlan,
+    TableBoundaries, TableCheckError, TableComplement, TableLens, TablePlan,
     TablePlanError, TablePutError,
 };
 use panproto_reference::validation::Semantics;
@@ -1421,7 +1421,7 @@ fn domain_check_is_identity_free_while_checked_put_still_checks_identity_first()
 }
 
 #[test]
-fn baseline_transform_refusal_is_typed_operational_incompleteness() {
+fn a_row_whose_baseline_transform_refuses_is_outside_the_put_domain() {
     let schema = two_column_schema(&[("x", "sx")]);
     let migration = Migration {
         surviving_verts: schema.vertices.keys().cloned().collect(),
@@ -1449,29 +1449,32 @@ fn baseline_transform_refusal_is_typed_operational_incompleteness() {
     );
     let (mut view, complement) = must(lens.get(&source));
     // The edited source row is restored from a baseline that holds the
-    // edited cell, and transforming that baseline is refused.
+    // edited cell. Transforming that baseline is refused, so the row keeps
+    // it, and the get of the restored source refuses the row.
     if let Some((_, cells)) = view.rows.get_mut(&0) {
         cells.insert("x".to_owned(), Value::Int(EDITED_REFUSED));
     }
-    let expected = TableOperationalError::Transform {
+    let expected = PutDomainError::SurvivalPredicateRefused {
         elem: ViewRef::Row(0),
-        refusal: LayerRefusal {
-            kind: "test-refusal".to_owned(),
-            detail: "baseline".to_owned(),
+        refusal: PredicateRefusal::EvaluationFailed {
+            message: "baseline".to_owned(),
         },
     };
     assert_eq!(
         table::check_put_domain(&lens, &view, &complement),
-        Err(TableCheckError::Operational(expected.clone()))
+        Err(TableCheckError::Domain {
+            violations: vec![expected.clone()],
+            unresolved_collations: BTreeSet::new(),
+        })
     );
     assert_eq!(
         table::put(&lens, &view, &complement),
-        Err(TablePutError::Operational(expected))
+        Err(TablePutError::Domain(expected))
     );
 }
 
 #[test]
-fn an_inserted_row_refused_by_the_forward_get_is_typed_operational_incompleteness() {
+fn an_inserted_row_refused_by_the_next_get_is_outside_the_put_domain() {
     let schema = two_column_schema(&[("x", "sx")]);
     let migration = Migration {
         surviving_verts: schema.vertices.keys().cloned().collect(),
@@ -1500,29 +1503,27 @@ fn an_inserted_row_refused_by_the_forward_get_is_typed_operational_incompletenes
             BTreeMap::from([("x".to_owned(), Value::Int(1))]),
         ),
     );
-    let expected = TableOperationalError::ForwardGet(RestrictError::At {
-        key: ErrorKey {
-            stage: 0,
-            id: 1,
-            id2: 0,
+    let expected = PutDomainError::SurvivalPredicateRefused {
+        elem: ViewRef::Row(1),
+        refusal: PredicateRefusal::EvaluationFailed {
+            message: "baseline".to_owned(),
         },
-        error: EngineError::Layer(LayerRefusal {
-            kind: "test-refusal".to_owned(),
-            detail: "baseline".to_owned(),
-        }),
-    });
+    };
     assert_eq!(
         table::check_put_domain(&lens, &view, &complement),
-        Err(TableCheckError::Operational(expected.clone()))
+        Err(TableCheckError::Domain {
+            violations: vec![expected.clone()],
+            unresolved_collations: BTreeSet::new(),
+        })
     );
     assert_eq!(
         table::put(&lens, &view, &complement),
-        Err(TablePutError::Operational(expected))
+        Err(TablePutError::Domain(expected))
     );
 }
 
 #[test]
-fn identity_then_operational_then_domain_is_the_checked_put_priority_lattice() {
+fn identity_then_the_domain_report_is_the_checked_put_priority() {
     let source_schema = Schema::default()
         .vertex("t", "record")
         .vertex("hidden", "record");
@@ -1556,20 +1557,25 @@ fn identity_then_operational_then_domain_is_the_checked_put_priority_lattice() {
             .any(|row| complement.dropped_rows.contains_key(row)),
         "the fixture must contain a known IdCollision domain violation"
     );
-    let operational = TableOperationalError::Transform {
+    let collision = PutDomainError::IdCollision {
         elem: ViewRef::Row(1),
-        refusal: LayerRefusal {
-            kind: "test-refusal".to_owned(),
-            detail: "baseline".to_owned(),
+    };
+    let refused = PutDomainError::SurvivalPredicateRefused {
+        elem: ViewRef::Row(1),
+        refusal: PredicateRefusal::EvaluationFailed {
+            message: "baseline".to_owned(),
         },
     };
     assert_eq!(
         table::check_put_domain(&lens, &view, &complement),
-        Err(TableCheckError::Operational(operational.clone()))
+        Err(TableCheckError::Domain {
+            violations: vec![collision.clone(), refused],
+            unresolved_collations: BTreeSet::new(),
+        })
     );
     assert_eq!(
         table::put(&lens, &view, &complement),
-        Err(TablePutError::Operational(operational))
+        Err(TablePutError::Domain(collision))
     );
 
     let mut corrupt = complement;

@@ -5864,7 +5864,7 @@ mod tests {
         assert_eq!(
             BoundedLensAddField.restore(&node, None, None),
             crate::restrict::Restored {
-                fields: BTreeMap::new(),
+                fields: std::collections::BTreeMap::new(),
                 value: None,
                 refusals: vec![PutFieldRefusal::DerivedCellEdited {
                     field: BOUNDED_LENS_FIELD.to_owned(),
