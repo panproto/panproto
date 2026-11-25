@@ -747,7 +747,11 @@ impl GraphLens<'_> {
     /// puts the view outside the domain, since `PutGet` asks that get return
     /// the view: its refusal is [`next_get_refusal`], and the clause reports
     /// nothing else.
-    fn next_get_violations(&self, restored: &BTreeSet<u32>, out: &Graph) -> Vec<PutDomainError> {
+    pub(super) fn next_get_violations(
+        &self,
+        restored: &BTreeSet<u32>,
+        out: &Graph,
+    ) -> Vec<PutDomainError> {
         let next = match self.get(out) {
             Ok((next, _)) => next,
             Err(refusal) => return next_get_refusal(refusal).into_iter().collect(),
@@ -767,7 +771,7 @@ impl GraphLens<'_> {
     /// what a layer that reads other nodes cannot judge from the node alone.
     /// A node whose transform refuses the restored source has no replay to
     /// compare.
-    fn replay_violations(
+    pub(super) fn replay_violations(
         &self,
         view: &Graph,
         out: &Graph,
@@ -845,7 +849,7 @@ impl GraphLens<'_> {
 
 /// The coordinates at which a view node differs from a replayed payload:
 /// its fields in ascending order, then its own value.
-pub(super) fn payload_differences(
+fn payload_differences(
     shown: &Node,
     fields: &BTreeMap<String, Value>,
     value: Option<&Presence>,
