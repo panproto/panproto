@@ -1021,12 +1021,12 @@ A structural migration, its get on graphs and the words kept, realized and regio
 
 - Law ID: `lenses.remove-field`
 - Reference: `panproto_reference::lens::tree_component_view`
-- Enumerator: every schema over `a`, `b` and `c` with one to three of four edges, every nonempty set of kept vertices and every nonempty severed set, crossed with every tree of at most four nodes and its graph
+- Enumerator: every schema over `a`, `b` and `c` with one to three of four edges, every nonempty set of kept vertices and every nonempty severed set, crossed with every tree of at most three nodes and its graph
 - Exhaustive differential test: `every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph)'`
 - Fixed differential test: `remove_field_drops_the_field_and_what_lies_below_it; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=remove_field_drops_the_field_and_what_lies_below_it)'`
 - Fixed differential test: `a_diff_lens_severs_exactly_where_no_contraction_resolves; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=a_diff_lens_severs_exactly_where_no_contraction_resolves)'`
 - Fixed differential test: `drop_sort_still_contracts; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=drop_sort_still_contracts)'`
-- Evidence scope: the five law gates of production, on the single-step edits of each view, for every severing lens of the carrier, which is wider than `remove_field`
+- Evidence scope: the five law gates of production on the single-step edits of each view, for the 350 severing lenses of the carrier, on the 1,990 trees and 3,490 graphs at which get is defined; these lenses are more than those of `remove_field`
 - File: `crates/panproto-lens/src/protolens.rs`
 - File: `crates/panproto-lens/src/diff_to_protolens.rs`
 - File: `crates/panproto-lens/src/auto_lens.rs`

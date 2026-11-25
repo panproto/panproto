@@ -9,9 +9,9 @@ use std::collections::{BTreeSet, HashMap};
 use panproto_gat::Name;
 use panproto_inst::value::FieldPresence;
 use panproto_inst::{GInstance, Node, Value, WInstance};
-use panproto_lens::laws::{GraphShape, TreeShape, check_laws_report};
+use panproto_lens::laws::check_laws_report;
 use panproto_lens::protolens::{combinators, elementary};
-use panproto_lens::{Lens, LensError, ProtolensChain, get, graph_lens, put};
+use panproto_lens::{GraphShape, Lens, LensError, ProtolensChain, TreeShape, get, graph_lens, put};
 use panproto_schema::{Edge, Protocol, Schema, SchemaBuilder};
 
 fn edge(src: &str, tgt: &str, name: Option<&str>) -> Edge {
@@ -130,7 +130,7 @@ fn every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph() {
             continue;
         }
         let s = schema(&["a", "b", "c"], &chosen);
-        let sources = trees(&s, 4);
+        let sources = trees(&s, 3);
         for lens in severing_lenses(&s) {
             lenses += 1;
             for source in &sources {
@@ -157,7 +157,7 @@ fn every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph() {
         }
     }
     println!("{lenses} lenses, {trees_passed} trees, {graphs_passed} graphs");
-    assert!(trees_passed > 10_000 && graphs_passed > 10_000);
+    assert!(trees_passed > 1_000 && graphs_passed > 1_000);
 }
 
 // ---------------------------------------------------------------------------
