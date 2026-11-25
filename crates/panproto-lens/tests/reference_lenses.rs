@@ -20256,3 +20256,585 @@ fn a_refusing_baseline_run_leaves_the_replay_to_decide_the_node() {
         }
     }
 }
+
+/// Rows of one table with the replay program: the default `f` and the
+/// computed `s := n + 1`, at columns the source lacks, and the rewrite
+/// `w := w + 1` of a source column, with no inverse.
+mod replayed_rows {
+    use super::*;
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::CoercionClass;
+    use panproto_inst::FieldTransform as F;
+    use panproto_reference::enumerate::lenses::KeptFieldProgram;
+    use panproto_reference::lens::{FieldProgram, FieldStep};
+
+    fn successor(value: &RefValue) -> Option<RefValue> {
+        match value {
+            RefValue::Int(value) => Some(RefValue::Int(value + 1)),
+            _ => None,
+        }
+    }
+
+    fn schema(columns: &[&str]) -> RefSchema {
+        let mut schema = RefSchema::default().vertex("t", TABLE_FIXTURE_TABLE_KIND);
+        for column in columns {
+            schema = schema
+                .vertex(&format!("t.{column}"), WRITER_VALUE_KIND)
+                .edge("t", &format!("t.{column}"), "prop", Some(column));
+        }
+        schema
+            .edge("t", "t", "fk", Some("next"))
+            .edge("t", "t", "fk", Some("prev"))
+    }
+
+    fn pair() -> TablePair {
+        let source = schema(&["keep", "n", "w"]);
+        let target = schema(&["f", "keep", "n", "s", "w"]);
+        let program = FieldProgram {
+            name: "default f, compute s, rewrite w",
+            vertices: vec!["t".to_owned()],
+            steps: vec![
+                FieldStep::Default {
+                    key: "f",
+                    value: RefValue::Int(0),
+                },
+                FieldStep::Compute {
+                    target: "s",
+                    source: "n",
+                    forward: successor,
+                    inverse: None,
+                },
+                FieldStep::Rewrite {
+                    key: "w",
+                    forward: successor,
+                    inverse: None,
+                },
+            ],
+        };
+        let structural = RefMigration {
+            surviving_verts: source.vertices.keys().cloned().collect(),
+            surviving_edges: source.edges.clone(),
+            ..RefMigration::default()
+        };
+        let migration = RefMigration {
+            conditional: BTreeSet::from(["t".to_owned()]),
+            transformed: BTreeSet::from(["t".to_owned()]),
+            output_fields: BTreeMap::from([("t".to_owned(), program.output_fields())]),
+            ..structural.clone()
+        };
+        let mut compiled = prod_migration(&structural);
+        compiled
+            .conditional_survival
+            .insert("t".into(), Expr::Var("keep".into()));
+        let plus_one = |field: &str| {
+            Expr::Builtin(
+                BuiltinOp::Add,
+                vec![Expr::Var(field.into()), Expr::Lit(Literal::Int(1))],
+            )
+        };
+        compiled.field_transforms.insert(
+            "t".into(),
+            vec![
+                F::AddField {
+                    key: "f".to_owned(),
+                    value: panproto_inst::Value::Int(0),
+                },
+                F::ComputeField {
+                    target_key: "s".to_owned(),
+                    expr: plus_one("n"),
+                    inverse: None,
+                    coercion_class: CoercionClass::Projection,
+                },
+                F::ApplyExpr {
+                    key: "w".to_owned(),
+                    expr: plus_one("w"),
+                    inverse: None,
+                    coercion_class: CoercionClass::Projection,
+                },
+            ],
+        );
+        let mut pair = TablePair::new(
+            source,
+            target,
+            structural,
+            WRITER_VALUE_KIND,
+            ScalarKind::Any,
+        );
+        pair.plan = panproto_reference::table::compile_for_tables(
+            &pair.src,
+            &pair.tgt,
+            &pair.boundaries.0,
+            &pair.boundaries.1,
+            &migration,
+        );
+        pair.migration = migration;
+        pair.production = Lens {
+            compiled,
+            src_schema: prod_schema(&pair.src),
+            tgt_schema: prod_schema(&pair.tgt),
+        };
+        pair.layer = Box::leak(Box::new(KeptFieldProgram(program)));
+        pair
+    }
+
+    /// Three rows linked `0 -> 5 -> 6`: hiding row 5 contracts the pair
+    /// `(0, 6)`, which has two target edges.
+    fn source() -> RefTable {
+        let next = RefSEdge::new("t", "t", "fk", Some("next"));
+        let cells = BTreeMap::from([
+            ("keep".to_owned(), RefValue::Bool(true)),
+            ("n".to_owned(), RefValue::Int(0)),
+            ("w".to_owned(), RefValue::Int(0)),
+        ]);
+        RefTable {
+            rows: [0, 5, 6]
+                .map(|id| (id, ("t".to_owned(), cells.clone())))
+                .into(),
+            pairs: BTreeSet::from([(next.clone(), 0, 5), (next, 5, 6)]),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Stage {
+        None,
+        Predicate,
+        Transform,
+        Contraction,
+    }
+
+    impl Stage {
+        const ALL: [Self; 4] = [
+            Self::None,
+            Self::Predicate,
+            Self::Transform,
+            Self::Contraction,
+        ];
+
+        fn apply(self, view: &mut RefTable) {
+            let mut row = |id: u32| &mut view.rows.get_mut(&id).expect("a view row").1;
+            match self {
+                Self::None => {}
+                Self::Predicate => {
+                    row(0).insert("keep".to_owned(), RefValue::Int(1));
+                }
+                Self::Transform => {
+                    row(0).remove("n");
+                }
+                Self::Contraction => {
+                    row(5).insert("keep".to_owned(), RefValue::Bool(false));
+                }
+            }
+        }
+
+        const fn refusal(self) -> Option<&'static str> {
+            match self {
+                Self::None => None,
+                Self::Predicate => Some("SurvivalPredicateRefused Row(0) NotBoolean int"),
+                Self::Transform | Self::Contraction => {
+                    Some("SurvivalPredicateRefused Row(0) EvaluationFailed")
+                }
+            }
+        }
+    }
+
+    /// The edited columns of one row, the derived ones first.
+    const EDITS: [&[&str]; 6] = [&[], &["f"], &["s"], &["w"], &["f", "s"], &["f", "s", "w"]];
+
+    fn edit(view: &mut RefTable, id: u32, columns: &[&str]) {
+        let cells = &mut view.rows.get_mut(&id).expect("a view row").1;
+        for column in columns {
+            cells.insert((*column).to_owned(), RefValue::Int(7));
+        }
+    }
+
+    fn without_messages(outcome: TablePutOutcome) -> TablePutOutcome {
+        TablePutOutcome {
+            put: outcome.put.map_err(|reason| match reason {
+                Reason::PutDomain(text) => Reason::PutDomain(without_evaluator_message(&text)),
+                other => other,
+            }),
+            domain: outcome.domain.map_err(|reasons| {
+                reasons
+                    .iter()
+                    .map(|reason| without_evaluator_message(reason))
+                    .collect()
+            }),
+        }
+    }
+
+    fn view_of(pair: &TablePair, source: &RefTable) -> RefTable {
+        let production = production_table_get(pair, source).expect("get of the rows");
+        assert_eq!(Ok(&production), reference_table_get(pair, source).as_ref());
+        production.0
+    }
+
+    /// A refusal of the get of the restored source, at any stage the edit of
+    /// a view can reach, hides no edited cell of any row: the report has the
+    /// one refusal and every edited derived or rewritten cell.
+    #[test]
+    fn every_edited_cell_is_reported_beside_the_refusal_of_the_next_get() {
+        let pair = pair();
+        let source = source();
+        let view = view_of(&pair, &source);
+        let mut cases = 0;
+        for stage in Stage::ALL {
+            for first in EDITS {
+                for second in EDITS {
+                    cases += 1;
+                    let mut edited = view.clone();
+                    edit(&mut edited, 0, first);
+                    edit(&mut edited, 6, second);
+                    stage.apply(&mut edited);
+                    let production =
+                        without_messages(production_table_put(&pair, &source, &edited));
+                    let reference = without_messages(reference_table_put(&pair, &source, &edited));
+                    assert_eq!(production, reference, "{stage:?} {first:?} {second:?}");
+                    // A row whose transform refuses has no replay, but a
+                    // changed cell with no writer is derived all the same.
+                    let judged = |row: u32, column: &str| {
+                        let replayed = !(stage == Stage::Transform && row == 0);
+                        match column {
+                            "w" => replayed
+                                .then(|| format!("TransformNotInvertible Row({row}) {column}")),
+                            _ => Some(format!("DerivedCellEdited Row({row}) {column}")),
+                        }
+                    };
+                    let reports = |row: u32, columns: &[&str]| {
+                        columns
+                            .iter()
+                            .filter_map(|column| judged(row, column))
+                            .collect::<Vec<_>>()
+                    };
+                    let mut expected = reports(0, first);
+                    expected.extend(reports(6, second));
+                    let (derived, rewritten): (Vec<String>, Vec<String>) = expected
+                        .into_iter()
+                        .partition(|reason| reason.starts_with("Derived"));
+                    let mut expected = derived;
+                    expected.extend(rewritten);
+                    expected.extend(stage.refusal().map(str::to_owned));
+                    if expected.is_empty() {
+                        assert_eq!(production.domain, Ok(()));
+                        assert_eq!(production.put, Ok(source.clone()));
+                    } else {
+                        assert_eq!(
+                            production.put,
+                            Err(Reason::PutDomain(expected[0].clone())),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                        assert_eq!(
+                            production.domain,
+                            Err(expected),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 144);
+    }
+
+    proptest! {
+        /// Any edits of any cells of the rows give one report on both sides,
+        /// and an admitted view is the view of its restored source.
+        #[test]
+        fn randomized_row_replay_differential(
+            edits in proptest::collection::vec(
+                (
+                    prop::sample::select(vec![0_u32, 5, 6]),
+                    prop::sample::select(vec!["f", "s", "w", "n", "keep"]),
+                    prop::option::of(0_i64..3),
+                ),
+                0..5,
+            ),
+        ) {
+            let pair = pair();
+            let source = source();
+            let mut view = view_of(&pair, &source);
+            for (id, column, value) in edits {
+                let cells = &mut view.rows.get_mut(&id).unwrap().1;
+                let value = match column {
+                    "keep" => Some(RefValue::Bool(value.is_some())),
+                    _ => value.map(RefValue::Int),
+                };
+                match value {
+                    Some(value) => cells.insert(column.to_owned(), value),
+                    None => cells.remove(column),
+                };
+            }
+            let production = without_messages(production_table_put(&pair, &source, &view));
+            let reference = without_messages(reference_table_put(&pair, &source, &view));
+            prop_assert_eq!(&production, &reference);
+            prop_assert_eq!(production.put.is_ok(), production.domain.is_ok());
+            if let Ok(restored) = production.put {
+                prop_assert_eq!(view_of(&pair, &restored), view);
+            }
+        }
+    }
+}
+
+/// Trees with the program of the replay carrier, over the contracted chains
+/// `0: a -> 1: b -> 2: c` and `0: a -> 5: a -> 6: b -> 7: c`.
+mod replayed_trees {
+    use super::*;
+
+    fn pair() -> Pair {
+        let carrier = replay_refusal_carrier();
+        let mut source = RefSchema::default();
+        for vertex in ["a", "b", "c", "cell"] {
+            source = source.vertex(vertex, "object");
+        }
+        for vertex in ["a", "c"] {
+            for field in ["f", "g", "s", "n", "keep"] {
+                source = source.edge(vertex, "cell", "prop", Some(field));
+            }
+        }
+        let source = source
+            .edge("a", "a", "rel", Some("aa"))
+            .edge("a", "c", "rel", Some("direct"));
+        let mut target = source.clone().edge("a", "c", "rel", Some("ac"));
+        target.vertices.remove("b");
+        let source = source
+            .edge("a", "b", "rel", Some("ab"))
+            .edge("b", "c", "rel", Some("bc"));
+        let migration = RefMigration {
+            surviving_verts: target.vertices.keys().cloned().collect(),
+            surviving_edges: target
+                .edges
+                .iter()
+                .filter(|edge| source.edges.contains(edge))
+                .cloned()
+                .collect(),
+            resolver: [(
+                ("a".to_owned(), "c".to_owned()),
+                RefSEdge::new("a", "c", "rel", Some("ac")),
+            )]
+            .into(),
+            conditional: ["a", "c"].map(str::to_owned).into(),
+            transformed: carrier.migration.transformed.clone(),
+            output_fields: carrier.migration.output_fields.clone(),
+            ..RefMigration::default()
+        };
+        replay_refusal_pair(&ReplayRefusalCarrier {
+            source,
+            target,
+            migration,
+            layer: carrier.layer,
+            graph: RefGraph::default(),
+        })
+    }
+
+    fn source() -> RefTree {
+        let mut tree = ref_tree_of(
+            &[(0, "a"), (1, "b"), (2, "c"), (5, "a"), (6, "b"), (7, "c")],
+            &[
+                (0, 1, RefSEdge::new("a", "b", "rel", Some("ab"))),
+                (1, 2, RefSEdge::new("b", "c", "rel", Some("bc"))),
+                (0, 5, RefSEdge::new("a", "a", "rel", Some("aa"))),
+                (5, 6, RefSEdge::new("a", "b", "rel", Some("ab"))),
+                (6, 7, RefSEdge::new("b", "c", "rel", Some("bc"))),
+            ],
+        );
+        for node in tree.nodes.values_mut().filter(|node| node.anchor != "b") {
+            node.fields.insert("keep".to_owned(), RefValue::Bool(true));
+            node.fields.insert("n".to_owned(), RefValue::Int(0));
+        }
+        tree
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Stage {
+        None,
+        RootHidden,
+        Predicate,
+        Transform,
+        Contraction,
+    }
+
+    impl Stage {
+        const ALL: [Self; 5] = [
+            Self::None,
+            Self::RootHidden,
+            Self::Predicate,
+            Self::Transform,
+            Self::Contraction,
+        ];
+
+        fn apply(self, view: &mut RefTree) {
+            match self {
+                Self::None => {}
+                Self::RootHidden => {
+                    view.nodes
+                        .get_mut(&0)
+                        .expect("the root")
+                        .fields
+                        .insert("keep".to_owned(), RefValue::Bool(false));
+                }
+                Self::Predicate => {
+                    view.nodes
+                        .get_mut(&2)
+                        .expect("node 2")
+                        .fields
+                        .insert("keep".to_owned(), RefValue::Int(1));
+                }
+                Self::Transform => {
+                    view.nodes.get_mut(&2).expect("node 2").fields.remove("n");
+                }
+                Self::Contraction => {
+                    view.nodes.get_mut(&5).expect("node 5").anchor = "c".to_owned();
+                    for (parent, child, label) in &mut view.arcs {
+                        if (*parent, *child) == (0, 5) {
+                            *label = RefSEdge::new("a", "c", "rel", Some("direct"));
+                        }
+                    }
+                }
+            }
+        }
+
+        const fn fails(self) -> Option<&'static str> {
+            match self {
+                Self::RootHidden => Some("SurvivalPredicateFails Node(0)"),
+                _ => None,
+            }
+        }
+
+        const fn refusal(self) -> Option<&'static str> {
+            match self {
+                Self::None | Self::RootHidden => None,
+                Self::Predicate => Some("SurvivalPredicateRefused Node(2) NotBoolean int"),
+                Self::Transform => Some("SurvivalPredicateRefused Node(2) EvaluationFailed"),
+                Self::Contraction => Some("SurvivalPredicateRefused Node(5) EvaluationFailed"),
+            }
+        }
+    }
+
+    fn without_messages(outcome: TreePutOutcome) -> TreePutOutcome {
+        TreePutOutcome {
+            put: outcome.put.map_err(|reason| match reason {
+                Reason::PutDomain(text) => Reason::PutDomain(without_evaluator_message(&text)),
+                other => other,
+            }),
+            domain: outcome.domain.map_err(|reasons| {
+                reasons
+                    .iter()
+                    .map(|reason| without_evaluator_message(reason))
+                    .collect()
+            }),
+        }
+    }
+
+    fn view_of(pair: &Pair, source: &RefTree) -> RefTree {
+        let (production, _) =
+            panproto_lens::get(&pair.production, &prod_tree(source)).expect("tree get");
+        let reference = pair.with_reference(|lens| {
+            let lens = lens.expect("the plan compiles");
+            RefTreeShape::get(lens, source, &())
+                .map(|(view, _)| view)
+                .expect("reference tree get")
+        });
+        assert_eq!(ref_tree(&production), reference);
+        reference
+    }
+
+    fn agreed(pair: &Pair, source: &RefTree, edited: &RefTree) -> TreePutOutcome {
+        let production =
+            without_messages(production_tree_put(pair, source, edited).expect("tree get"));
+        let reference =
+            without_messages(reference_tree_put(pair, source, edited).expect("tree get"));
+        assert_eq!(production, reference);
+        production
+    }
+
+    /// A refusal of the tree get of the restored source, and a root it does
+    /// not keep, hide no edited derived field of any node.
+    #[test]
+    fn every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get() {
+        use panproto_reference::enumerate::lenses::ReplayFieldEdit;
+
+        let pair = pair();
+        let source = source();
+        let view = view_of(&pair, &source);
+        let mut cases = 0;
+        for stage in Stage::ALL {
+            for first in ReplayFieldEdit::ALL {
+                for second in ReplayFieldEdit::ALL {
+                    cases += 1;
+                    let mut edited = view.clone();
+                    for (id, edit) in [(0, first), (2, second)] {
+                        edit.apply(&mut edited.nodes.get_mut(&id).expect("a view node").fields);
+                    }
+                    stage.apply(&mut edited);
+                    let outcome = agreed(&pair, &source, &edited);
+                    let derived = |id: u32, edit: ReplayFieldEdit| {
+                        edit.refused()
+                            .iter()
+                            .map(move |field| format!("DerivedCellEdited Node({id}) {field}"))
+                    };
+                    let mut expected: Vec<String> =
+                        stage.fails().map(str::to_owned).into_iter().collect();
+                    expected.extend(derived(0, first));
+                    if stage != Stage::Transform {
+                        expected.extend(derived(2, second));
+                    }
+                    expected.extend(stage.refusal().map(str::to_owned));
+                    if expected.is_empty() {
+                        assert_eq!(outcome.domain, Ok(()));
+                        assert_eq!(outcome.put, Ok(source.clone()));
+                    } else {
+                        assert_eq!(
+                            outcome.put,
+                            Err(Reason::PutDomain(expected[0].clone())),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                        assert_eq!(
+                            outcome.domain,
+                            Err(expected),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 245);
+    }
+
+    proptest! {
+        /// Any edits of the fields of the tree's nodes give one report on
+        /// both sides, and an admitted view is the view of its source.
+        #[test]
+        fn randomized_tree_replay_differential(
+            edits in proptest::collection::vec(
+                (
+                    prop::sample::select(vec![0_u32, 2, 5, 7]),
+                    prop::sample::select(vec!["f", "g", "s", "n", "keep", "other"]),
+                    prop::option::of(0_i64..3),
+                ),
+                0..5,
+            ),
+            contraction in prop::bool::ANY,
+        ) {
+            let pair = pair();
+            let source = source();
+            let mut view = view_of(&pair, &source);
+            for (id, field, value) in edits {
+                let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+                let value = match field {
+                    "keep" => Some(RefValue::Bool(value.is_some())),
+                    _ => value.map(RefValue::Int),
+                };
+                match value {
+                    Some(value) => fields.insert(field.to_owned(), value),
+                    None => fields.remove(field),
+                };
+            }
+            if contraction {
+                Stage::Contraction.apply(&mut view);
+            }
+            let outcome = agreed(&pair, &source, &view);
+            prop_assert_eq!(outcome.put.is_ok(), outcome.domain.is_ok());
+            if let Ok(restored) = outcome.put {
+                prop_assert_eq!(view_of(&pair, &restored), view);
+            }
+        }
+    }
+}
