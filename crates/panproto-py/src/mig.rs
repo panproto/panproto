@@ -503,10 +503,54 @@ pub fn check_existence(
     convert::to_python(py, &report)
 }
 
-/// Compose two migrations sequentially.
+/// Compose two migrations, ``mig1`` from ``src_schema`` to ``mid_schema`` and
+/// ``mig2`` from ``mid_schema`` to ``tgt_schema``.
+///
+/// ``get`` along the result is ``get`` along ``mig1`` and then ``mig2``, up to
+/// the ids of the edges it contracts to.
+///
+/// Parameters
+/// ----------
+/// mig1 : `Migration`
+///     The migration that runs first.
+/// mig2 : `Migration`
+///     The migration that runs second.
+/// src_schema : `Schema`
+///     The source schema of ``mig1``.
+/// mid_schema : `Schema`
+///     The target schema of ``mig1`` and the source schema of ``mig2``.
+/// tgt_schema : `Schema`
+///     The target schema of ``mig2``.
+///
+/// Returns
+/// -------
+/// `Migration`
+///     The composite, from ``src_schema`` to ``tgt_schema``.
+///
+/// Raises
+/// ------
+/// `MigrationError`
+///     If a migration does not compile between its schemas, or if the two in
+///     sequence are not one migration.
 #[pyfunction]
-pub fn compose_migrations(mig1: &PyMigration, mig2: &PyMigration) -> PyResult<PyMigration> {
-    let composed = mig::compose(&mig1.inner, &mig2.inner)
+pub fn compose_migrations(
+    mig1: &PyMigration,
+    mig2: &PyMigration,
+    src_schema: &PySchema,
+    mid_schema: &PySchema,
+    tgt_schema: &PySchema,
+    py: Python<'_>,
+) -> PyResult<PyMigration> {
+    let composed = py
+        .detach(|| {
+            mig::compose(
+                &mig1.inner,
+                &mig2.inner,
+                &src_schema.inner,
+                &mid_schema.inner,
+                &tgt_schema.inner,
+            )
+        })
         .map_err(|e| crate::error::MigrationError::new_err(format!("compose failed: {e}")))?;
     Ok(PyMigration { inner: composed })
 }

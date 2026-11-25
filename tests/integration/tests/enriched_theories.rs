@@ -1298,7 +1298,18 @@ fn provenance_rename() -> Result<(), Box<dyn std::error::Error>> {
         severed: std::collections::BTreeSet::new(),
     };
 
-    let composed = panproto_mig::compose(&mig, &id_mig)?;
+    let protocol = panproto_schema::Protocol::default();
+    let schema = |vertices: [&str; 2]| {
+        vertices
+            .into_iter()
+            .try_fold(
+                panproto_schema::SchemaBuilder::new(&protocol),
+                |builder, vertex| builder.vertex(vertex, "record", None),
+            )?
+            .build()
+    };
+    let (source, target) = (schema(["old_name", "keep"])?, schema(["new_name", "keep"])?);
+    let composed = panproto_mig::compose(&mig, &id_mig, &source, &target, &target)?;
     assert_eq!(
         composed.vertex_map.get("old_name"),
         Some(&Name::from("new_name")),

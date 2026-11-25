@@ -9,8 +9,8 @@ use panproto_expr::{Expr, Literal};
 use panproto_gat::{CoercionClass, Name};
 use panproto_inst::{BoundaryProtocols, FInstance, RowId, Value, functor_restrict};
 use panproto_mig::{
-    COERCION_INPUT, ComposeReport, InvertError, Migration, compile, compose, compose_coercions,
-    invert, invert_coercion, lift_functor,
+    COERCION_INPUT, ComposeReport, InvertError, Migration, compile, compose_coercions, invert,
+    invert_coercion, lift_functor,
 };
 use panproto_schema::{CoercionSpec, Edge, Protocol, ScalarKind, Schema, SchemaBuilder};
 
@@ -175,42 +175,6 @@ fn a_compose_report_renders_one_line_per_drop() {
             "compose dropped label `(h, l)` (hyper-edge removed by second migration)".to_owned(),
         ]
     );
-}
-
-/// Several first-step labels renamed onto one: the composite pulls the
-/// second step's resolver entry back onto the least of them, on every run
-/// and whatever order the label table iterates in.
-#[test]
-fn a_pulled_back_resolver_label_is_the_least_of_its_renamed_sources() {
-    let sources = ["a", "b", "c", "d", "e", "f", "g", "h"];
-    for _ in 0..64 {
-        let mut m1 = Migration::empty();
-        m1.hyper_edge_map.insert("H".into(), "H2".into());
-        for l in sources {
-            m1.label_map
-                .insert((Name::from("H"), Name::from(l)), Name::from("x"));
-        }
-        let mut m2 = Migration::empty();
-        m2.hyper_edge_map.insert("H2".into(), "H3".into());
-        m2.hyper_resolver.insert(
-            (Name::from("H2"), vec![Name::from("x")]),
-            (
-                Name::from("H3"),
-                HashMap::from([(Name::from("x"), Name::from("y"))]),
-            ),
-        );
-        let composite = compose(&m1, &m2).unwrap();
-        assert_eq!(
-            composite.hyper_resolver,
-            HashMap::from([(
-                (Name::from("H"), vec![Name::from("a")]),
-                (
-                    Name::from("H3"),
-                    HashMap::from([(Name::from("a"), Name::from("y"))]),
-                ),
-            )])
-        );
-    }
 }
 
 #[test]

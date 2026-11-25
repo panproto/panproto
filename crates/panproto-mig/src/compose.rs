@@ -783,7 +783,7 @@ fn check_realized(
 #[allow(clippy::unwrap_used, clippy::redundant_clone)]
 mod tests {
     use super::*;
-    use panproto_schema::Edge;
+    use panproto_schema::{HyperEdge, Protocol, SchemaBuilder};
 
     fn edge(src: &str, tgt: &str, kind: &str, name: &str) -> Edge {
         Edge {
@@ -816,260 +816,108 @@ mod tests {
         assert_eq!(keep.dropped, Vec::<Name>::new());
     }
 
-    #[test]
-    fn compose_identity_identity_is_identity() {
-        let e = edge("a", "b", "prop", "x");
+    /// A schema with the given vertices and edges.
+    fn schema(vertices: &[&str], edges: &[&Edge]) -> Schema {
+        let protocol = Protocol::default();
+        let mut builder = SchemaBuilder::new(&protocol);
+        for vertex in vertices {
+            builder = builder.vertex(vertex, "record", None).unwrap();
+        }
+        for edge in edges {
+            builder = builder
+                .edge(&edge.src, &edge.tgt, &edge.kind, edge.name.as_deref())
+                .unwrap();
+        }
+        builder.build().unwrap()
+    }
 
-        let id_mig = Migration::identity(
-            &[Name::from("a"), Name::from("b")],
-            std::slice::from_ref(&e),
+    fn map(vertices: &[(&str, &str)], edges: &[(&Edge, &Edge)]) -> Migration {
+        Migration {
+            vertex_map: vertices
+                .iter()
+                .map(|(a, b)| (Name::from(*a), Name::from(*b)))
+                .collect(),
+            edge_map: edges
+                .iter()
+                .map(|(a, b)| ((*a).clone(), (*b).clone()))
+                .collect(),
+            ..Migration::empty()
+        }
+    }
+
+    #[test]
+    fn the_identity_is_a_unit_on_both_sides() {
+        let ab = edge("a", "b", "prop", "x");
+        let cd = edge("c", "d", "prop", "y");
+        let (s, t) = (schema(&["a", "b"], &[&ab]), schema(&["c", "d"], &[&cd]));
+        let m = map(&[("a", "c"), ("b", "d")], &[(&ab, &cd)]);
+        let id = |v: &[&str], e: &Edge| {
+            let names: Vec<Name> = v.iter().map(|n| Name::from(*n)).collect();
+            Migration::identity(&names, std::slice::from_ref(e))
+        };
+        let left = compose(&id(&["a", "b"], &ab), &m, &s, &s, &t).unwrap();
+        let right = compose(&m, &id(&["c", "d"], &cd), &s, &t, &t).unwrap();
+        for composite in [left, right] {
+            assert_eq!(composite.vertex_map, m.vertex_map);
+            assert_eq!(composite.edge_map, m.edge_map);
+            assert!(composite.severed.is_empty());
+            assert!(composite.resolver.is_empty());
+        }
+    }
+
+    /// `a -> d -> b`, with `d` dropped by the first migration, whose resolver
+    /// picks one of two edges from `a` to `b`, and renamed twice after that.
+    #[test]
+    fn a_contraction_keeps_its_label_through_later_migrations() {
+        let (ad, db) = (edge("a", "d", "prop", "d"), edge("d", "b", "prop", "b"));
+        let parallel = |x: &str, y: &str| (edge(x, y, "prop", "p"), edge(x, y, "prop", "q"));
+        let (p1, q1) = parallel("a", "b");
+        let (p2, q2) = parallel("e", "f");
+        let (p3, q3) = parallel("g", "h");
+        let s = schema(&["a", "b", "d"], &[&ad, &db]);
+        let t = schema(&["a", "b"], &[&p1, &q1]);
+        let u = schema(&["e", "f"], &[&p2, &q2]);
+        let w = schema(&["g", "h"], &[&p3, &q3]);
+        let mut m1 = map(&[("a", "a"), ("b", "b")], &[]);
+        m1.resolver.insert(("a".into(), "b".into()), q1.clone());
+        let m2 = map(&[("a", "e"), ("b", "f")], &[(&p1, &p2), (&q1, &q2)]);
+        let m3 = map(&[("e", "g"), ("f", "h")], &[(&p2, &p3), (&q2, &q3)]);
+        let left = compose(&compose(&m1, &m2, &s, &t, &u).unwrap(), &m3, &s, &u, &w).unwrap();
+        let right = compose(&m1, &compose(&m2, &m3, &t, &u, &w).unwrap(), &s, &t, &w).unwrap();
+        for composite in [&left, &right] {
+            assert_eq!(
+                composite.resolver,
+                HashMap::from([(("g".into(), "h".into()), q3.clone())])
+            );
+            assert_eq!(composite.vertex_map, left.vertex_map);
+            assert_eq!(composite.edge_map, left.edge_map);
+        }
+    }
+
+    #[test]
+    fn a_vertex_the_second_migration_drops_is_dropped_and_reported() {
+        let ab = edge("a", "b", "prop", "x");
+        let cd = edge("c", "d", "prop", "x");
+        let (s, t, u) = (
+            schema(&["a", "b"], &[&ab]),
+            schema(&["c", "d"], &[&cd]),
+            schema(&["e"], &[]),
         );
-
-        let composed = compose(&id_mig, &id_mig);
-        assert!(composed.is_ok());
-        let c = composed.unwrap_or_else(|_| panic!("compose should succeed"));
-
-        assert_eq!(c.vertex_map.get("a"), Some(&Name::from("a")));
-        assert_eq!(c.vertex_map.get("b"), Some(&Name::from("b")));
-        assert_eq!(c.edge_map.get(&e), Some(&e));
-    }
-
-    #[test]
-    fn compose_left_identity() {
-        // id ; m = m
-        let e_ab = edge("a", "b", "prop", "x");
-        let e_cd = edge("c", "d", "prop", "y");
-
-        let id_mig = Migration::identity(
-            &[Name::from("a"), Name::from("b")],
-            std::slice::from_ref(&e_ab),
-        );
-
-        let m = Migration {
-            vertex_map: HashMap::from([("a".into(), "c".into()), ("b".into(), "d".into())]),
-            edge_map: HashMap::from([(e_ab.clone(), e_cd.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let c = compose(&id_mig, &m).unwrap();
-        assert_eq!(c.vertex_map.get("a"), Some(&Name::from("c")));
-        assert_eq!(c.vertex_map.get("b"), Some(&Name::from("d")));
-        assert_eq!(c.edge_map.get(&e_ab), Some(&e_cd));
-    }
-
-    #[test]
-    fn compose_right_identity() {
-        // m ; id = m
-        let e_ab = edge("a", "b", "prop", "x");
-        let e_cd = edge("c", "d", "prop", "y");
-
-        let m = Migration {
-            vertex_map: HashMap::from([("a".into(), "c".into()), ("b".into(), "d".into())]),
-            edge_map: HashMap::from([(e_ab.clone(), e_cd.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let id_mig = Migration::identity(
-            &[Name::from("c"), Name::from("d")],
-            std::slice::from_ref(&e_cd),
-        );
-
-        let c = compose(&m, &id_mig).unwrap();
-        assert_eq!(c.vertex_map.get("a"), Some(&Name::from("c")));
-        assert_eq!(c.vertex_map.get("b"), Some(&Name::from("d")));
-        assert_eq!(c.edge_map.get(&e_ab), Some(&e_cd));
-    }
-
-    #[test]
-    fn compose_associativity() {
-        // (m1 ; m2) ; m3 = m1 ; (m2 ; m3)
-        let e_ab = edge("a", "b", "prop", "x");
-        let e_cd = edge("c", "d", "prop", "x");
-        let e_ef = edge("e", "f", "prop", "x");
-        let e_gh = edge("g", "h", "prop", "x");
-
-        let m1 = Migration {
-            vertex_map: HashMap::from([("a".into(), "c".into()), ("b".into(), "d".into())]),
-            edge_map: HashMap::from([(e_ab.clone(), e_cd.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let m2 = Migration {
-            vertex_map: HashMap::from([("c".into(), "e".into()), ("d".into(), "f".into())]),
-            edge_map: HashMap::from([(e_cd.clone(), e_ef.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let m3 = Migration {
-            vertex_map: HashMap::from([("e".into(), "g".into()), ("f".into(), "h".into())]),
-            edge_map: HashMap::from([(e_ef, e_gh)]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let left = compose(&compose(&m1, &m2).unwrap(), &m3).unwrap();
-        let right = compose(&m1, &compose(&m2, &m3).unwrap()).unwrap();
-
-        assert_eq!(left.vertex_map, right.vertex_map);
-        assert_eq!(left.edge_map, right.edge_map);
-    }
-
-    #[test]
-    fn compose_associativity_with_resolver() {
-        // Verify associativity holds when resolvers are involved.
-        let e_ab = edge("a", "b", "prop", "x");
-        let e_cd = edge("c", "d", "prop", "x");
-        let e_ef = edge("e", "f", "prop", "x");
-        let e_gh = edge("g", "h", "prop", "x");
-
-        // m1 has a resolver in G2 space (target of m1)
-        let resolver_edge = edge("c", "d", "ref", "r");
-        let resolver_edge_g3 = edge("e", "f", "ref", "r");
-        let resolver_edge_g4 = edge("g", "h", "ref", "r");
-
-        let m1 = Migration {
-            vertex_map: HashMap::from([("a".into(), "c".into()), ("b".into(), "d".into())]),
-            edge_map: HashMap::from([(e_ab.clone(), e_cd.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::from([(("c".into(), "d".into()), resolver_edge.clone())]),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let m2 = Migration {
-            vertex_map: HashMap::from([("c".into(), "e".into()), ("d".into(), "f".into())]),
-            edge_map: HashMap::from([
-                (e_cd.clone(), e_ef.clone()),
-                (resolver_edge.clone(), resolver_edge_g3.clone()),
-            ]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let m3 = Migration {
-            vertex_map: HashMap::from([("e".into(), "g".into()), ("f".into(), "h".into())]),
-            edge_map: HashMap::from([
-                (e_ef.clone(), e_gh.clone()),
-                (resolver_edge_g3.clone(), resolver_edge_g4.clone()),
-            ]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let left = compose(&compose(&m1, &m2).unwrap(), &m3).unwrap();
-        let right = compose(&m1, &compose(&m2, &m3).unwrap()).unwrap();
-
-        assert_eq!(left.vertex_map, right.vertex_map);
-        assert_eq!(left.edge_map, right.edge_map);
-        assert_eq!(left.resolver, right.resolver);
-        // The composed resolver should map (g, h) -> resolver_edge_g4
+        let m1 = map(&[("a", "c"), ("b", "d")], &[(&ab, &cd)]);
+        let m2 = map(&[("c", "e")], &[]);
+        let (composite, report) = compose_with_report(&m1, &m2, &s, &t, &u).unwrap();
         assert_eq!(
-            left.resolver.get(&("g".into(), "h".into())),
-            Some(&resolver_edge_g4),
+            composite.vertex_map,
+            HashMap::from([("a".into(), "e".into())])
         );
-    }
-
-    #[test]
-    fn compose_drops_vertex() {
-        // m2 drops a vertex that m1 maps to
-        let e_ab = edge("a", "b", "prop", "x");
-        let e_cd = edge("c", "d", "prop", "x");
-
-        let m1 = Migration {
-            vertex_map: HashMap::from([("a".into(), "c".into()), ("b".into(), "d".into())]),
-            edge_map: HashMap::from([(e_ab.clone(), e_cd.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        // m2 only maps "c", dropping "d"
-        let m2 = Migration {
-            vertex_map: HashMap::from([("c".into(), "e".into())]),
-            edge_map: HashMap::new(),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let c = compose(&m1, &m2).unwrap();
-        assert_eq!(c.vertex_map.len(), 1);
-        assert_eq!(c.vertex_map.get("a"), Some(&Name::from("e")));
-        assert!(!c.vertex_map.contains_key("b"));
+        assert_eq!(report.dropped_vertices, vec![Name::from("b")]);
+        assert_eq!(report.dropped_edges, vec![ab]);
+        assert!(!report.is_empty());
     }
 
     #[test]
     fn compose_rejects_domain_mismatch() {
+        let s = schema(&[], &[]);
         // m1: G1 -> G2, m2: G2b -> G3 with G2 != G2b.
         let mut m1 = Migration::empty();
         m1.domain = Some(Name::from("G1"));
@@ -1078,17 +926,35 @@ mod tests {
         m2.domain = Some(Name::from("G2b"));
         m2.codomain = Some(Name::from("G3"));
 
-        let err = compose(&m1, &m2).unwrap_err();
+        let err = compose(&m1, &m2, &s, &s, &s).unwrap_err();
         assert!(matches!(err, ComposeError::DomainMismatch { .. }));
 
         // Matching endpoints compose, carrying m1.domain and m2.codomain.
         m2.domain = Some(Name::from("G2"));
-        let composed = compose(&m1, &m2).unwrap();
+        let composed = compose(&m1, &m2, &s, &s, &s).unwrap();
         assert_eq!(composed.domain, Some(Name::from("G1")));
         assert_eq!(composed.codomain, Some(Name::from("G3")));
 
-        // Absent endpoints preserve the permissive behavior.
-        assert!(compose(&Migration::empty(), &Migration::empty()).is_ok());
+        // Absent endpoints are not compared.
+        let empty = Migration::empty();
+        assert!(compose(&empty, &empty, &s, &s, &s).is_ok());
+    }
+
+    #[test]
+    fn a_step_that_does_not_compile_is_refused_by_its_place() {
+        let s = schema(&["a"], &[]);
+        let good = map(&[("a", "a")], &[]);
+        let bad = map(&[("a", "missing")], &[]);
+        for (m1, m2, place) in [
+            (&bad, &good, ComposeStage::First),
+            (&good, &bad, ComposeStage::Second),
+        ] {
+            let error = compose(m1, m2, &s, &s, &s).unwrap_err();
+            assert!(
+                matches!(error, ComposeError::NotCompilable { stage, .. } if stage == place),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -1112,89 +978,65 @@ mod tests {
         assert_eq!(restored.vertex_map.get("a"), Some(&Name::from("b")));
     }
 
-    #[test]
-    fn compose_reports_dropped_entries() {
-        // m2 omits the vertex m1 maps "b" to, so the composed map drops it.
-        let e_ab = edge("a", "b", "prop", "x");
-        let e_cd = edge("c", "d", "prop", "x");
+    /// A hyper-edge `he` with parent `t` and one label, over `t` and `c`.
+    fn with_hyper_edge(id: &str, label: &str) -> Schema {
+        let mut schema = schema(&["t", "c"], &[]);
+        schema.hyper_edges.insert(
+            Name::from(id),
+            HyperEdge {
+                id: id.into(),
+                kind: "fan".into(),
+                signature: HashMap::from([
+                    (Name::from("parent"), Name::from("t")),
+                    (Name::from(label), Name::from("c")),
+                ]),
+                parent_label: "parent".into(),
+            },
+        );
+        schema
+    }
 
-        let m1 = Migration {
-            vertex_map: HashMap::from([("a".into(), "c".into()), ("b".into(), "d".into())]),
-            edge_map: HashMap::from([(e_ab.clone(), e_cd.clone())]),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-        // m2 maps only "c", dropping "d" and the edge c->d.
-        let m2 = Migration {
-            vertex_map: HashMap::from([("c".into(), "e".into())]),
-            edge_map: HashMap::new(),
-            hyper_edge_map: HashMap::new(),
-            label_map: HashMap::new(),
-            resolver: HashMap::new(),
-            hyper_resolver: HashMap::new(),
-            expr_resolvers: HashMap::new(),
-            coercions: HashMap::new(),
-            domain: None,
-            codomain: None,
-            severed: std::collections::BTreeSet::new(),
-        };
-
-        let (composed, report) = compose_with_report(&m1, &m2).unwrap();
-        assert!(!composed.vertex_map.contains_key("b"));
-        assert!(report.dropped_vertices.contains(&Name::from("b")));
-        assert!(report.dropped_edges.contains(&e_ab));
-        assert!(!report.is_empty());
+    fn relabel(hyper_edge: &str, from: &str, to: &str) -> Migration {
+        let mut m = map(&[("t", "t"), ("c", "c")], &[]);
+        m.hyper_edge_map
+            .insert(hyper_edge.into(), hyper_edge.into());
+        m.label_map
+            .insert((hyper_edge.into(), from.into()), Name::from(to));
+        m
     }
 
     #[test]
     fn compose_label_map_drops_removed_hyper_edge() {
-        // m1 relabels (he, a) -> b on hyper-edge he; m2 drops he.
-        let mut m1 = Migration::empty();
-        m1.hyper_edge_map.insert("he".into(), "he".into());
-        m1.label_map
-            .insert(("he".into(), "a".into()), Name::from("b"));
-
-        let m2 = Migration::empty(); // drops he: not in hyper_edge_map.
-
-        let (composed, report) = compose_with_report(&m1, &m2).unwrap();
-        assert!(
-            !composed
-                .label_map
-                .keys()
-                .any(|(he, _)| he == &Name::from("he")),
-            "label entry keyed by dropped hyper-edge must not survive"
-        );
-        assert!(
-            report
-                .dropped_labels
-                .contains(&(Name::from("he"), Name::from("a")))
+        let (s, t) = (with_hyper_edge("he", "a"), with_hyper_edge("he", "b"));
+        let drops = map(&[("t", "t"), ("c", "c")], &[]);
+        let (composed, report) =
+            compose_with_report(&relabel("he", "a", "b"), &drops, &s, &t, &t).unwrap();
+        assert!(composed.label_map.is_empty());
+        assert_eq!(report.dropped_hyper_edges, vec![Name::from("he")]);
+        assert_eq!(
+            report.dropped_labels,
+            vec![(Name::from("he"), Name::from("a"))]
         );
     }
 
     #[test]
     fn compose_label_map_chains_relabels() {
-        // m1 relabels (he, a) -> b; m2 further relabels (he, b) -> c.
-        let mut m1 = Migration::empty();
-        m1.hyper_edge_map.insert("he".into(), "he".into());
-        m1.label_map
-            .insert(("he".into(), "a".into()), Name::from("b"));
-
-        let mut m2 = Migration::empty();
-        m2.hyper_edge_map.insert("he".into(), "he".into());
-        m2.label_map
-            .insert(("he".into(), "b".into()), Name::from("c"));
-
-        let composed = compose(&m1, &m2).unwrap();
+        let (s, t, u) = (
+            with_hyper_edge("he", "a"),
+            with_hyper_edge("he", "b"),
+            with_hyper_edge("he", "c"),
+        );
+        let composed = compose(
+            &relabel("he", "a", "b"),
+            &relabel("he", "b", "c"),
+            &s,
+            &t,
+            &u,
+        )
+        .unwrap();
         assert_eq!(
-            composed.label_map.get(&("he".into(), "a".into())),
-            Some(&Name::from("c"))
+            composed.label_map,
+            HashMap::from([(("he".into(), "a".into()), Name::from("c"))])
         );
     }
 }

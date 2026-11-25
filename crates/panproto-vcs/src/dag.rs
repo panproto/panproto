@@ -275,14 +275,15 @@ pub fn compose_path(store: &dyn Store, path: &[ObjectId]) -> Result<Migration, V
 /// Compose migrations along a path, returning the composite together with
 /// a human-readable note for every entry dropped at a composition step.
 ///
-/// Each step composes through [`compose_with_report`](panproto_mig::compose_with_report),
-/// so a vertex, edge, hyper-edge, resolver entry, or label removed because
-/// an intermediate migration did not carry it is reported rather than
-/// vanishing silently.
+/// Each step composes through [`compose_with_report`](panproto_mig::compose_with_report)
+/// between the schemas of its commits, so a vertex, edge, hyper-edge, resolver
+/// entry, or label removed because an intermediate migration did not carry it
+/// is reported rather than vanishing silently.
 ///
 /// # Errors
 ///
-/// Returns an error if any commit lacks a migration or composition fails.
+/// Returns an error if any commit lacks a migration or a schema, or if two
+/// steps have no composite.
 fn compose_path_reporting(
     store: &dyn Store,
     path: &[ObjectId],
@@ -296,11 +297,22 @@ fn compose_path_reporting(
     let mut composed = get_migration(store, first_commit.migration_id)?;
     let mut drop_notes = Vec::new();
 
+    let first_schema = get_schema(store, get_commit(store, path[0])?.schema_id)?;
+    let mut middle_schema = get_schema(store, first_commit.schema_id)?;
+
     // Compose subsequent migrations, collecting every dropped entry.
     for window in path.windows(2).skip(1) {
         let commit = get_commit(store, window[1])?;
         let mig = get_migration(store, commit.migration_id)?;
-        let (next, report) = panproto_mig::compose_with_report(&composed, &mig)?;
+        let last_schema = get_schema(store, commit.schema_id)?;
+        let (next, report) = panproto_mig::compose_with_report(
+            &composed,
+            &mig,
+            &first_schema,
+            &middle_schema,
+            &last_schema,
+        )?;
+        middle_schema = last_schema;
         drop_notes.extend(report.to_lines());
         composed = next;
     }
