@@ -289,6 +289,13 @@ class MigrationBuilder:
         edge_kind: str,
         edge_name: str | None = ...,
     ) -> None: ...
+    def sever(
+        self,
+        edge_src: str,
+        edge_tgt: str,
+        edge_kind: str,
+        edge_name: str | None = ...,
+    ) -> None: ...
     def build(self) -> Migration: ...
 
 def compile_migration(
@@ -300,7 +307,13 @@ def check_existence(
     src_schema: Schema,
     tgt_schema: Schema,
 ) -> dict[str, JsonValue]: ...
-def compose_migrations(mig1: Migration, mig2: Migration) -> Migration: ...
+def compose_migrations(
+    mig1: Migration,
+    mig2: Migration,
+    src_schema: Schema,
+    mid_schema: Schema,
+    tgt_schema: Schema,
+) -> Migration: ...
 def invert_migration(
     migration: Migration, src_schema: Schema, tgt_schema: Schema
 ) -> Migration: ...

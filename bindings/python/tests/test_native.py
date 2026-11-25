@@ -907,17 +907,119 @@ class TestMigration:
         assert compiled is not None
 
     def test_compose_migrations(self) -> None:
-        mb1 = panproto.MigrationBuilder()
-        mb1.map_vertex("a", "b")
-        m1 = mb1.build()
+        proto = panproto.Protocol({"name": "mig-compose", "obj_kinds": ["object"]})
 
-        mb2 = panproto.MigrationBuilder()
-        mb2.map_vertex("b", "c")
-        m2 = mb2.build()
+        def single(vertex: str) -> panproto.Schema:
+            builder = proto.schema()
+            builder.vertex(vertex, "object")
+            return builder.build()
 
-        composed = panproto.compose_migrations(m1, m2)
-        d = composed.to_dict()
-        assert obj(d["vertex_map"]).get("a") == "c"
+        def to(src: str, tgt: str) -> panproto.Migration:
+            builder = panproto.MigrationBuilder()
+            builder.map_vertex(src, tgt)
+            return builder.build()
+
+        composed = panproto.compose_migrations(
+            to("a", "b"), to("b", "c"), single("a"), single("b"), single("c")
+        )
+        assert obj(composed.to_dict()["vertex_map"]).get("a") == "c"
+
+        # The first migration drops a vertex that has the name the second
+        # gives to a vertex that stays: no one migration does both.
+        two = proto.schema()
+        two.vertex("a", "object")
+        two.vertex("c", "object")
+        with pytest.raises(panproto.MigrationError, match="not one migration"):
+            panproto.compose_migrations(
+                to("a", "b"), to("b", "c"), two.build(), single("b"), single("c")
+            )
+
+
+class TestSeveredEdges:
+    """A field whose subtree reaches a vertex that another field also uses."""
+
+    BODY = "com.example.note:body"
+
+    def lexicon(self, tags: bool) -> panproto.Schema:
+        props: dict[str, object] = {
+            "text": {"type": "string"},
+            "author": {"type": "ref", "ref": "#label"},
+        }
+        if tags:
+            props["tags"] = {"type": "array", "items": {"type": "ref", "ref": "#label"}}
+        label = {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        }
+        record = {"type": "object", "required": ["text"], "properties": props}
+        document = {
+            "lexicon": 1,
+            "id": "com.example.note",
+            "defs": {
+                "main": {"type": "record", "key": "any", "record": record},
+                "label": label,
+            },
+        }
+        return panproto.parse_schema_bundle("atproto", [document])
+
+    def migration(self, sever: bool) -> panproto.CompiledMigration:
+        new, old = self.lexicon(True), self.lexicon(False)
+
+        def key(edge: panproto.Edge) -> dict[str, str | None]:
+            return {"src": edge.src, "tgt": edge.tgt, "kind": edge.kind, "name": edge.name}
+
+        kept = {vertex.id for vertex in old.vertices}
+        old_edges = [key(edge) for edge in old.edges]
+        document: dict[str, object] = {
+            "vertex_map": {v.id: v.id for v in new.vertices if v.id in kept},
+            "edge_map": [
+                [key(edge), key(edge)] for edge in new.edges if key(edge) in old_edges
+            ],
+            "hyper_edge_map": {},
+            "label_map": [],
+            "resolver": [],
+            "hyper_resolver": [],
+            "expr_resolvers": [],
+            "domain": None,
+            "codomain": None,
+        }
+        if sever:
+            document["severed"] = [
+                key(edge)
+                for edge in new.edges
+                if (edge.src, edge.tgt) == (self.BODY, f"{self.BODY}.tags")
+            ]
+        return panproto.compile_migration(
+            panproto.Migration.from_dict(document), new, old
+        )
+
+    RECORDS = (
+        {"text": "hi", "author": {"name": "a"}, "tags": []},
+        {"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}]},
+        {"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}, {"name": "u"}]},
+        {"text": "hi", "tags": [{"name": "t"}]},
+    )
+
+    def test_both_routes_project_and_restore_a_populated_field(self) -> None:
+        new = self.lexicon(True)
+        proto = panproto.get_builtin_protocol("atproto")
+        removal = panproto.remove_field(f"{self.BODY}.tags").instantiate(new, proto)
+        for lens in (self.migration(sever=True), removal):
+            for record in self.RECORDS:
+                source = panproto.Instance.from_json(new, self.BODY, json.dumps(record))
+                view, complement = lens.get(source)
+                expected = {k: v for k, v in record.items() if k != "tags"}
+                assert json.loads(view.to_json()) == expected
+                restored = lens.put(view, complement)
+                assert json.loads(restored.to_json()) == record
+
+    def test_an_omitted_vertex_contracts_and_the_refusal_names_severing(self) -> None:
+        new = self.lexicon(True)
+        record = json.dumps(self.RECORDS[1])
+        source = panproto.Instance.from_json(new, self.BODY, record)
+        with pytest.raises(panproto.PanprotoError, match="sever"):
+            self.migration(sever=False).get(source)
 
 
 # ---------------------------------------------------------------------------

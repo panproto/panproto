@@ -202,9 +202,7 @@ extension CompiledMigrationHandle {
     /// The name says which layer composes. This is the lens
     /// composition, which keeps both directions and both complements.
     /// ``MigrationCarrying/composed(with:)`` is the migration
-    /// composition on the same type, and it composes the structural
-    /// mapping alone: the value-level work either side carries does not
-    /// survive it.
+    /// composition on the same type, which gives one migration or fails.
     ///
     /// - Parameter other: The lens to run after this one.
     /// - Returns: The composite lens, carrying this lens's source schema

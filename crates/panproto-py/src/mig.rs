@@ -96,6 +96,7 @@ pub struct PyMigrationBuilder {
     vertex_map: HashMap<String, String>,
     #[allow(clippy::type_complexity)]
     resolver: HashMap<(String, String), (String, String, String, Option<String>)>,
+    severed: std::collections::BTreeSet<Edge>,
 }
 
 #[pymethods]
@@ -105,6 +106,7 @@ impl PyMigrationBuilder {
         Self {
             vertex_map: HashMap::new(),
             resolver: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -134,6 +136,19 @@ impl PyMigrationBuilder {
                 edge_name.map(str::to_owned),
             ),
         );
+    }
+
+    /// Sever a source edge: ``get`` removes what lies below an arc of it,
+    /// instead of contracting to the nearest vertex above that stays, and the
+    /// complement keeps it.
+    #[pyo3(signature = (edge_src, edge_tgt, edge_kind, edge_name=None))]
+    fn sever(&mut self, edge_src: &str, edge_tgt: &str, edge_kind: &str, edge_name: Option<&str>) {
+        self.severed.insert(Edge {
+            src: Name::from(edge_src),
+            tgt: Name::from(edge_tgt),
+            kind: Name::from(edge_kind),
+            name: edge_name.map(Name::from),
+        });
     }
 
     /// Build the migration specification.
@@ -172,7 +187,7 @@ impl PyMigrationBuilder {
                 coercions: HashMap::new(),
                 domain: None,
                 codomain: None,
-                severed: std::collections::BTreeSet::new(),
+                severed: self.severed.clone(),
             },
         }
     }

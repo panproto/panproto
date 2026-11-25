@@ -85,6 +85,9 @@ export function packMigrationMapping(mapping: MigrationMapping): Uint8Array {
     label_map: Array.from(mapping.label_map.entries()),
     resolver: Array.from(mapping.resolver.entries()),
     hyper_resolver: [],
+    ...(mapping.severed !== undefined && mapping.severed.length > 0
+      ? { severed: mapping.severed }
+      : {}),
   });
 }
 
@@ -118,4 +121,5 @@ export interface MigrationMapping {
   readonly hyper_edge_map: Record<string, string>;
   readonly label_map: Map<readonly [string, string], string>;
   readonly resolver: Map<readonly [string, string], EdgeWire>;
+  readonly severed?: readonly EdgeWire[];
 }

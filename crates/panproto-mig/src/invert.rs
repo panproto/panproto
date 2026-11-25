@@ -29,7 +29,8 @@ use crate::migration::Migration;
 ///
 /// Returns `InvertError` describing why the migration is not invertible:
 /// - `NotBijective` if the vertex map maps distinct sources to the same target
-/// - `EdgeNotBijective` if the edge map is not injective
+/// - `EdgeNotBijective` if the edge map is not injective, or an edge is
+///   severed
 /// - `DroppedVertices` if target vertices are not in the image
 /// - `DroppedEdges` if target edges are not in the image
 /// - `CoercionNotInvertible` if a coercion records no inverse term, so the
@@ -40,6 +41,14 @@ pub fn invert(
     tgt: &Schema,
 ) -> Result<Migration, InvertError> {
     validate_bijectivity(migration, tgt)?;
+    if let Some(edge) = migration.severed.first() {
+        return Err(InvertError::EdgeNotBijective {
+            detail: format!(
+                "edge {} -> {} ({}) is severed, so its elements cannot be brought back",
+                edge.src, edge.tgt, edge.kind
+            ),
+        });
+    }
 
     // Build the inverse migration by swapping keys and values.
     let inv_vertex_map: HashMap<Name, Name> = migration

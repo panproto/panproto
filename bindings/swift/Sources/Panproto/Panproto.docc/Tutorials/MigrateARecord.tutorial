@@ -167,38 +167,24 @@
             does that composition belong?
 
             @Choice(isCorrect: true) {
-                In the value layer, before anything is compiled.
+                In the engine, between compiled migrations.
 
                 @Justification(reaction: "Correct") {
-                    `Migration.composed(with:)` folds specifications
-                    without an engine, so a host pays for one compile
-                    rather than one per revision. Composition there drops
-                    on a miss, which is why a field-level edit is an
-                    amendment to a self-map.
+                    The composite of two migrations depends on their three
+                    schemas, and some pairs have none, so the engine
+                    composes the compiled handles or refuses.
+                    ``CompiledMigrationHandle/composedLens(with:)`` runs
+                    the two in sequence whether or not there is one.
                 }
             }
 
             @Choice(isCorrect: false) {
-                Only after each step has been compiled separately.
+                In the value layer, map by map.
 
                 @Justification(reaction: "Not quite") {
-                    Compiled migrations do compose, and
-                    ``CompiledMigrationHandle/composedLens(with:)`` is the
-                    call for it when the value-level work matters. But
-                    compiling each step first costs a compile per
-                    revision, which folding the specifications avoids.
-                }
-            }
-
-            @Choice(isCorrect: false) {
-                Nowhere: a migration between two versions has to be
-                written out in full.
-
-                @Justification(reaction: "Not quite") {
-                    ``PanprotoStructural/Migration`` is a semigroup under
-                    composition, so a release history folds into one
-                    mapping. What it is not is a monoid: the empty
-                    mapping annihilates rather than units.
+                    Chasing the maps alone loses what the first migration
+                    drops between two vertices the second keeps, and the
+                    composite would bring it back.
                 }
             }
         }

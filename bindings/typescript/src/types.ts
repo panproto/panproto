@@ -340,6 +340,8 @@ export interface MigrationSpec {
   readonly vertexMap: Readonly<Record<string, string>>;
   readonly edgeMap: readonly [Edge, Edge][];
   readonly resolvers: readonly [[string, string], Edge][];
+  /** Source edges whose subtrees `get` removes rather than contracts. */
+  readonly severed?: readonly Edge[];
 }
 
 /** Result of an operation that produces an instance value. */

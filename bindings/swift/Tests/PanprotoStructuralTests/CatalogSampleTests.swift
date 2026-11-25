@@ -60,20 +60,6 @@ func catalogRelabelAndDrop(on schema: Schema) -> Migration {
     return mapping
 }
 
-/// A release history folded into the one mapping that carries a record
-/// across all of it.
-///
-/// Every step is checked against the next before the fold, because
-/// composition itself accepts a pair the engine would refuse. Nothing
-/// here reaches an engine, so a host pays for a compile once rather than
-/// once per revision.
-func catalogFolded(_ revisions: [Migration]) -> Migration? {
-    for (mapping, next) in zip(revisions, revisions.dropFirst())
-    where !mapping.isComposable(with: next) {
-        return nil
-    }
-    return Migration.pipeline(revisions)
-}
 
 /// The chain two lens generations produce, run one after the other.
 func catalogChainSummary(_ first: ProtolensChain, _ second: ProtolensChain) -> String {
@@ -194,19 +180,6 @@ struct CatalogSampleTests {
                 == "body"
         )
         #expect(mapping.edgeMap.count == 1)
-    }
-
-    @Test("A history folds into one mapping, and a broken join refuses")
-    func folded() {
-        let first = Migration(vertexMap: ["a": "b"], domain: "v1", codomain: "v2")
-        let second = Migration(vertexMap: ["b": "c"], domain: "v2", codomain: "v3")
-        let folded = catalogFolded([first, second])
-        #expect(folded?.vertexMap["a"] == "c")
-        #expect(folded?.domain == "v1")
-        #expect(folded?.codomain == "v3")
-
-        let unrelated = Migration(vertexMap: ["b": "c"], domain: "v9", codomain: "v10")
-        #expect(catalogFolded([first, unrelated]) == nil)
     }
 
     @Test("Two chains concatenate, and the whole folds to one optic kind")
