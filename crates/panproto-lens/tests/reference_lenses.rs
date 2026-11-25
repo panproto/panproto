@@ -17412,6 +17412,7 @@ mod transformed_tables {
 /// edges start and end at `b`.
 fn reanchor_pairs() -> Vec<Pair> {
     use panproto_reference::enumerate::lenses::bounded_lens_schema;
+    type Target<'t> = (&'t [&'t str], &'t [(&'t str, &'t str)]);
     let source_edges: &[&[(&str, &str)]] = &[
         &[("a", "b")],
         &[("a", "b"), ("b", "c")],
@@ -17419,7 +17420,7 @@ fn reanchor_pairs() -> Vec<Pair> {
         &[("a", "b"), ("b", "c"), ("a", "c")],
         &[("a", "a"), ("a", "b"), ("a", "c"), ("c", "b"), ("c", "c")],
     ];
-    let targets: &[(&[&str], &[(&str, &str)])] = &[
+    let targets: &[Target<'_>] = &[
         (&["a", "c"], &[]),
         (&["a", "c"], &[("a", "c")]),
         (&["a", "c"], &[("a", "a"), ("a", "c"), ("c", "c")]),

@@ -181,10 +181,12 @@ fn every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph() {
                 })
             })
             .collect();
-        running
-            .into_iter()
-            .map(|worker| worker.join().unwrap())
-            .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1))
+        let mut sum = (0usize, 0usize);
+        for worker in running {
+            let part = worker.join().unwrap();
+            sum = (sum.0 + part.0, sum.1 + part.1);
+        }
+        sum
     });
     println!(
         "{} lenses, {trees_passed} trees, {graphs_passed} graphs",

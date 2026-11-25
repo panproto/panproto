@@ -213,7 +213,7 @@ pub enum PutDomainError {
         /// The node.
         elem: ViewRef,
         /// The label of the dropped edge.
-        edge: SEdge,
+        edge: Box<SEdge>,
         /// The node's restored anchor.
         found: Name,
     },
@@ -241,13 +241,11 @@ pub(super) fn moved_residue(
             (edge.src, &src.anchor, &edge.label.src),
             (edge.tgt, &tgt.anchor, &edge.label.tgt),
         ] {
-            if view.nodes.contains_key(&node)
-                && !complement.dropped_nodes.contains_key(&node)
-                && found != endpoint
-            {
+            let kept = !complement.dropped_nodes.contains_key(&node);
+            if kept && view.nodes.contains_key(&node) && found != endpoint {
                 errors.push(PutDomainError::ResidueEndpointMoved {
                     elem: ViewRef::Node(node),
-                    edge: edge.label.clone(),
+                    edge: Box::new(edge.label.clone()),
                     found: found.clone(),
                 });
             }

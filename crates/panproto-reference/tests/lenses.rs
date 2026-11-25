@@ -105,7 +105,9 @@ fn put_domain_error_census_is_exactly_thirteen_variants_in_structural_order() {
         },
         PutDomainError::ResidueEndpointMoved {
             elem: node,
-            edge: panproto_reference::model::SEdge::new("a", "b", "prop", None),
+            edge: Box::new(panproto_reference::model::SEdge::new(
+                "a", "b", "prop", None,
+            )),
             found: "c".into(),
         },
     ];

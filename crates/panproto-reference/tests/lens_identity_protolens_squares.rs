@@ -442,7 +442,7 @@ fn assert_recursive_put_domain_refusals(
     );
     let moved = |src: &str| panproto_reference::lens::PutDomainError::ResidueEndpointMoved {
         elem: ViewRef::Node(1),
-        edge: SEdge::new(src, "m", "prop", Some("m")),
+        edge: Box::new(SEdge::new(src, "m", "prop", Some("m"))),
         found: "r".to_owned(),
     };
     assert_eq!(

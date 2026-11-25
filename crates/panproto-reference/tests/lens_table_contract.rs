@@ -1323,7 +1323,7 @@ fn put_domain_vocabulary_is_exactly_fourteen_variants() {
         },
         PutDomainError::ResidueEndpointMoved {
             elem: row,
-            edge: SEdge::new("a", "b", "fk", Some("b")),
+            edge: Box::new(SEdge::new("a", "b", "fk", Some("b"))),
             found: "c".to_owned(),
         },
     ];
