@@ -2,6 +2,38 @@
 
 All notable changes to panproto will be documented in this file.
 
+## [Unreleased]
+
+Breaking changes are described with their replacements in [Upgrade from 0.78 to 0.79](https://panproto.dev/book/how-to/upgrade-0.79.html).
+
+### Added
+
+- **Severed edges** (`panproto-inst`, `panproto-mig`): a migration may sever source edges. Get removes the subtree below an arc of a severed edge, contracts along none, and puts the subtree in the complement, so a populated field whose contents another field also uses can be dropped. `RestrictPlan::severs` reads the set. Migrations that sever no edge keep their serialized form and digests. ([#398](https://github.com/panproto/panproto/issues/398))
+
+- **Severed edges in every binding**: `severed` in migration documents, `MigrationBuilder.sever` in Python and TypeScript, and fields of the Swift and Haskell values. ([#398](https://github.com/panproto/panproto/issues/398))
+
+- **Composition of compiled migrations** (`panproto-mig`): `compose_compiled`, which C, WASM and TypeScript compose with.
+
+### Changed
+
+- **Composition is sequential get, or a refusal** (`panproto-mig`): `compose` and `compose_with_report` take the three schemas, and the composite has the get of the two migrations in sequence. Pairs for which no migration has it are refused with a `ComposeRefusal`. ([#398](https://github.com/panproto/panproto/issues/398))
+
+- **`remove_field` severs the edges into the field** (`panproto-lens`), and so do lenses from schema diffs and alignments where no contraction resolves. `drop_sort` contracts as before. ([#398](https://github.com/panproto/panproto/issues/398))
+
+- **The refusal of an unresolved contraction names severing** (`panproto-inst`): the message of `RestrictError::NoEdgeFound`.
+
+### Removed
+
+- `ComposeError::EdgeNotInDomain`, which nothing returned; the schema-less compositions of Swift (`Migration.composed(with:)`, `+`, `pipeline`, `isComposable`) and Haskell (`composeMigrationsPure`, the `Semigroup` instance, `pipeline`).
+
+### Fixed
+
+- **Composing two migrations brought back what the first dropped** (`panproto-mig`): an edge that a migration drops between two vertices it keeps was kept by the composite when the final schema had an edge of its kind and name. ([#398](https://github.com/panproto/panproto/issues/398))
+
+- **Composition in C and WASM lost coercions and resolvers' images** (`panproto-c`, `panproto-wasm`): the maps of the two handles were chained without their schemas.
+
+- **`invert` refuses a migration that severs an edge** (`panproto-mig`).
+
 ## [0.78.1] - 2026-11-25
 
 ### Added

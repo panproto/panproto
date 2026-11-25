@@ -642,7 +642,7 @@ fn exhaust(carrier: &Carrier<'_>) -> Census {
 fn the_composite_is_the_sequence_when_the_first_migration_drops_a_vertex() {
     let census = exhaust(&first_drops());
     assert_eq!(census.triples, 26_244);
-    assert_eq!(census.composed, 25_092);
+    assert_eq!(census.composed, 23_628);
 }
 
 #[test]
@@ -718,6 +718,36 @@ fn candidates(case: &Case, kept: &BTreeSet<Name>) -> Vec<CompiledMigration> {
     out
 }
 
+/// Every tree over `s` that is a path of at most `nodes` nodes.
+fn path_trees(s: &Schema, nodes: usize) -> Vec<WInstance> {
+    let mut labels: Vec<&Edge> = s.edges.keys().collect();
+    labels.sort();
+    let mut vertices: Vec<&Name> = s.vertices.keys().collect();
+    vertices.sort();
+    let mut out = Vec::new();
+    let mut grow: Vec<Grown> = vertices
+        .iter()
+        .map(|v| (vec![(*v).clone()], vec![]))
+        .collect();
+    while let Some((anchors, arcs)) = grow.pop() {
+        out.push(tree(&anchors, &arcs, false));
+        if anchors.len() == nodes {
+            continue;
+        }
+        let parent = u32::try_from(anchors.len() - 1).unwrap();
+        for label in labels
+            .iter()
+            .filter(|label| Some(&label.src) == anchors.last())
+        {
+            let (mut anchors, mut arcs) = (anchors.clone(), arcs.clone());
+            anchors.push(label.tgt.clone());
+            arcs.push((parent, parent + 1, (*label).clone()));
+            grow.push((anchors, arcs));
+        }
+    }
+    out
+}
+
 /// Every graph over `s` with one node at each vertex and at most one edge of
 /// each label.
 fn schema_graphs(s: &Schema) -> Vec<GInstance> {
@@ -786,12 +816,22 @@ fn a_refused_composite_is_the_get_of_no_migration() {
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     for carrier in [first_drops(), second_drops(), both_drop()] {
         let kept = names(carrier.second);
+        let mut wider: BTreeMap<BTreeSet<Edge>, (Vec<GInstance>, Vec<WInstance>)> = BTreeMap::new();
         carrier.each(|case, graphs, trees| {
             if let Some(Err(refusal)) = case.plans() {
-                let mut graphs = graphs.to_vec();
-                graphs.extend(schema_graphs(&case.s));
+                // A refusal below a cut shows on a tree with an arc above the
+                // cut and a contraction below it.
+                let (graphs, trees) = wider
+                    .entry(case.s.edges.keys().cloned().collect())
+                    .or_insert_with(|| {
+                        let mut graphs = graphs.to_vec();
+                        graphs.extend(schema_graphs(&case.s));
+                        let mut trees = trees.to_vec();
+                        trees.extend(path_trees(&case.s, 7));
+                        (graphs, trees)
+                    });
                 assert!(
-                    no_migration_is_the_sequence(case, &kept, &graphs, trees),
+                    no_migration_is_the_sequence(case, &kept, graphs, trees),
                     "{refusal}: some migration has the sequential get\n{case}"
                 );
                 *refused.entry(refusal_name(&refusal)).or_default() += 1;
@@ -800,7 +840,6 @@ fn a_refused_composite_is_the_get_of_no_migration() {
     }
     println!("{refused:?}");
     for reason in [
-        "SeveredContraction",
         "TwoRoutes",
         "UnresolvedBeforeDrop",
         "UnresolvedBecomesResolved",
@@ -896,6 +935,47 @@ fn unnamed_arcs_that_both_migrations_contract_below_one_vertex_are_refused() {
     let mut census = Census::default();
     check(&named, &schema_graphs(&named.s), &all, &mut census);
     assert_eq!(census.composed, 1);
+}
+
+/// `a` and `b` lead to `x` and `y` through `d`, which the first migration
+/// drops, and the second drops the edge from `a` to `x` that the first
+/// contracts to: every edge through `d` is on a walk that stays.
+#[test]
+fn a_contraction_whose_every_edge_is_on_a_walk_that_stays_is_refused() {
+    let e = |a, b| edge(a, b, None);
+    let same = |v: &'static str| (v, v);
+    let id = |x: Edge| (x.clone(), x);
+    let case = fixed(
+        [
+            (
+                &["a", "b", "d", "x", "y"],
+                &[e("a", "d"), e("b", "d"), e("d", "x"), e("d", "y")],
+            ),
+            (
+                &["a", "b", "x", "y"],
+                &[e("a", "x"), e("a", "y"), e("b", "x"), e("b", "y")],
+            ),
+            (
+                &["a", "b", "x", "y"],
+                &[e("a", "y"), e("b", "x"), e("b", "y")],
+            ),
+        ],
+        [
+            &[same("a"), same("b"), same("x"), same("y")],
+            &[same("a"), same("b"), same("x"), same("y")],
+        ],
+        [&[], &[id(e("a", "y")), id(e("b", "x")), id(e("b", "y"))]],
+    );
+    assert!(matches!(
+        case.plans(),
+        Some(Err(ComposeRefusal::SeveredContraction { .. }))
+    ));
+    assert!(no_migration_is_the_sequence(
+        &case,
+        &names(&["a", "b", "x", "y"]),
+        &schema_graphs(&case.s),
+        &[]
+    ));
 }
 
 /// A migration keeps every vertex whose name is an image, so none drops `b`

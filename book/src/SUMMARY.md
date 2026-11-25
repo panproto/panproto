@@ -23,6 +23,7 @@
   - [Swift](./how-to/install/swift.md)
   - [Verify a release artifact](./how-to/install/verify-artifacts.md)
 - [Upgrade from 0.77 to 0.78](./how-to/upgrade-0.78.md)
+- [Upgrade from 0.78 to 0.79](./how-to/upgrade-0.79.md)
 - [Define a schema](./how-to/define-schema/index.md)
   - [From the CLI](./how-to/define-schema/cli.md)
   - [From TypeScript](./how-to/define-schema/typescript.md)
