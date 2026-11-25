@@ -1183,18 +1183,20 @@ fn restore_with_plan(
         if complement.synthesized_nodes.contains_key(&id) {
             continue;
         }
-        let operations = graph_transform_trace(lens, &reference, id).ok().map(|trace| {
-            if let Some(node) = source.node_mut(id) {
-                crate::asymmetric::restore_traced_fields(
-                    node,
-                    shown,
-                    &trace,
-                    complement.original_extra_fields.contains_key(&id)
-                        || complement.identity.is_some(),
-                );
-            }
-            trace.operations
-        });
+        let operations = graph_transform_trace(lens, &reference, id)
+            .ok()
+            .map(|trace| {
+                if let Some(node) = source.node_mut(id) {
+                    crate::asymmetric::restore_traced_fields(
+                        node,
+                        shown,
+                        &trace,
+                        complement.original_extra_fields.contains_key(&id)
+                            || complement.identity.is_some(),
+                    );
+                }
+                trace.operations
+            });
         baseline.insert(id, operations);
     }
     invert_graph_child_scalars(&determined, &baseline, &mut source);

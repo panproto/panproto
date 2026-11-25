@@ -221,7 +221,6 @@ fn restrict_with_row_domain(
 struct TableRun<'a> {
     instance: &'a FInstance,
     plan: &'a RestrictPlan,
-    migration: &'a CompiledMigration,
     reverse: ReverseAnchors<'a>,
     /// The source schema's tables and their columns.
     source: &'a RelSchema,
@@ -238,7 +237,6 @@ impl<'a> TableRun<'a> {
         Self {
             instance,
             plan,
-            migration: plan.migration(),
             reverse: ReverseAnchors::for_tables(source, plan.migration()),
             source,
             complement,

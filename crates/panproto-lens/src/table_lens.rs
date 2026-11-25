@@ -15,12 +15,14 @@ use panproto_inst::{
     BoundaryProtocols, CellFate, CellPlan, CheckKind, EntityFunctor, FInstance, FieldTransform,
     IdAllocator, IdRange, IncompleteReason, InstError, KeyRefusal, PairResolution,
     PredicateRefusal, PutDomainError, RestrictError, RestrictPlan, Row, RowId, SchemaRef,
-    TableComplement, Value, ViewRef, Violation, functor_restrict_finite_with_plan, validate_table,
+    TableComplement, TableRefusal, Value, ViewRef, Violation, functor_restrict_finite_located,
+    functor_restrict_finite_with_plan, table_row_outcome, validate_table,
 };
 use panproto_schema::{ConstraintValue, Edge, Protocol, Schema};
 
 use crate::asymmetric::{
-    ComplementCompose, apply_inverse_transforms, propagate_view_edits_through_inverse, value_equiv,
+    ComplementCompose, TransformCoordinate, TransformTrace, apply_inverse_transforms,
+    propagate_field_differences, transformed_coordinates, value_equiv,
 };
 use crate::compose::{check_boundary, duplicate, tree_fusion};
 use crate::graph_lens::{GraphComposite, SequentialGraphLens};
@@ -1430,7 +1432,13 @@ fn restore_with_plan(
                     .is_some_and(|table| !lens.compiled.value_transforms(table).is_empty());
             if !inserted_through_inverses {
                 errors.extend(pull_changed_row(
-                    view, id, shown, functor, cells, trace, &mut source,
+                    view,
+                    id,
+                    shown,
+                    functor,
+                    cells,
+                    trace,
+                    &mut source,
                 ));
             }
         }
@@ -1919,21 +1927,13 @@ fn table_transform_trace(
 }
 
 /// The last operation of a trace to write or erase the field `key`.
-fn last_writer<'a>(
-    operations: &'a [FieldTransform],
-    key: &'a str,
-) -> Option<&'a FieldTransform> {
+fn last_writer<'a>(operations: &'a [FieldTransform], key: &str) -> Option<&'a FieldTransform> {
     let key_only = Row::from([(key.to_owned(), Value::Null)]);
     transformed_coordinates(operations, &key_only, &key_only)
         .into_iter()
         .rev()
         .find(|(coordinate, _)| *coordinate == TransformCoordinate::Field(key))
-        .map(|(_, transform)| {
-            operations
-                .iter()
-                .find(|operation| std::ptr::eq(*operation, transform))
-                .unwrap_or(transform)
-        })
+        .map(|(_, transform)| transform)
 }
 
 /// Whether the executed operations carry an edit of the field `key` back:
@@ -2068,11 +2068,9 @@ fn next_get_refusal(refusal: TableRefusal) -> PutDomainError {
                 message: other.to_string(),
             },
         },
-        RestrictError::AmbiguousChildField { field, .. } => {
-            PredicateRefusal::AmbiguousChildField {
-                field: field.clone(),
-            }
-        }
+        RestrictError::AmbiguousChildField { field, .. } => PredicateRefusal::AmbiguousChildField {
+            field: field.clone(),
+        },
         RestrictError::StructuralChildNotATree { field, .. } => {
             PredicateRefusal::StructuralChildNotATree {
                 field: field.clone(),

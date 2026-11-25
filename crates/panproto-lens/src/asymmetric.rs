@@ -1741,12 +1741,14 @@ pub(crate) fn replay_disagreements<'a>(
 ) -> Vec<PutDomainError> {
     let mut operations = baseline.unwrap_or_default().to_vec();
     operations.extend_from_slice(&replay.operations);
-    let mut coordinates: Vec<(TransformCoordinate<'_>, Option<&panproto_inst::FieldTransform>)> =
-        transformed_coordinates(&operations, &shown.extra_fields, &replay.fields)
-            .into_iter()
-            .rev()
-            .map(|(coordinate, transform)| (coordinate, Some(transform)))
-            .collect();
+    let mut coordinates: Vec<(
+        TransformCoordinate<'_>,
+        Option<&panproto_inst::FieldTransform>,
+    )> = transformed_coordinates(&operations, &shown.extra_fields, &replay.fields)
+        .into_iter()
+        .rev()
+        .map(|(coordinate, transform)| (coordinate, Some(transform)))
+        .collect();
     let keys: BTreeSet<&str> = shown
         .extra_fields
         .keys()
@@ -2050,11 +2052,11 @@ impl<'a> TransformCoordinate<'a> {
 }
 
 /// Coordinates whose presence or value a transform writes or erases.
-pub(crate) fn transformed_coordinates<'a>(
-    transforms: &'a [panproto_inst::FieldTransform],
-    view_fields: &'a HashMap<String, panproto_inst::value::Value>,
-    recomputed_fields: &'a HashMap<String, panproto_inst::value::Value>,
-) -> Vec<(TransformCoordinate<'a>, &'a panproto_inst::FieldTransform)> {
+pub(crate) fn transformed_coordinates<'c, 't: 'c>(
+    transforms: &'t [panproto_inst::FieldTransform],
+    view_fields: &'c HashMap<String, panproto_inst::value::Value>,
+    recomputed_fields: &'c HashMap<String, panproto_inst::value::Value>,
+) -> Vec<(TransformCoordinate<'c>, &'t panproto_inst::FieldTransform)> {
     use panproto_inst::FieldTransform;
 
     let mut coordinates = Vec::new();
@@ -2397,18 +2399,20 @@ fn reassemble(
         if complement.synthesized_nodes.contains(&id) {
             continue;
         }
-        let operations = tree_transform_trace(lens, &reference, id).ok().map(|trace| {
-            if let Some(node) = source.nodes.get_mut(&id) {
-                restore_traced_fields(
-                    node,
-                    shown,
-                    &trace,
-                    complement.original_extra_fields.contains_key(&id)
-                        || complement.identity.is_some(),
-                );
-            }
-            trace.operations
-        });
+        let operations = tree_transform_trace(lens, &reference, id)
+            .ok()
+            .map(|trace| {
+                if let Some(node) = source.nodes.get_mut(&id) {
+                    restore_traced_fields(
+                        node,
+                        shown,
+                        &trace,
+                        complement.original_extra_fields.contains_key(&id)
+                            || complement.identity.is_some(),
+                    );
+                }
+                trace.operations
+            });
         baseline.insert(id, operations);
     }
     invert_computations_on_child_scalars(view, &baseline, &mut source.nodes);
@@ -2894,7 +2898,7 @@ fn rebuild_source_arcs(
 /// it back, then `put`, which is exactly what the WASM `put_json` does)
 /// moves the value onto the child node, so the parent's `extra_fields`
 /// comes back empty and the child holds the *computed* value. Either way
-/// `propagate_view_edits_through_inverse` looks only at `extra_fields`,
+/// `propagate_field_differences` looks only at `extra_fields`,
 /// finds nothing to invert, and the computed value would survive into the
 /// reconstruction.
 ///
@@ -3047,18 +3051,12 @@ pub(crate) fn inverse_child_output<'a>(
 /// Transforms are processed in reverse of their forward order so that
 /// when multiple transforms chain (e.g. rename-then-compute) the later
 /// forward transform is undone first.
-pub(crate) fn propagate_view_edits_through_inverse(
-    node: &mut Node,
-    view_fields: &std::collections::HashMap<String, panproto_inst::value::Value>,
-    transforms: &[panproto_inst::FieldTransform],
-) {
-    propagate_field_differences(node, view_fields, transforms, None);
-}
-
-/// Pull back changed output coordinates while retaining every unchanged
-/// coordinate's exact baseline source, even when an inverse chooses another
-/// representative with the same forward image.
-fn propagate_field_differences(
+///
+/// With `baseline_fields`, the forward outputs of the baseline, only changed
+/// output coordinates are pulled back: every unchanged one retains its exact
+/// baseline source, even when an inverse chooses another representative with
+/// the same forward image.
+pub(crate) fn propagate_field_differences(
     node: &mut Node,
     view_fields: &HashMap<String, panproto_inst::value::Value>,
     transforms: &[panproto_inst::FieldTransform],
@@ -3156,10 +3154,11 @@ fn propagate_field_differences(
             // For an added key the snapshot remains authoritative: the key
             // is present exactly when the source already held it.
             FieldTransform::PathTransform { path, inner } if path.is_empty() => {
-                propagate_view_edits_through_inverse(
+                propagate_field_differences(
                     node,
                     view_fields,
                     std::slice::from_ref(inner),
+                    baseline_fields,
                 );
             }
             // DropField / KeepFields / Case / MapReferences / ComputeField
@@ -3316,7 +3315,7 @@ pub(crate) fn apply_inverse_transforms(
                 inverse,
                 ..
             } if node.extra_fields.contains_key(target_key) => {
-                // As in `propagate_view_edits_through_inverse`: the inverse
+                // As in `propagate_field_differences`: the inverse
                 // restores the source coordinate the forward expression
                 // read, and the computed key itself is not part of the
                 // source. Unlike that path there is no snapshot to fall

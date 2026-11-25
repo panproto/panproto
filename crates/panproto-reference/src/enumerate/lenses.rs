@@ -4805,9 +4805,11 @@ impl crate::restrict::ValueLayer for BoundedLensDropField {
             refusals: view
                 .fields
                 .contains_key(BOUNDED_LENS_FIELD)
-                .then(|| crate::restrict::PutFieldRefusal::TransformNotInvertible {
-                    field: BOUNDED_LENS_FIELD.to_owned(),
-                })
+                .then(
+                    || crate::restrict::PutFieldRefusal::TransformNotInvertible {
+                        field: BOUNDED_LENS_FIELD.to_owned(),
+                    },
+                )
                 .into_iter()
                 .collect(),
         }

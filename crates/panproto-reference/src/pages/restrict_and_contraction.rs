@@ -1153,10 +1153,7 @@ pub mod restrict {
     impl Restored {
         /// A restoration that refuses no coordinate.
         #[must_use]
-        pub const fn admitted(
-            fields: BTreeMap<String, Value>,
-            value: Option<Presence>,
-        ) -> Self {
+        pub const fn admitted(fields: BTreeMap<String, Value>, value: Option<Presence>) -> Self {
             Self {
                 fields,
                 value,

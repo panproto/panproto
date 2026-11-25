@@ -147,7 +147,9 @@ impl ValueLayer for SortCoercion {
         }
         let refused = |fields| Restored {
             fields,
-            value: original_value.cloned().unwrap_or_else(|| view.value.clone()),
+            value: original_value
+                .cloned()
+                .unwrap_or_else(|| view.value.clone()),
             refusals: vec![PutFieldRefusal::TransformNotInvertible {
                 field: VALUE_FIELD.to_owned(),
             }],
