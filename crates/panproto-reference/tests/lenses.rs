@@ -9,7 +9,7 @@ use panproto_reference::migration::Migration;
 use panproto_reference::model::{Fan, GEdge, Graph, Node, NodeShape, SEdge, Tree};
 use panproto_reference::restrict::{
     self, Complement, EdgeFate, EngineError, ErrorKey, LayerRefusal, NoValueLayer, Plan, PlanError,
-    PredicateRefusal, PutFieldRefusal, RestrictError, SynthKey, ValueLayer, ValueLayerSemantics,
+    PredicateRefusal, Restored, RestrictError, SynthKey, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::{HyperEdge, Schema};
 use panproto_reference::value::{Presence, Value};

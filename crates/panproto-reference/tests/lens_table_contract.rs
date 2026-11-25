@@ -20,7 +20,7 @@ use panproto_reference::pages::representation::canonical::{
 use panproto_reference::rel::{self, RelSchema};
 use panproto_reference::restrict::{
     EngineError, ErrorKey, LayerRefusal, NoValueLayer, PlanError, PredicateRefusal,
-    PutFieldRefusal, RestrictError, ValueLayer, ValueLayerSemantics,
+    PutFieldRefusal, Restored, RestrictError, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::{Key, KeyPart, KeyRole, KeyScope, Schema};
 use panproto_reference::table::{

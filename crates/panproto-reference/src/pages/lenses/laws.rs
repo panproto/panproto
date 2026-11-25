@@ -1836,7 +1836,7 @@ fn validation_neutral_graph_anchor(lens: &GraphLens<'_>, target: &str) -> bool {
 
 fn graph_node_restore_is_identity(lens: &GraphLens<'_>, candidate: &Node) -> bool {
     lens.vl.restore(candidate, None, None)
-        == Restored::admitted(candidate.fields.clone(), candidate.value.clone())
+        == crate::restrict::Restored::admitted(candidate.fields.clone(), candidate.value.clone())
 }
 
 fn graph_reserved_node_isolated(view: &Graph, complement: &Complement, id: u32) -> bool {
@@ -4473,7 +4473,7 @@ mod graph_basis_tests {
     use crate::pages::lenses::domain::PutDomainError;
     use crate::pages::lenses::graph::{GraphLens, LensError};
     use crate::restrict::{
-        Complement, LayerRefusal, NoValueLayer, PredicateRefusal, PutFieldRefusal, SynthKey,
+        Complement, LayerRefusal, NoValueLayer, PredicateRefusal, PutFieldRefusal, Restored, SynthKey,
         ValueLayer, ValueLayerSemantics, compile,
     };
     use crate::schema::{

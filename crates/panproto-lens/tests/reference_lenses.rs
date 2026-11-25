@@ -54,7 +54,7 @@ use panproto_reference::pages::representation::canonical::{
 };
 use panproto_reference::restrict::{
     Complement as RefComplement, EngineError, LayerRefusal, NoValueLayer, Plan, PlanError,
-    PredicateRefusal as RefPredicateRefusal, PutFieldRefusal, RestrictError as RefRestrictError,
+    PredicateRefusal as RefPredicateRefusal, PutFieldRefusal, Restored as RefRestored, RestrictError as RefRestrictError,
     SynthKey as RefSynthKey, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::Schema as RefSchema;
