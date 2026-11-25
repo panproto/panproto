@@ -39,7 +39,7 @@ pub use self::lens::{
     ProtolensError, SchemaPrecondition, SquareError, SquareResult, SquareRouteObservation,
     TableSquareObservation, TreeOperationalError, compose_complement, graph_lens_identity,
     graph_put_square, graph_square, protolens_instance, protolens_schema, put, table_put_square,
-    table_square, tree_check_put_domain, tree_get, tree_put,
+    table_square, tree_check_put_domain, tree_component_view, tree_get, tree_put,
 };
 pub use self::path::{
     FusionCandidate, FusionCondition, FusionDecision, FusionInputs, FusionNormalizationError,
@@ -51,4 +51,3 @@ pub use self::path::{
     put_path,
 };
 pub use self::table::{TableLens, get};
-pub use self::tree::tree_component_view;
