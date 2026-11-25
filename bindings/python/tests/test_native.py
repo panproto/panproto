@@ -815,9 +815,8 @@ class TestProtolensChain:
     def _assert_rename_then_compute(cls, chain: panproto.ProtolensChain) -> None:
         """The rename is one stage and the compute, which reads the renamed
         field, is the next, so the compute is never moved ahead of the
-        rename. The two stages are two normal-form groups, which one
-        ``Lens`` cannot hold: ``instantiate`` refuses the path rather than
-        fusing it."""
+        rename. No one migration composes the two, so the lens has two
+        stages."""
         stages = [obj(stage) for stage in arr(obj(json.loads(chain.to_json()))["stages"])]
         layout = [
             (
@@ -827,11 +826,21 @@ class TestProtolensChain:
             for stage in stages
         ]
         assert layout == [(["rename_edge_count_amount"], []), ([], ["r:body"])]
-        proto, schema, _instance = cls._value_transform_context()
-        with pytest.raises(
-            panproto.LensError, match="lens path has 2 normal-form groups; one is required"
-        ):
-            chain.instantiate(schema, proto)
+        proto, schema, instance = cls._value_transform_context()
+        lens = chain.instantiate(schema, proto)
+        assert lens.stage_count == 2
+        view, complement = lens.get(instance)
+        shown = obj(json.loads(view.to_json()))
+        assert (shown["amount"], shown["derived"]) == (5, 6)
+        assert len(arr(complement.to_dict()["stages"])) == 2
+        assert lens.put(view, complement).to_json() == instance.to_json()
+        restored = json.loads(lens.put_json(view.to_json(), complement))
+        assert restored == json.loads(instance.to_json())
+        lens.check_laws(instance)
+        renamed = cls._rename_then_compute_sources()[0]
+        other = panproto.ProtolensChain.from_dsl_json(renamed, "r:body").instantiate(schema, proto)
+        with pytest.raises(panproto.LensError, match="path complement has 2 entries"):
+            other.put(view, complement)
 
     def test_mixed_dsl_preserves_transform_order(self) -> None:
         _rename, _compute, mixed = self._rename_then_compute_sources()
@@ -907,7 +916,7 @@ class TestMigration:
         assert compiled is not None
 
     def test_compose_migrations(self) -> None:
-        proto = panproto.Protocol({"name": "mig-compose", "obj_kinds": ["object"]})
+        proto = panproto.get_builtin_protocol("atproto")
 
         def single(vertex: str) -> panproto.Schema:
             builder = proto.schema()
@@ -1034,9 +1043,7 @@ class TestSeveredEdges:
         old_edges = [key(edge) for edge in old.edges]
         document: dict[str, object] = {
             "vertex_map": {v.id: v.id for v in new.vertices if v.id in kept},
-            "edge_map": [
-                [key(edge), key(edge)] for edge in new.edges if key(edge) in old_edges
-            ],
+            "edge_map": [[key(edge), key(edge)] for edge in new.edges if key(edge) in old_edges],
             "hyper_edge_map": {},
             "label_map": [],
             "resolver": [],
@@ -1051,9 +1058,7 @@ class TestSeveredEdges:
                 for edge in new.edges
                 if (edge.src, edge.tgt) == (self.BODY, f"{self.BODY}.tags")
             ]
-        return panproto.compile_migration(
-            panproto.Migration.from_dict(document), new, old
-        )
+        return panproto.compile_migration(panproto.Migration.from_dict(document), new, old)
 
     RECORDS = (
         {"text": "hi", "author": {"name": "a"}, "tags": []},
