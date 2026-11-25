@@ -445,10 +445,11 @@ pub enum ComposeRefusal {
     },
 
     /// The first migration refuses every instance that realizes a contraction
-    /// pair, and the second drops an end of the pair.
+    /// pair, and the second drops an end of the pair, or removes an arc above
+    /// it.
     #[error(
         "the first migration does not resolve the contraction of `{src}` to `{tgt}`, and the \
-         second drops an end of it"
+         second drops an end of it or removes an arc above it"
     )]
     UnresolvedBeforeDrop {
         /// The vertex the pair starts at.
@@ -520,8 +521,9 @@ pub enum ComposeRefusal {
         edge: Box<panproto_schema::Edge>,
     },
 
-    /// The second migration merges two columns in the opposite order.
-    #[error("the columns of `{vertex}` that land on {edge:?} are merged in the opposite order")]
+    /// Two columns land on one column, and the cell that wins in sequence is
+    /// not the one that wins along one migration.
+    #[error("the columns of `{vertex}` that land on {edge:?} are merged in another order")]
     MergedColumns {
         /// The vertex the columns belong to.
         vertex: String,
@@ -559,6 +561,14 @@ pub enum ComposeRefusal {
         hyper_edge: String,
     },
 
+    /// A migration retargets the fans of a hyper-edge, and an edge is severed:
+    /// a tree may lose children of a fan that the vertices keep.
+    #[error("fans of `{hyper_edge}` are retargeted, and an edge is severed")]
+    FanBelowCut {
+        /// The hyper-edge.
+        hyper_edge: String,
+    },
+
     /// Fans of one hyper-edge with the same surviving labels are sent to
     /// different fans.
     #[error("fans of `{hyper_edge}` with the same surviving labels are sent to different fans")]
@@ -568,8 +578,12 @@ pub enum ComposeRefusal {
     },
 
     /// The first migration coerces the values of a vertex that the second
-    /// drops, so it refuses instances the composite would accept.
-    #[error("the first migration coerces the values of `{vertex}`, which the second drops")]
+    /// drops, or removes an arc above, so it refuses instances the composite
+    /// would accept.
+    #[error(
+        "the first migration coerces the values of `{vertex}`, which the second drops or removes \
+         an arc above"
+    )]
     CoercionBeforeDrop {
         /// The vertex.
         vertex: String,

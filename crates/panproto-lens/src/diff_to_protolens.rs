@@ -26,7 +26,7 @@ use crate::error::LensError;
 use crate::protolens::{
     Protolens, ProtolensChain, apply_add_edge_to_schema, apply_add_schema_vertex_record,
     apply_change_schema_vertex_kind, apply_drop_edge_from_schema, apply_drop_schema_vertex,
-    elementary, rebuild_indices, same_vertex_namespace_metadata,
+    elementary, rebuild_indices, same_vertex_namespace_metadata, sever_unresolved_drops,
 };
 
 /// A kind change for a single vertex.
@@ -65,7 +65,9 @@ pub struct DiffSpec {
 ///
 /// Each element of the diff maps to one or more elementary protolenses.
 /// Ordering: drops (edges then vertices) followed by renames followed by
-/// adds (vertices then edges).
+/// adds (vertices then edges). An edge into a dropped vertex is severed exactly
+/// when no contraction through it resolves in the new schema, so a record of
+/// the old schema loses what lies below the edge, which the complement keeps.
 ///
 /// # Errors
 ///
@@ -181,7 +183,8 @@ fn diff_to_protolens_with_defaults(
 
     validate_exact_target(diff, old_schema, new_schema)?;
 
-    Ok(ProtolensChain::new(steps))
+    // The transforms of a diff read no protocol.
+    sever_unresolved_drops(ProtolensChain::new(steps), old_schema, &Protocol::default())
 }
 
 /// Apply the supported structural operations with the same implementation used

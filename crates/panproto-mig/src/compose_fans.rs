@@ -72,6 +72,11 @@ pub fn compose_fans(
             }
             continue;
         }
+        if !structure.severed.is_empty() {
+            return Err(ComposeRefusal::FanBelowCut {
+                hyper_edge: id.to_string(),
+            });
+        }
         let all: Vec<(&Name, &Name)> = labels.into_iter().collect();
         let mut outcomes: BTreeMap<Vec<Name>, Outcome> = BTreeMap::new();
         for mask in 1u32..1 << all.len() {

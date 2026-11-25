@@ -46,7 +46,7 @@
 //! - [`vertical_compose`]: `(η, θ) ↦ λS. compose(η(S), θ(G(S)))`
 //! - [`horizontal_compose`]: `(η, θ) ↦ λS. η(S) applied in parallel with θ(S)`
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use panproto_gat::{Name, Operation, Sort, Theory, TheoryEndofunctor, TheoryTransform};
@@ -69,6 +69,19 @@ fn name_arc_clone(n: &Name) -> Arc<str> {
     Arc::clone(&n.0)
 }
 
+/// The edges into a dropped sort that a lens severs.
+///
+/// A lens that drops a vertex contracts across it: what lies below it and
+/// survives is joined to the nearest surviving ancestor. A lens that severs an
+/// edge into the vertex drops what lies below the edge instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeveredEdges {
+    /// Every edge into a vertex of the sort.
+    All,
+    /// These edges of the source schema, as far as it has them.
+    These(Vec<Edge>),
+}
+
 /// How the complement type depends on the schema at instantiation time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -79,6 +92,14 @@ pub enum ComplementConstructor {
     DroppedSortData {
         /// The sort whose data is captured.
         sort: Name,
+    },
+    /// Complement captures dropped sort data, together with everything below
+    /// the edges into the sort that the lens severs.
+    SeveredSortData {
+        /// The sort whose data is captured.
+        sort: Name,
+        /// Which edges into it the lens severs.
+        edges: SeveredEdges,
     },
     /// Complement captures dropped edge data.
     DroppedOpData {
@@ -284,11 +305,10 @@ impl Protolens {
             apply_theory_transform_to_schema(&self.target.transform, schema, protocol)?;
 
         // 3. Compute the migration from F(S) to G(S)
-        let compiled = compute_migration_between(
-            &src_schema,
-            &tgt_schema,
-            &ExplicitVertexChanges::of(&self.target.transform),
-        );
+        let mut explicit = ExplicitVertexChanges::of(&self.target.transform);
+        let severed = severed_edges(&self.complement_constructor, &src_schema);
+        explicit.dropped.extend(severed.keys().cloned());
+        let compiled = compute_migration_between(&src_schema, &tgt_schema, &explicit, &severed);
 
         let mut lens = Lens {
             compiled,
@@ -1336,7 +1356,7 @@ pub mod elementary {
     use panproto_schema::Vertex;
     use std::sync::Arc;
 
-    use super::{ComplementConstructor, Protolens, name_arc_clone};
+    use super::{ComplementConstructor, Protolens, SeveredEdges, name_arc_clone};
 
     /// Short, lowercase slug for a [`panproto_gat::ValueKind`] used to
     /// disambiguate `sort_coerce` protolens names by target carrier.
@@ -1567,6 +1587,21 @@ pub mod elementary {
                 transform: TheoryTransform::DropSort(Arc::clone(&arc)),
             },
             complement_constructor: ComplementConstructor::DroppedSortData { sort: sort_name },
+        }
+    }
+
+    /// `η : Id ⟹ DropSort(τ)`, as [`drop_sort`], whose lenses sever the edges
+    /// into the vertices of `τ` rather than contract across them.
+    #[must_use]
+    pub fn remove_sort(sort_name: impl Into<Name>) -> Protolens {
+        let sort = sort_name.into();
+        Protolens {
+            name: Name::from(format!("remove_sort_{sort}")),
+            complement_constructor: ComplementConstructor::SeveredSortData {
+                sort: sort.clone(),
+                edges: SeveredEdges::All,
+            },
+            ..drop_sort(sort)
         }
     }
 
@@ -2255,13 +2290,15 @@ pub mod combinators {
         )])
     }
 
-    /// Remove a field (drop a sort and its incoming edges).
+    /// Remove a field: drop its sort and sever the edges into it.
     ///
-    /// The complement captures the dropped vertex data.
+    /// Everything below the field goes with it, also where the schema uses the
+    /// same vertices elsewhere, and the complement captures it, so `put`
+    /// restores it. [`elementary::drop_sort`] contracts across the sort
+    /// instead.
     #[must_use]
     pub fn remove_field(field: impl Into<Name>) -> ProtolensChain {
-        let field = field.into();
-        ProtolensChain::new(vec![elementary::drop_sort(field)])
+        ProtolensChain::new(vec![elementary::remove_sort(field)])
     }
 
     /// Add a field with a default value.
@@ -2453,17 +2490,214 @@ impl ExplicitVertexChanges {
     }
 }
 
+/// The vertices of `schema` that `constructor` removes by severing, each with
+/// the edges into it that are severed.
+fn severed_edges(
+    constructor: &ComplementConstructor,
+    schema: &Schema,
+) -> BTreeMap<Name, BTreeSet<Edge>> {
+    let mut severed = BTreeMap::new();
+    collect_severed_edges(constructor, schema, &mut severed);
+    severed
+}
+
+fn collect_severed_edges(
+    constructor: &ComplementConstructor,
+    schema: &Schema,
+    severed: &mut BTreeMap<Name, BTreeSet<Edge>>,
+) {
+    match constructor {
+        ComplementConstructor::SeveredSortData { sort, edges } => {
+            let vertices = schema
+                .vertices
+                .iter()
+                .filter(|(id, vertex)| *id == sort || vertex.kind == *sort)
+                .map(|(id, _)| id);
+            let into: Vec<&Edge> = match edges {
+                SeveredEdges::All => {
+                    let vertices: HashSet<&Name> = vertices.collect();
+                    for vertex in &vertices {
+                        severed.entry((*vertex).clone()).or_default();
+                    }
+                    schema
+                        .edges
+                        .keys()
+                        .filter(|edge| vertices.contains(&edge.tgt))
+                        .collect()
+                }
+                SeveredEdges::These(these) => these
+                    .iter()
+                    .filter(|edge| schema.edges.contains_key(*edge))
+                    .collect(),
+            };
+            for edge in into {
+                severed
+                    .entry(edge.tgt.clone())
+                    .or_default()
+                    .insert(edge.clone());
+            }
+        }
+        ComplementConstructor::Composite(parts) => {
+            for part in parts {
+                collect_severed_edges(part, schema, severed);
+            }
+        }
+        ComplementConstructor::Scoped { inner, .. } => {
+            collect_severed_edges(inner, schema, severed);
+        }
+        _ => {}
+    }
+}
+
+/// `chain` with the edges into the vertices it drops severed, exactly where no
+/// contraction through them resolves in its target.
+///
+/// A vertex that the chain drops leaves what lies below it to contraction. An
+/// edge into it lies on the walks of some contraction pairs; when the target
+/// determines an edge for none of them, contraction along the edge refuses
+/// every instance it runs on, and the edge is severed instead. Where the target
+/// determines one, as after a hoist, the chain contracts.
+///
+/// # Errors
+///
+/// The errors of evaluating the chain's transforms at `src`.
+pub(crate) fn sever_unresolved_drops(
+    mut chain: ProtolensChain,
+    src: &Schema,
+    protocol: &Protocol,
+) -> Result<ProtolensChain, LensError> {
+    let drops = |step: &Protolens| {
+        matches!(
+            step.complement_constructor,
+            ComplementConstructor::DroppedSortData { .. }
+        )
+    };
+    if !chain.steps.iter().any(drops) {
+        return Ok(chain);
+    }
+    let transforms: Vec<&TheoryTransform> =
+        chain.steps.iter().map(|s| &s.target.transform).collect();
+    let transform = compose_balanced(&transforms);
+    let tgt = apply_theory_transform_to_schema(&transform, src, protocol)?;
+    let migration = compute_migration_between(
+        src,
+        &tgt,
+        &ExplicitVertexChanges::of(&transform),
+        &BTreeMap::new(),
+    );
+    let Ok(plan) = panproto_inst::ContractionPlan::compile(src, &tgt, &migration) else {
+        return Ok(chain);
+    };
+    let mut through: BTreeSet<&Edge> = BTreeSet::new();
+    let mut resolved: BTreeSet<&Edge> = BTreeSet::new();
+    for pair in plan.pairs.values() {
+        through.extend(&pair.region);
+        if !matches!(
+            pair.resolution,
+            panproto_inst::PairResolution::Unresolved(_)
+        ) {
+            resolved.extend(&pair.region);
+        }
+    }
+    let removed = |vertex: &Name| {
+        let image = migration.vertex_remap.get(vertex).unwrap_or(vertex);
+        !migration.surviving_verts.contains(image)
+    };
+    let severed: Vec<Edge> = through
+        .difference(&resolved)
+        .filter(|edge| removed(&edge.tgt))
+        .map(|edge| (*edge).clone())
+        .collect();
+    if severed.is_empty() {
+        return Ok(chain);
+    }
+    let first = chain.steps.iter().position(drops).unwrap_or_default();
+    let mut by_step: BTreeMap<usize, Vec<Edge>> = BTreeMap::new();
+    for edge in severed {
+        let step = chain
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.complement_constructor,
+                    ComplementConstructor::DroppedSortData { sort } if *sort == edge.tgt
+                )
+            })
+            .unwrap_or(first);
+        by_step.entry(step).or_default().push(edge);
+    }
+    for (step, edges) in by_step {
+        if let ComplementConstructor::DroppedSortData { sort } =
+            chain.steps[step].complement_constructor.clone()
+        {
+            chain.steps[step].complement_constructor = ComplementConstructor::SeveredSortData {
+                sort,
+                edges: SeveredEdges::These(edges),
+            };
+        }
+    }
+    Ok(chain)
+}
+
+/// The severed edges that decide something: those into a vertex that survives,
+/// and those on a walk between two surviving vertices whose inner vertices do
+/// not survive. Severing any other edge into a dropped vertex changes no view.
+fn deciding_severed_edges(
+    src: &Schema,
+    migration: &CompiledMigration,
+    severed: &BTreeMap<Name, BTreeSet<Edge>>,
+) -> BTreeSet<Edge> {
+    let survives = |vertex: &Name| {
+        let image = migration.vertex_remap.get(vertex).unwrap_or(vertex);
+        migration.surviving_verts.contains(image)
+    };
+    // The dropped vertices that a surviving vertex reaches through dropped
+    // ones (forward), and those that reach one.
+    let reached = |forward: bool| {
+        let mut reached: HashSet<&Name> = HashSet::new();
+        loop {
+            let before = reached.len();
+            for edge in src.edges.keys() {
+                let (near, far) = if forward {
+                    (&edge.src, &edge.tgt)
+                } else {
+                    (&edge.tgt, &edge.src)
+                };
+                if !survives(far) && (survives(near) || reached.contains(near)) {
+                    reached.insert(far);
+                }
+            }
+            if reached.len() == before {
+                return reached;
+            }
+        }
+    };
+    let (from_kept, to_kept) = (reached(true), reached(false));
+    severed
+        .values()
+        .flatten()
+        .filter(|edge| {
+            survives(&edge.tgt)
+                || ((survives(&edge.src) || from_kept.contains(&edge.src))
+                    && to_kept.contains(&edge.tgt))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Build a [`CompiledMigration`] between two schemas by comparing their
 /// structures.
 ///
 /// A source vertex absent from the target is read as renamed to the least
 /// target-only vertex of its kind not already taken, source vertices in id
 /// order, unless `explicit` records it as dropped or the candidate as added
-/// by exact id.
+/// by exact id. Of the edges `severed` names, the migration severs those that
+/// decide something, and none of them has an image.
 fn compute_migration_between(
     src: &Schema,
     tgt: &Schema,
     explicit: &ExplicitVertexChanges,
+    severed: &BTreeMap<Name, BTreeSet<Edge>>,
 ) -> CompiledMigration {
     let mut surviving_verts: HashSet<Name> = src
         .vertices
@@ -2552,7 +2786,7 @@ fn compute_migration_between(
     //
     // Endpoints are matched through `vertex_remap` so an edge whose
     // vertices were also renamed still pairs up.
-    let edge_remap = compute_edge_remap(src, tgt, &vertex_remap);
+    let mut edge_remap = compute_edge_remap(src, tgt, &vertex_remap);
 
     // A renamed edge survives; it just answers to a different name. Record
     // both spellings, mirroring how a renamed *vertex* is entered into
@@ -2570,7 +2804,8 @@ fn compute_migration_between(
     // target. This is the forward-eval side of `combinators::nest_field`.
     let expansion_path = compute_expansion_paths(src, tgt);
 
-    CompiledMigration {
+    edge_remap.retain(|edge, _| !severed.get(&edge.tgt).is_some_and(|s| s.contains(edge)));
+    let mut migration = CompiledMigration {
         surviving_verts: final_surviving,
         surviving_edges,
         vertex_remap,
@@ -2581,8 +2816,10 @@ fn compute_migration_between(
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path,
-        severed: std::collections::BTreeSet::new(),
-    }
+        severed: BTreeSet::new(),
+    };
+    migration.severed = deciding_severed_edges(src, &migration, severed);
+    migration
 }
 
 /// Pair each source edge that vanished from the target with the target

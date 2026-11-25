@@ -232,7 +232,7 @@ pub fn compose_with_report(
 
     let mut report = ComposeReport::default();
     report_dropped(&first, &second, &structure, m1, &mut report);
-    let (hyper_edge_map, label_map) = compose_labels(m1, m2, &mut report);
+    let (hyper_edge_map, label_map) = compose_labels(m1, m2, s, &mut report);
 
     let composed = Migration {
         vertex_map: structure.vertices.clone().into_iter().collect(),
@@ -368,12 +368,13 @@ fn report_dropped(
 }
 
 /// The hyper-edge map and the label map of the composite. A hyper-edge is
-/// mapped when both migrations map it, and a label of a mapped hyper-edge is
-/// renamed by both.
+/// mapped when both migrations map it, and a label of a mapped hyper-edge of
+/// `s` is renamed by both.
 #[allow(clippy::type_complexity)]
 fn compose_labels(
     m1: &Migration,
     m2: &Migration,
+    s: &Schema,
     report: &mut ComposeReport,
 ) -> (HashMap<Name, Name>, HashMap<(Name, Name), Name>) {
     let mut hyper_edge_map = HashMap::new();
@@ -392,12 +393,13 @@ fn compose_labels(
             .filter(|(hyper_edge, _)| hyper_edge == source)
             .map(|(_, label)| label)
             .collect();
+        let signature = s.hyper_edges.get(source).map(|h| &h.signature);
         renamed.extend(
             m2.label_map
                 .keys()
                 .filter(|(hyper_edge, label)| {
                     hyper_edge == middle
-                        && !m1.label_map.contains_key(&(source.clone(), label.clone()))
+                        && signature.is_some_and(|labels| labels.contains_key(label))
                 })
                 .map(|(_, label)| label),
         );
@@ -463,7 +465,8 @@ fn stage_coercion(stage: &Stage<'_>, vertex: &Name) -> Option<CoercionSpec> {
         })
 }
 
-/// Refuse a first stage that computes values at a vertex the second drops.
+/// Refuse a first stage that computes values at a vertex the second drops, or
+/// removes an arc above.
 fn refuse_coercion_before_drop(
     first: &Stage<'_>,
     structure: &Structure,
@@ -478,7 +481,9 @@ fn refuse_coercion_before_drop(
     vertices.sort_unstable();
     vertices
         .into_iter()
-        .find(|vertex| !structure.vertices.contains_key(*vertex))
+        .find(|vertex| {
+            !structure.vertices.contains_key(*vertex) || structure.below_cuts.contains(*vertex)
+        })
         .map_or(Ok(()), |vertex| {
             Err(ComposeRefusal::CoercionBeforeDrop {
                 vertex: vertex.to_string(),
@@ -917,7 +922,7 @@ mod tests {
 
     #[test]
     fn compose_rejects_domain_mismatch() {
-        let s = schema(&[], &[]);
+        let s = schema(&["a"], &[]);
         // m1: G1 -> G2, m2: G2b -> G3 with G2 != G2b.
         let mut m1 = Migration::empty();
         m1.domain = Some(Name::from("G1"));

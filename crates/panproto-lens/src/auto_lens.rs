@@ -1314,7 +1314,8 @@ pub fn protolens_from_alignment_mode(
 /// dropped concretely, as [`SourceRestriction`] describes, after the
 /// factorization's kind-level drops and before its renames. The instantiated
 /// target schema thus equals the requested target up to the alignment's
-/// renaming of the vertices and edges it maps.
+/// renaming of the vertices and edges it maps. An edge into a dropped vertex is
+/// severed exactly when no contraction through it resolves in that target.
 fn protolens_from_alignment_mode_with_defaults(
     alignment: &FoundMorphism,
     src: &Schema,
@@ -1367,7 +1368,12 @@ fn protolens_from_alignment_mode_with_defaults(
     }
     steps.extend(target_extension_steps(alignment, src, tgt, defaults));
 
-    Ok(ProtolensChain::new(steps))
+    // The structural transforms of an alignment read no protocol.
+    crate::protolens::sever_unresolved_drops(
+        ProtolensChain::new(steps),
+        src,
+        &panproto_schema::Protocol::default(),
+    )
 }
 
 /// The part of a source schema that survives into an auto-generated target.

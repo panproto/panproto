@@ -24,6 +24,7 @@ pub fn complement_cost(complement: &ComplementConstructor) -> f64 {
     match complement {
         ComplementConstructor::Empty => 0.0,
         ComplementConstructor::DroppedSortData { .. }
+        | ComplementConstructor::SeveredSortData { .. }
         | ComplementConstructor::DroppedOpData { .. }
         | ComplementConstructor::DroppedEdge { .. }
         // An enrichment fibre captures all per-vertex sort entries it

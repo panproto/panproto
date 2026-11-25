@@ -2,13 +2,15 @@
 //!
 //! Split out of the monolithic api.rs into a domain module.
 
+use std::sync::Arc;
+
 use panproto_core::{
     check,
-    inst::{self, WInstance},
+    inst::{self, CompiledMigration, WInstance, identity::schema_digest},
     lens::{self},
     mig::{self, Migration},
     protocols,
-    schema::{self, SchemaBuilder},
+    schema::{self, Schema, SchemaBuilder},
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -18,7 +20,7 @@ use crate::slab::{self, Resource};
 
 use super::BuildOp;
 use super::helpers::{
-    SchemaDiff, SerializableValidationError, build_theory_registry, compose_compiled, compute_diff,
+    SchemaDiff, SerializableValidationError, build_theory_registry, compute_diff,
     extract_migration_owned, extract_migration_ref,
 };
 
@@ -922,22 +924,58 @@ fn find_root(
 
 /// Compose two compiled migrations into a single migration.
 ///
-/// Returns a handle to the composed compiled migration.
+/// Both handles carry their schemas, and the target schema of `m1` is the
+/// source schema of `m2`. Returns a handle to the composite, which carries the
+/// source schema of `m1` and the target schema of `m2`: `get` along it is
+/// `get` along `m1` and then `m2`, up to the ids of the edges it contracts to.
 ///
 /// # Errors
 ///
-/// Returns `JsError` if either handle is invalid or composition fails.
+/// Returns `JsError` if either handle is invalid or carries no schemas, if the
+/// schemas do not meet, or if the two in sequence are not one migration.
 #[wasm_bindgen]
 pub fn compose_migrations(m1: u32, m2: u32) -> Result<u32, JsError> {
-    let (compiled1, compiled2) = slab::with_two_resources(m1, m2, |r1, r2| {
-        let c1 = slab::as_migration(r1)?;
-        let c2 = slab::as_migration(r2)?;
-        Ok((c1.clone(), c2.clone()))
+    let composed = slab::with_two_resources(m1, m2, |r1, r2| {
+        let (c1, source, left) = with_schemas(r1)?;
+        let (c2, right, target) = with_schemas(r2)?;
+        let failed = |reason: String| WasmError::ComposeFailed { reason };
+        if schema_digest(left) != schema_digest(right) {
+            return Err(failed(
+                "the target schema of the first migration is not the source schema of the second"
+                    .to_owned(),
+            ));
+        }
+        let compiled = mig::compose_compiled(c1, c2, source, left, target)
+            .map_err(|e| failed(e.to_string()))?;
+        Ok(Resource::MigrationWithSchemas {
+            compiled,
+            src_schema: Arc::clone(source),
+            tgt_schema: Arc::clone(target),
+        })
     })?;
-
-    let composed = compose_compiled(&compiled1, &compiled2);
-    Ok(slab::alloc(Resource::Migration(composed)))
+    Ok(slab::alloc(composed))
 }
+
+/// A migration with the two schemas its handle carries.
+fn with_schemas(resource: &Resource) -> Result<CarriedMigration<'_>, WasmError> {
+    match resource {
+        Resource::MigrationWithSchemas {
+            compiled,
+            src_schema,
+            tgt_schema,
+        } => Ok((compiled, src_schema, tgt_schema)),
+        other => {
+            slab::as_migration(other)?;
+            Err(WasmError::ComposeFailed {
+                reason: "the migration handle carries no schemas, which composition needs"
+                    .to_owned(),
+            })
+        }
+    }
+}
+
+/// A compiled migration with its source and target schemas.
+type CarriedMigration<'r> = (&'r CompiledMigration, &'r Arc<Schema>, &'r Arc<Schema>);
 
 /// Diff two schemas, returning a `MessagePack`-encoded diff report.
 ///

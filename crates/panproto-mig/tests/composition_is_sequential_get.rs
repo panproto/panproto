@@ -65,6 +65,40 @@ struct Case {
     m2: Migration,
 }
 
+fn show(edge: &Edge) -> String {
+    format!(
+        "{}-{}->{}",
+        edge.src,
+        edge.name.as_deref().unwrap_or("_"),
+        edge.tgt
+    )
+}
+
+impl std::fmt::Display for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (name, schema) in [("S", &self.s), ("T", &self.t), ("U", &self.u)] {
+            let mut vertices: Vec<&Name> = schema.vertices.keys().collect();
+            vertices.sort();
+            let mut edges: Vec<String> = schema.edges.keys().map(show).collect();
+            edges.sort();
+            writeln!(f, "{name}: {vertices:?} {edges:?}")?;
+        }
+        for (name, m) in [("m1", &self.m1), ("m2", &self.m2)] {
+            let vertices: BTreeMap<&Name, &Name> = m.vertex_map.iter().collect();
+            let mut edges: Vec<(String, String)> =
+                m.edge_map.iter().map(|(e, i)| (show(e), show(i))).collect();
+            edges.sort();
+            let resolver: Vec<String> = m.resolver.values().map(show).collect();
+            let severed: Vec<String> = m.severed.iter().map(show).collect();
+            writeln!(
+                f,
+                "{name}: {vertices:?} edges {edges:?} resolver {resolver:?} severed {severed:?}"
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// The plans of a triple: the two steps, and the composite.
 struct Plans {
     first: RestrictPlan,
@@ -103,15 +137,15 @@ impl Case {
     }
 }
 
-/// A view graph modulo synthesis keys: the nodes, the edges with a source id,
-/// and the synthesized edges without one.
+/// A view graph modulo synthesis keys: the nodes, the kept edges under their
+/// ids, and the synthesized edges without theirs.
 type GraphView = (
     BTreeMap<u32, Name>,
     BTreeMap<EdgeId, GEdge>,
     Vec<(u32, u32, Edge, Option<u32>)>,
 );
 
-fn graph_view(source: &GInstance, view: &GInstance) -> GraphView {
+fn graph_view(synthesized_ids: &BTreeSet<EdgeId>, view: &GInstance) -> GraphView {
     let nodes = view
         .nodes()
         .iter()
@@ -120,10 +154,10 @@ fn graph_view(source: &GInstance, view: &GInstance) -> GraphView {
     let mut kept = BTreeMap::new();
     let mut synthesized = Vec::new();
     for (id, edge) in view.edges_sorted() {
-        if source.edge(id).is_some() {
-            kept.insert(id, edge.clone());
-        } else {
+        if synthesized_ids.contains(&id) {
             synthesized.push((edge.src, edge.tgt, edge.edge.clone(), edge.position));
+        } else {
+            kept.insert(id, edge.clone());
         }
     }
     synthesized.sort();
@@ -135,14 +169,24 @@ fn sequential_graph(
     second: &RestrictPlan,
     g: &GInstance,
 ) -> Option<GraphView> {
-    let (middle, _) = graph_restrict_with_plan(g, first).ok()?;
-    let (view, _) = graph_restrict_with_plan(&middle, second).ok()?;
-    Some(graph_view(g, &view))
+    // An edge the first step synthesizes and the second keeps holds its id; the
+    // second step may give an edge it synthesizes the id of an edge of `g` that
+    // the first step dropped.
+    let (middle, residue) = graph_restrict_with_plan(g, first).ok()?;
+    let (view, last) = graph_restrict_with_plan(&middle, second).ok()?;
+    let synthesized = residue
+        .synthesized_edges
+        .keys()
+        .chain(last.synthesized_edges.keys())
+        .copied()
+        .collect();
+    Some(graph_view(&synthesized, &view))
 }
 
 fn single_graph(plan: &RestrictPlan, g: &GInstance) -> Option<GraphView> {
-    let (view, _) = graph_restrict_with_plan(g, plan).ok()?;
-    Some(graph_view(g, &view))
+    let (view, residue) = graph_restrict_with_plan(g, plan).ok()?;
+    let synthesized = residue.synthesized_edges.keys().copied().collect();
+    Some(graph_view(&synthesized, &view))
 }
 
 /// A view tree up to the order of siblings on differently labelled arcs one of
@@ -449,9 +493,7 @@ fn check(case: &Case, graphs: &[GInstance], trees: &[WInstance], census: &mut Ce
                 census.defined += usize::from(single.is_some());
                 assert!(
                     sequential == single,
-                    "graph {g:?}\nm1 {:#?}\nm2 {:#?}\nsequential {sequential:#?}\nsingle {single:#?}",
-                    case.m1,
-                    case.m2
+                    "{case}\ngraph {g:?}\nsequential {sequential:?}\nsingle {single:?}"
                 );
             }
             for tree in trees {
@@ -461,9 +503,16 @@ fn check(case: &Case, graphs: &[GInstance], trees: &[WInstance], census: &mut Ce
                 census.defined += usize::from(single.is_some());
                 assert!(
                     sequential == single,
-                    "tree {tree:?}\nm1 {:#?}\nm2 {:#?}\nsequential {sequential:#?}\nsingle {single:#?}",
-                    case.m1,
-                    case.m2
+                    "{case}\ntree {:?} {:?} root {}\nsequential {sequential:?}\nsingle {single:?}",
+                    tree.nodes
+                        .values()
+                        .map(|n| (n.id, &n.anchor))
+                        .collect::<Vec<_>>(),
+                    tree.arcs
+                        .iter()
+                        .map(|(p, c, e)| (*p, show(e), *c))
+                        .collect::<Vec<_>>(),
+                    tree.root
                 );
             }
         }
@@ -669,6 +718,32 @@ fn candidates(case: &Case, kept: &BTreeSet<Name>) -> Vec<CompiledMigration> {
     out
 }
 
+/// Every graph over `s` with one node at each vertex and at most one edge of
+/// each label.
+fn schema_graphs(s: &Schema) -> Vec<GInstance> {
+    let mut vertices: Vec<&Name> = s.vertices.keys().collect();
+    vertices.sort();
+    let at = |vertex: &Name| {
+        let index = vertices
+            .iter()
+            .position(|v| *v == vertex)
+            .expect("a vertex");
+        u32::try_from(index).unwrap()
+    };
+    let mut edges: Vec<Edge> = s.edges.keys().cloned().collect();
+    edges.sort();
+    powerset(&edges)
+        .into_iter()
+        .map(|chosen| {
+            let placed: Vec<(u32, u32, Edge)> = chosen
+                .into_iter()
+                .map(|e| (at(&e.src), at(&e.tgt), e))
+                .collect();
+            graph(&vertices, &placed)
+        })
+        .collect()
+}
+
 /// Whether no migration has the sequential get of `case` on `graphs`.
 fn no_migration_is_the_sequence(
     case: &Case,
@@ -713,11 +788,11 @@ fn a_refused_composite_is_the_get_of_no_migration() {
         let kept = names(carrier.second);
         carrier.each(|case, graphs, trees| {
             if let Some(Err(refusal)) = case.plans() {
+                let mut graphs = graphs.to_vec();
+                graphs.extend(schema_graphs(&case.s));
                 assert!(
-                    no_migration_is_the_sequence(case, &kept, graphs, trees),
-                    "{refusal}: some migration has the sequential get\n{:#?}\n{:#?}",
-                    case.m1,
-                    case.m2
+                    no_migration_is_the_sequence(case, &kept, &graphs, trees),
+                    "{refusal}: some migration has the sequential get\n{case}"
                 );
                 *refused.entry(refusal_name(&refusal)).or_default() += 1;
             }
@@ -732,6 +807,185 @@ fn a_refused_composite_is_the_get_of_no_migration() {
     ] {
         assert!(refused.contains_key(reason), "{reason} is never refused");
     }
+}
+
+fn fixed(
+    schemas: [(&[&str], &[Edge]); 3],
+    kept: [&[(&str, &str)]; 2],
+    maps: [&[(Edge, Edge)]; 2],
+) -> Case {
+    let [s, t, u] =
+        schemas.map(|(vertices, edges)| over(&names(vertices), &edges.iter().cloned().collect()));
+    let [m1, m2] = [0, 1].map(|i| Migration {
+        vertex_map: kept[i]
+            .iter()
+            .map(|(a, b)| (Name::from(*a), Name::from(*b)))
+            .collect(),
+        edge_map: maps[i].iter().cloned().collect(),
+        ..Migration::empty()
+    });
+    Case { s, t, u, m1, m2 }
+}
+
+/// `x -> d -> y` and `x -> q -> z`, where the first migration drops `d` and
+/// the second drops `q`: in sequence the arc to `y` comes before the arc to
+/// `z`, whatever their ids.
+#[test]
+fn unnamed_arcs_that_both_migrations_contract_below_one_vertex_are_refused() {
+    let e = |a, b| edge(a, b, None);
+    let same = |v: &'static str| (v, v);
+    let case = fixed(
+        [
+            (
+                &["d", "q", "x", "y", "z"],
+                &[e("x", "d"), e("d", "y"), e("x", "q"), e("q", "z")],
+            ),
+            (
+                &["q", "x", "y", "z"],
+                &[e("x", "y"), e("x", "q"), e("q", "z")],
+            ),
+            (&["x", "y", "z"], &[e("x", "y"), e("x", "z")]),
+        ],
+        [
+            &[same("q"), same("x"), same("y"), same("z")],
+            &[same("x"), same("y"), same("z")],
+        ],
+        [
+            &[(e("x", "q"), e("x", "q")), (e("q", "z"), e("q", "z"))],
+            &[(e("x", "y"), e("x", "y"))],
+        ],
+    );
+    assert!(matches!(
+        case.plans(),
+        Some(Err(ComposeRefusal::SiblingOrder { .. }))
+    ));
+    let mut all = trees(&case.s, 5, false);
+    all.extend(trees(&case.s, 5, true));
+    assert!(no_migration_is_the_sequence(
+        &case,
+        &names(&["x", "y", "z"]),
+        &schema_graphs(&case.s),
+        &all
+    ));
+
+    // Under two names the two fields are in no order.
+    let n = |a, b, name| edge(a, b, Some(name));
+    let named = fixed(
+        [
+            (
+                &["d", "q", "x", "y", "z"],
+                &[e("x", "d"), e("d", "y"), e("x", "q"), e("q", "z")],
+            ),
+            (
+                &["q", "x", "y", "z"],
+                &[n("x", "y", "y"), e("x", "q"), e("q", "z")],
+            ),
+            (&["x", "y", "z"], &[n("x", "y", "y"), n("x", "z", "z")]),
+        ],
+        [
+            &[same("q"), same("x"), same("y"), same("z")],
+            &[same("x"), same("y"), same("z")],
+        ],
+        [
+            &[(e("x", "q"), e("x", "q")), (e("q", "z"), e("q", "z"))],
+            &[(n("x", "y", "y"), n("x", "y", "y"))],
+        ],
+    );
+    let mut all = trees(&named.s, 5, false);
+    all.extend(trees(&named.s, 5, true));
+    let mut census = Census::default();
+    check(&named, &schema_graphs(&named.s), &all, &mut census);
+    assert_eq!(census.composed, 1);
+}
+
+/// A migration keeps every vertex whose name is an image, so none drops `b`
+/// and sends `a` to `b`.
+#[test]
+fn a_dropped_vertex_whose_name_is_an_image_is_refused() {
+    let case = fixed(
+        [(&["a", "b"], &[]), (&["x"], &[]), (&["b"], &[])],
+        [&[("a", "x")], &[("x", "b")]],
+        [&[], &[]],
+    );
+    assert!(matches!(
+        case.plans(),
+        Some(Err(ComposeRefusal::DroppedVertexNamesAnImage { vertex })) if vertex == "b"
+    ));
+    // The only vertex map that sends a node at `a` where the sequence does.
+    let m = Migration {
+        vertex_map: HashMap::from([("a".into(), "b".into())]),
+        ..Migration::empty()
+    };
+    let plan =
+        RestrictPlan::compile(&case.s, &case.u, &compile(&case.s, &case.u, &m).unwrap()).unwrap();
+    let (a, b) = (Name::from("a"), Name::from("b"));
+    let (view, _) = graph_restrict_with_plan(&graph(&[&a, &b], &[]), &plan).unwrap();
+    assert_eq!(view.node_count(), 2);
+}
+
+/// Two contractions to one pair of final anchors with different labels: a
+/// resolver holds one label for the pair.
+#[test]
+fn contractions_to_one_pair_of_anchors_with_two_labels_are_refused() {
+    let n = |a, b, name| edge(a, b, Some(name));
+    let e = |a, b| edge(a, b, None);
+    let case = fixed(
+        [
+            (
+                &["a", "a2", "d", "z"],
+                &[e("a", "d"), e("a2", "d"), e("d", "z")],
+            ),
+            (&["a", "a2", "z"], &[n("a", "z", "p"), n("a2", "z", "q")]),
+            (&["a", "z"], &[n("a", "z", "p"), n("a", "z", "q")]),
+        ],
+        [
+            &[("a", "a"), ("a2", "a2"), ("z", "z")],
+            &[("a", "a"), ("a2", "a"), ("z", "z")],
+        ],
+        [
+            &[],
+            &[
+                (n("a", "z", "p"), n("a", "z", "p")),
+                (n("a2", "z", "q"), n("a", "z", "q")),
+            ],
+        ],
+    );
+    assert!(matches!(
+        case.plans(),
+        Some(Err(ComposeRefusal::ConflictingResolutions { .. }))
+    ));
+}
+
+/// The first migration merges two fields, and the second drops the field they
+/// are merged on: the first refuses a record that holds both.
+#[test]
+fn fields_merged_by_the_first_migration_and_dropped_by_the_second_are_refused() {
+    let n = |a, b, name| edge(a, b, Some(name));
+    let case = fixed(
+        [
+            (&["a", "b", "c"], &[n("a", "b", "x"), n("a", "c", "y")]),
+            (&["a", "b"], &[n("a", "b", "x")]),
+            (&["a"], &[]),
+        ],
+        [&[("a", "a"), ("b", "b"), ("c", "b")], &[("a", "a")]],
+        [
+            &[
+                (n("a", "b", "x"), n("a", "b", "x")),
+                (n("a", "c", "y"), n("a", "b", "x")),
+            ],
+            &[],
+        ],
+    );
+    assert!(matches!(
+        case.plans(),
+        Some(Err(ComposeRefusal::MergedField { .. }))
+    ));
+    assert!(no_migration_is_the_sequence(
+        &case,
+        &names(&["a"]),
+        &schema_graphs(&case.s),
+        &trees(&case.s, 3, false)
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -820,8 +1074,10 @@ impl Shape {
     }
 }
 
-/// A migration out of `source`, with the schema it goes to.
-fn random_migration(rng: &mut Rng, source: &Shape) -> (Shape, Migration) {
+/// A migration out of `source`, with the schema it goes to. A dense one keeps
+/// names, and its target has most edges, so it contracts often and resolves
+/// most contractions.
+fn random_migration(rng: &mut Rng, source: &Shape, dense: bool) -> (Shape, Migration) {
     let mut target = Shape {
         vertices: BTreeMap::new(),
         edges: BTreeSet::new(),
@@ -831,7 +1087,7 @@ fn random_migration(rng: &mut Rng, source: &Shape) -> (Shape, Migration) {
         if rng.percent(35) {
             continue;
         }
-        let image = if rng.percent(75) {
+        let image = if rng.percent(if dense { 95 } else { 75 }) {
             vertex.clone()
         } else {
             Name::from(*rng.pick(&VERTICES))
@@ -841,7 +1097,7 @@ fn random_migration(rng: &mut Rng, source: &Shape) -> (Shape, Migration) {
             m.vertex_map.insert(vertex.clone(), image);
         }
     }
-    for _ in 0..rng.below(2) {
+    for _ in 0..rng.below(2).max(usize::from(target.vertices.is_empty())) {
         target
             .vertices
             .entry(Name::from(*rng.pick(&VERTICES)))
@@ -861,7 +1117,7 @@ fn random_migration(rng: &mut Rng, source: &Shape) -> (Shape, Migration) {
         };
         match rng.below(10) {
             0..5 => {
-                let name = if rng.percent(70) {
+                let name = if rng.percent(if dense { 95 } else { 70 }) {
                     edge_.name.clone()
                 } else if target.vertices[&b] {
                     Some(Name::from(rng.label().unwrap_or("w")))
@@ -887,6 +1143,22 @@ fn random_migration(rng: &mut Rng, source: &Shape) -> (Shape, Migration) {
     for _ in 0..rng.below(5) {
         target.add_random_edge(rng);
     }
+    if dense {
+        let vertices: Vec<(Name, bool)> = target
+            .vertices
+            .iter()
+            .map(|(v, leaf)| (v.clone(), *leaf))
+            .collect();
+        for (a, leaf) in &vertices {
+            for (b, _) in &vertices {
+                if !leaf && rng.percent(65) && target.schema().edges_between(a, b).is_empty() {
+                    target
+                        .edges
+                        .insert(edge(a, b, rng.label().filter(|_| rng.percent(50))));
+                }
+            }
+        }
+    }
     let edges: Vec<Edge> = target.edges.iter().cloned().collect();
     if !edges.is_empty() {
         for _ in 0..rng.below(4) {
@@ -899,9 +1171,10 @@ fn random_migration(rng: &mut Rng, source: &Shape) -> (Shape, Migration) {
 }
 
 fn random_case(rng: &mut Rng) -> Case {
+    let dense = rng.percent(50);
     let s = Shape::random(rng);
-    let (t, m1) = random_migration(rng, &s);
-    let (u, m2) = random_migration(rng, &t);
+    let (t, m1) = random_migration(rng, &s, dense);
+    let (u, m2) = random_migration(rng, &t, dense);
     Case {
         s: s.schema(),
         t: t.schema(),
@@ -959,9 +1232,13 @@ fn random_tree(rng: &mut Rng, s: &Schema) -> WInstance {
 
 fn random_table(rng: &mut Rng, s: &Schema) -> FInstance {
     let protocol = protocol();
-    let rel = panproto_inst::RelSchema::new(s, &protocol).expect("a relational schema");
-    let tables: Vec<&Name> = rel.tables().iter().collect();
     let mut instance = FInstance::new();
+    // A schema with two columns of one name has no relational form, and no
+    // table plan either.
+    let Ok(rel) = panproto_inst::RelSchema::new(s, &protocol) else {
+        return instance;
+    };
+    let tables: Vec<&Name> = rel.tables().iter().collect();
     if tables.is_empty() {
         return instance;
     }
@@ -1031,9 +1308,7 @@ fn check_tables(case: &Case, tables: &[FInstance], census: &mut Census) {
         census.defined += usize::from(single.is_some());
         assert!(
             sequential == single,
-            "table {source:?}\nm1 {:#?}\nm2 {:#?}\nsequential {sequential:#?}\nsingle {single:#?}",
-            case.m1,
-            case.m2
+            "{case}\ntable {source:?}\nsequential {sequential:?}\nsingle {single:?}"
         );
     }
 }
@@ -1051,7 +1326,7 @@ fn check_random(seed: u64, census: &mut Census) {
 #[test]
 fn the_composite_is_the_sequence_on_random_triples() {
     let mut census = Census::default();
-    for seed in 0..30_000 {
+    for seed in 0..40_000 {
         check_random(seed, &mut census);
     }
     println!("{census:?}");
@@ -1064,7 +1339,6 @@ fn the_composite_is_the_sequence_on_random_triples() {
         "DroppedVertexNamesAnImage",
         "MergedField",
         "SeveredContraction",
-        "SiblingOrder",
         "TwoRoutes",
         "UnresolvedBeforeDrop",
         "UnresolvedBecomesResolved",
@@ -1074,7 +1348,7 @@ fn the_composite_is_the_sequence_on_random_triples() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn the_composite_is_the_sequence_on_triples_from_new_seeds(seed in any::<u64>()) {
@@ -1099,9 +1373,10 @@ fn the_identity_is_a_unit_and_composition_is_associative() {
     for seed in 0..12_000u64 {
         let mut rng = Rng(seed ^ 0x5EED);
         let s = Shape::random(&mut rng);
-        let (t, m1) = random_migration(&mut rng, &s);
-        let (u, m2) = random_migration(&mut rng, &t);
-        let (w, m3) = random_migration(&mut rng, &u);
+        let dense = rng.percent(50);
+        let (t, m1) = random_migration(&mut rng, &s, dense);
+        let (u, m2) = random_migration(&mut rng, &t, dense);
+        let (w, m3) = random_migration(&mut rng, &u, dense);
         let (s, t, u, w) = (s.schema(), t.schema(), u.schema(), w.schema());
         let graphs: Vec<GInstance> = (0..6).map(|_| random_graph(&mut rng, &s)).collect();
         let trees: Vec<WInstance> = (0..6).map(|_| random_tree(&mut rng, &s)).collect();

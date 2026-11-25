@@ -120,7 +120,7 @@ pub use lens_shape::{GraphShape, LensShape, TreeShape};
 pub use optic::{OpticKind, classify_transform, refine_scoped_optic};
 pub use panproto_inst::{ErrorDetail, PutDomainError};
 pub use protolens::{
-    ComplementConstructor, FleetResult, Protolens, ProtolensChain, SchemaConstraint,
+    ComplementConstructor, FleetResult, Protolens, ProtolensChain, SchemaConstraint, SeveredEdges,
     apply_to_fleet, combinators, elementary, horizontal_compose as protolens_horizontal,
     lift_chain, lift_protolens, vertical_compose as protolens_vertical,
 };

@@ -12,7 +12,7 @@
 //! Such a segment is *killed* when `m2` severs its label, or drops it between
 //! two vertices it keeps.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use panproto_gat::Name;
 use panproto_inst::{CompiledMigration, EdgeFate, PairResolution, RestrictPlan};
@@ -52,6 +52,10 @@ pub struct Structure {
     pub severed: BTreeSet<Edge>,
     /// The label of each contracted pair of final anchors.
     pub resolver: BTreeMap<(Name, Name), Edge>,
+    /// The vertices the first migration keeps below an arc that the second
+    /// removes: a tree loses such a subtree, and the first migration has run
+    /// on it.
+    pub below_cuts: BTreeSet<Name>,
 }
 
 /// What a segment of a contraction of the second migration runs along.
@@ -138,6 +142,8 @@ impl Composition<'_, '_> {
         self.vertices()?;
         self.edges();
         self.pairs()?;
+        self.find_below_cuts();
+        self.refuse_unresolved_below_cuts()?;
         let live = self.live_edges();
         self.cut_killed_pairs(&live)?;
         let through = self.contractions_through_passed();
@@ -257,6 +263,58 @@ impl Composition<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Find the vertices below the arcs that the second migration removes.
+    fn find_below_cuts(&mut self) {
+        // The arcs of trees that the first migration leaves, between vertices
+        // it keeps, with whether the second removes them.
+        let mut arcs: Vec<(&Name, &Name, bool)> = Vec::new();
+        for (edge, fate) in &self.first.plan.edge_image.fates {
+            if let EdgeFate::Keep(label) = fate {
+                arcs.push((&edge.src, &edge.tgt, self.kills(label)));
+            }
+        }
+        for pair in self.first.plan.contraction.pairs.keys() {
+            arcs.push((&pair.0, &pair.1, self.killed.contains(pair)));
+        }
+        let closure = |start: BTreeSet<Name>| {
+            let mut reached = start;
+            loop {
+                let next: Vec<Name> = arcs
+                    .iter()
+                    .filter(|(from, to, _)| reached.contains(*from) && !reached.contains(*to))
+                    .map(|(_, to, _)| (*to).clone())
+                    .collect();
+                if next.is_empty() {
+                    return reached;
+                }
+                reached.extend(next);
+            }
+        };
+        // A tree that the second migration accepts has a kept root.
+        let from_kept = closure(self.out.vertices.keys().cloned().collect());
+        let below = arcs
+            .iter()
+            .filter(|(from, _, cut)| *cut && from_kept.contains(*from))
+            .map(|(_, to, _)| (*to).clone())
+            .collect();
+        self.out.below_cuts = closure(below);
+    }
+
+    /// Refuse a contraction that the first migration does not resolve below an
+    /// arc that the second removes: the first refuses a tree that realizes it
+    /// there, and one migration prunes the subtree.
+    fn refuse_unresolved_below_cuts(&self) -> Result<(), ComposeRefusal> {
+        self.pairs
+            .iter()
+            .find(|((a, _), label)| label.is_none() && self.out.below_cuts.contains(a))
+            .map_or(Ok(()), |((a, b), _)| {
+                Err(ComposeRefusal::UnresolvedBeforeDrop {
+                    src: a.to_string(),
+                    tgt: b.to_string(),
+                })
+            })
     }
 
     /// The passed vertices that segments reach from the kept vertices
@@ -569,6 +627,7 @@ impl Composition<'_, '_> {
             for (label, sources) in landing {
                 let merged = label.name.is_some() && sources.len() > 1;
                 let stays = self.kept(vertex)
+                    && !self.out.below_cuts.contains(*vertex)
                     && matches!(
                         self.second.plan.edge_image.fate(label),
                         Some(EdgeFate::Keep(image)) if image.name.is_some()
@@ -633,13 +692,22 @@ impl Composition<'_, '_> {
         Ok(())
     }
 
-    /// Refuse a kept vertex two of whose edges the second migration merges in
-    /// the order opposite to theirs: the last column of a row wins.
+    /// Refuse a kept vertex two of whose columns land on one final column, where
+    /// the cell that wins in sequence is not the one that wins at once.
+    ///
+    /// The columns of a row that land on one column are placed in order, a
+    /// column that keeps its name before every renamed one and the renamed ones
+    /// by name, and the last placed wins. In sequence the first migration
+    /// places the columns that land on one middle column, and the second the
+    /// middle columns.
     fn merged_columns(&self) -> Result<(), ComposeRefusal> {
         fn column(edge: &Edge) -> &Name {
             edge.name.as_ref().unwrap_or(&edge.tgt)
         }
-        let mut by_image: HashMap<(&Name, &Edge), Vec<(&Edge, &Edge)>> = HashMap::new();
+        fn rank<'e>(edge: &'e Edge, image: &Edge) -> (bool, &'e Name) {
+            (column(edge) != column(image), column(edge))
+        }
+        let mut by_image: BTreeMap<(&Name, &Edge), Vec<(&Edge, &Edge)>> = BTreeMap::new();
         for (edge, image) in &self.out.edges {
             if let Some(EdgeFate::Keep(label)) = self.first.plan.edge_image.fate(edge) {
                 by_image
@@ -648,24 +716,24 @@ impl Composition<'_, '_> {
                     .push((edge, label));
             }
         }
-        let mut offending: Vec<(&Name, &Edge)> = by_image
-            .into_iter()
-            .filter(|(_, landing)| {
-                landing.iter().any(|(e1, f1)| {
-                    landing.iter().any(|(e2, f2)| {
-                        column(e1) < column(e2) && f1 != f2 && column(f1) >= column(f2)
-                    })
-                })
-            })
-            .map(|(key, _)| key)
-            .collect();
-        offending.sort_unstable();
-        match offending.first() {
-            Some((vertex, edge)) => Err(ComposeRefusal::MergedColumns {
+        let agrees = |image: &Edge, (e1, f1): (&Edge, &Edge), (e2, f2): (&Edge, &Edge)| {
+            let in_sequence = if f1 == f2 {
+                rank(e1, f1).cmp(&rank(e2, f2))
+            } else {
+                rank(f1, image).cmp(&rank(f2, image))
+            };
+            in_sequence == rank(e1, image).cmp(&rank(e2, image))
+        };
+        let offending = by_image.into_iter().find(|((_, image), landing)| {
+            landing
+                .iter()
+                .any(|one| landing.iter().any(|other| !agrees(image, *one, *other)))
+        });
+        offending.map_or(Ok(()), |((vertex, edge), _)| {
+            Err(ComposeRefusal::MergedColumns {
                 vertex: vertex.to_string(),
-                edge: Box::new((*edge).clone()),
-            }),
-            None => Ok(()),
-        }
+                edge: Box::new(edge.clone()),
+            })
+        })
     }
 }
