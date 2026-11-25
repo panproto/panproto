@@ -89,7 +89,7 @@ fn edited_view_put_domain_errors() -> Vec<(PutDomainError, &'static str)> {
 }
 
 /// The errors of the variants from `DuplicateKey` through
-/// `KeyRefused`, in declaration order, with their serde tags.
+/// `ResidueEndpointMoved`, in declaration order, with their serde tags.
 fn declared_constraint_put_domain_errors() -> Vec<(PutDomainError, &'static str)> {
     vec![
         (
@@ -136,6 +136,19 @@ fn declared_constraint_put_domain_errors() -> Vec<(PutDomainError, &'static str)
                 reason: KeyRefusal::NoCanonicalBytes,
             },
             "key_refused",
+        ),
+        (
+            PutDomainError::ResidueEndpointMoved {
+                elem: ViewRef::Node(4),
+                edge: panproto_schema::Edge {
+                    src: "a".into(),
+                    tgt: "b".into(),
+                    kind: "prop".into(),
+                    name: None,
+                },
+                found: "a2".into(),
+            },
+            "residue_endpoint_moved",
         ),
     ]
 }
@@ -234,7 +247,7 @@ fn tag_of<T: Serialize>(value: &T) -> String {
 #[test]
 fn put_domain_error_serde_tags_and_order_are_fixed() {
     let errors = every_put_domain_error();
-    assert_eq!(errors.len(), 14);
+    assert_eq!(errors.len(), 15);
     for (index, (error, tag)) in errors.iter().enumerate() {
         assert_eq!(usize::from(error.variant_index()), index, "{tag}");
         assert_eq!(tag_of(error), *tag);

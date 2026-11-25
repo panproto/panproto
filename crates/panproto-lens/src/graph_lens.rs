@@ -498,6 +498,7 @@ pub fn check_put_domain(
     match restore_with_plan(lens, view, complement, &plan) {
         Ok(source) => {
             found.extend(forward_stability(lens, view, complement, &source, &plan));
+            found.extend(moved_residue(lens, view, complement, &source));
             found.extend(schema_violations(&source, &lens.src_schema, &|id| {
                 view.nodes().contains_key(&id)
             }));
@@ -516,6 +517,7 @@ pub fn check_put_domain(
                     &source,
                     &plan,
                 ));
+                found.extend(moved_residue(lens, &restorable, complement, &source));
                 found.extend(schema_violations(&source, &lens.src_schema, &|id| {
                     restorable.nodes().contains_key(&id)
                 }));
@@ -525,6 +527,41 @@ pub fn check_put_domain(
     }
     sort_violations(&mut found);
     if found.is_empty() { Ok(()) } else { Err(found) }
+}
+
+/// The dropped edges that `source` holds at a view node whose anchor is not the
+/// endpoint of the edge. The view gave the node another anchor, and an edge of
+/// the source schema has the endpoints its label says.
+fn moved_residue(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    source: &GInstance,
+) -> Vec<PutDomainError> {
+    complement
+        .dropped_edges
+        .iter()
+        .filter(|(id, edge)| {
+            lens.src_schema.edges.contains_key(&edge.edge) && source.edge(**id) == Some(*edge)
+        })
+        .flat_map(|(_, edge)| {
+            [
+                (edge.src, &edge.edge.src, &edge.edge),
+                (edge.tgt, &edge.edge.tgt, &edge.edge),
+            ]
+        })
+        .filter(|(node, _, _)| {
+            view.nodes().contains_key(node) && !complement.dropped_nodes.contains_key(node)
+        })
+        .filter_map(|(node, expected, label)| {
+            let found = &source.node(node)?.anchor;
+            (found != expected).then(|| PutDomainError::ResidueEndpointMoved {
+                elem: ViewRef::Node(node),
+                edge: label.clone(),
+                found: found.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The part of `view` put can restore given the restoration violations
@@ -1680,6 +1717,14 @@ fn forward_stability(
 ) -> Vec<PutDomainError> {
     let regenerated = match graph_restrict_with_plan(source, plan) {
         Ok((regenerated, _)) => regenerated,
+        // An edge at a moved endpoint gives a contraction pair that the plan
+        // need not resolve; the endpoint is the violation.
+        Err(error)
+            if is_unresolved_pair(&error)
+                && !moved_residue(lens, view, complement, source).is_empty() =>
+        {
+            return Vec::new();
+        }
         Err(error) => return refusal_from_restrict(error),
     };
     let mut found = Vec::new();
@@ -1721,6 +1766,14 @@ fn forward_stability(
         }
     }
     found
+}
+
+/// Whether `error` refuses a contraction pair that the plan does not resolve.
+pub(crate) fn is_unresolved_pair(error: &panproto_inst::RestrictError) -> bool {
+    match error {
+        panproto_inst::RestrictError::At { error, .. } => is_unresolved_pair(error),
+        error => matches!(error, panproto_inst::RestrictError::NoEdgeFound { .. }),
+    }
 }
 
 fn refusal_from_restrict(error: panproto_inst::RestrictError) -> Vec<PutDomainError> {

@@ -717,7 +717,35 @@ mod tests {
         // Compose two schema-bundled migrations. The composed handle keeps
         // its exact outer schemas so lift_record can validate both sides.
         let (mig_h, src_h, tgt_h) = compile_rename();
-        let (mig_h2, src_h2, tgt_h2) = compile_rename();
+        let target = target_schema();
+        let identity = Migration {
+            vertex_map: target
+                .vertices
+                .keys()
+                .map(|id| (id.clone(), id.clone()))
+                .collect(),
+            edge_map: target
+                .edges
+                .keys()
+                .map(|edge| (edge.clone(), edge.clone()))
+                .collect(),
+            ..Migration::empty()
+        };
+        let (src_h2, tgt_h2) = (alloc_schema(&target), alloc_schema(&target));
+        let mapping = encode(&identity).unwrap();
+        let mapping_slice = slice(&mapping);
+        let mut mig_h2: u32 = u32::MAX;
+        let status = pp_mig_compile(src_h2, tgt_h2, mapping_slice.as_ref(), &mut mig_h2);
+        assert_eq!(status, PpStatus::Ok as i32, "compile failed");
+
+        // The target of the first is not the source of itself.
+        let mut refused: u32 = u32::MAX;
+        assert_eq!(
+            pp_mig_compose(mig_h, mig_h, &mut refused),
+            PpStatus::Operation as i32
+        );
+        assert_eq!(refused, u32::MAX);
+        let _ = crate::error::take_last_error();
 
         let mut composed: u32 = u32::MAX;
         let status = pp_mig_compose(mig_h, mig_h2, &mut composed);

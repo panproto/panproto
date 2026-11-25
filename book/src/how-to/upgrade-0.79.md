@@ -56,6 +56,10 @@ In C and TypeScript, instantiating and composing return such a lens where they r
 
 A default that a step adds is a field of the parent node. When a later step of the same chain changes the edge into the added field, the lens of the whole chain shows the default as the final schema names it, and the steps run one at a time leave it under the name it was added with.
 
+## Views that move a node
+
+Put refuses a graph or tree view in which a node has another anchor and a dropped edge ended at the node under its old one. The refusal is `PutDomainError::ResidueEndpointMoved`, the variant with index 14, and it names the node, the edge and the anchor. Remove the node and add another instead.
+
 ## Inverting
 
 `invert` refuses a migration that severs an edge.

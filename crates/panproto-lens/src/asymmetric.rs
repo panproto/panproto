@@ -1003,6 +1003,9 @@ fn derived_cell_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BT
 /// * [`PutDomainError::KeyRefused`]: the shared keying kernel refuses a
 ///   restored value of a source uniqueness key (for instance a value with
 ///   no canonical bytes), so that key's uniqueness is undecided.
+/// * [`PutDomainError::ResidueEndpointMoved`]: a dropped arc of a source
+///   schema edge would be restored at a view node whose restored anchor is
+///   not the edge's endpoint there.
 ///
 /// All violations are reported, ordered by variant (the declaration order
 /// of [`PutDomainError`]) and then by the element's [`ViewRef`]. Duplicate
@@ -1562,6 +1565,35 @@ fn survival_violations(
 /// and its failure hides no derived-cell edit, on it or on any other node.
 /// A lens with no field transforms and no survival predicates has none, and
 /// is not run again.
+/// The dropped arcs that `source` holds at a view node whose anchor is not the
+/// endpoint of the arc's edge.
+fn moved_residue(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    source: &WInstance,
+) -> Vec<PutDomainError> {
+    complement
+        .dropped_arcs
+        .iter()
+        .filter(|arc| lens.src_schema.edges.contains_key(&arc.2) && source.arcs.contains(arc))
+        .flat_map(|(parent, child, label)| {
+            [(*parent, &label.src, label), (*child, &label.tgt, label)]
+        })
+        .filter(|(node, _, _)| {
+            view.nodes.contains_key(node) && !complement.dropped_nodes.contains_key(node)
+        })
+        .filter_map(|(node, expected, label)| {
+            let found = &source.nodes.get(&node)?.anchor;
+            (found != expected).then(|| PutDomainError::ResidueEndpointMoved {
+                elem: ViewRef::Node(node),
+                edge: label.clone(),
+                found: found.clone(),
+            })
+        })
+        .collect()
+}
+
 fn value_violations(
     lens: &Lens,
     view: &WInstance,
@@ -1571,6 +1603,9 @@ fn value_violations(
 ) -> Vec<PutDomainError> {
     let compiled = &lens.compiled;
     let mut found = tree_schema_violations(source, &lens.src_schema, view);
+    let moved = moved_residue(lens, view, complement, source);
+    let has_moved = !moved.is_empty();
+    found.extend(moved);
     let rewrites_fields =
         !compiled.field_transforms.is_empty() || !compiled.op_term_assignments.is_empty();
     if !rewrites_fields && compiled.conditional_survival.is_empty() {
@@ -1596,7 +1631,11 @@ fn value_violations(
     {
         Ok((recomputed, _)) => recomputed,
         Err(error) => {
-            found.extend(put_refusal_from_restrict(lens, source, error));
+            // An arc at a moved endpoint gives a contraction pair that the
+            // plan need not resolve; the endpoint is the violation.
+            if !(has_moved && crate::graph_lens::is_unresolved_pair(&error)) {
+                found.extend(put_refusal_from_restrict(lens, source, error));
+            }
             return in_report_order(found);
         }
     };

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::domain::{
-    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, part_column,
-    required_value_violations, structural_required_cell_violations, uniqueness_role,
+    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, moved_residue,
+    part_column, required_value_violations, structural_required_cell_violations, uniqueness_role,
 };
 use super::graph::{GraphLens, LensError};
 use crate::fan::{candidates as fan_candidates, violations_at};
@@ -1737,6 +1737,64 @@ fn native_source_violations(
     errors
 }
 
+/// The clause on restored residue, read on what put can still restore: without
+/// each node with no single source anchor and, in tree coordinates, without each
+/// node under an arc with no single source edge, and all that lies below.
+fn native_moved_residue(
+    lens: &GraphLens<'_>,
+    view: &Tree,
+    complement: &Complement,
+    state: &NativeRestoreState,
+    projection: NativeDomainProjection,
+) -> Vec<NativeDomainError> {
+    let mut out: BTreeSet<u32> = BTreeSet::new();
+    for error in &state.errors {
+        match (&error.tree, projection) {
+            (
+                PutDomainError::AmbiguousReverseAnchor {
+                    elem: ViewRef::Node(node),
+                    ..
+                },
+                _,
+            ) => {
+                out.insert(*node);
+            }
+            (
+                PutDomainError::UnrepresentableViewEdge {
+                    elem: ViewRef::Arc { child, .. },
+                }
+                | PutDomainError::ContractedEdgeInserted {
+                    elem: ViewRef::Arc { child, .. },
+                },
+                NativeDomainProjection::Tree,
+            ) => {
+                out.insert(*child);
+            }
+            _ => {}
+        }
+    }
+    if matches!(projection, NativeDomainProjection::Tree) {
+        loop {
+            let below: Vec<u32> = view
+                .arcs
+                .iter()
+                .filter(|(parent, child, _)| out.contains(parent) && !out.contains(child))
+                .map(|(_, child, _)| *child)
+                .collect();
+            if below.is_empty() {
+                break;
+            }
+            out.extend(below);
+        }
+    }
+    let mut restored = state.restored.clone();
+    restored.nodes.retain(|id, _| !out.contains(id));
+    moved_residue(lens.src, &state.presented, complement, &restored)
+        .into_iter()
+        .map(NativeDomainError::same)
+        .collect()
+}
+
 fn native_is_fan(graph: &Graph, node: u32) -> bool {
     graph
         .nodes
@@ -2208,6 +2266,8 @@ fn native_restore(
             .into_iter()
             .map(NativeDomainError::same),
     );
+    let moved = native_moved_residue(lens, view, complement, &state, projection);
+    state.errors.extend(moved);
     let errors = native_domain_report(state.errors, projection);
     if !errors.is_empty() {
         return Err(TreeRestoreError::Domain(errors));

@@ -15,6 +15,7 @@ use std::cmp::Ordering;
 
 use panproto_gat::CompositionError;
 use panproto_gat::Name;
+use panproto_schema::Edge;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RestrictError;
@@ -208,6 +209,40 @@ pub enum PutDomainError {
         /// Why the keying kernel refuses.
         reason: KeyRefusal,
     },
+    /// A dropped source edge would be restored at a view node whose restored
+    /// anchor is not the edge's endpoint, so the restored source would be no
+    /// instance of the source schema.
+    ///
+    /// ```
+    /// use panproto_inst::{PutDomainError, ViewRef};
+    /// use panproto_schema::Edge;
+    ///
+    /// let e = PutDomainError::ResidueEndpointMoved {
+    ///     elem: ViewRef::Node(0),
+    ///     edge: Edge {
+    ///         src: "a".into(),
+    ///         tgt: "b".into(),
+    ///         kind: "prop".into(),
+    ///         name: None,
+    ///     },
+    ///     found: "a2".into(),
+    /// };
+    /// let json = serde_json::to_string(&e).unwrap();
+    /// assert_eq!(serde_json::from_str::<PutDomainError>(&json).unwrap(), e);
+    /// assert_eq!(e.variant_index(), 14);
+    /// ```
+    #[error(
+        "the dropped edge from {} to {} cannot be restored at view element {elem:?}, of {found}",
+        edge.src, edge.tgt
+    )]
+    ResidueEndpointMoved {
+        /// The view node at the end of the dropped edge.
+        elem: ViewRef,
+        /// The source schema edge the dropped edge instantiates.
+        edge: Edge,
+        /// The source anchor of the view node.
+        found: Name,
+    },
 }
 
 /// Why the keying kernel refuses a declared key: the serializable form of
@@ -330,6 +365,7 @@ impl PutDomainError {
             Self::SurvivalPredicateRefused { .. } => 11,
             Self::PlanCompilation { .. } => 12,
             Self::KeyRefused { .. } => 13,
+            Self::ResidueEndpointMoved { .. } => 14,
         }
     }
 
@@ -384,7 +420,8 @@ impl PutDomainError {
             | Self::DerivedCellEdited { elem, .. }
             | Self::TransformNotInvertible { elem, .. }
             | Self::MissingRequiredCell { elem, .. }
-            | Self::SurvivalPredicateRefused { elem, .. } => Some(elem.clone()),
+            | Self::SurvivalPredicateRefused { elem, .. }
+            | Self::ResidueEndpointMoved { elem, .. } => Some(elem.clone()),
             Self::DuplicateKey { elems, .. } => elems.iter().min().cloned(),
             Self::MalformedFan { node, .. } => Some(ViewRef::Node(*node)),
             Self::KeyRefused { .. } | Self::PlanCompilation { .. } => None,
@@ -429,6 +466,14 @@ impl PutDomainError {
             ) => left_table
                 .cmp(right_table)
                 .then_with(|| left_key.cmp(right_key)),
+            (
+                Self::ResidueEndpointMoved {
+                    edge: left_edge, ..
+                },
+                Self::ResidueEndpointMoved {
+                    edge: right_edge, ..
+                },
+            ) => left_edge.cmp(right_edge),
             _ => Ordering::Equal,
         }
     }

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::domain::{
-    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, part_column,
-    required_value_violations, structural_required_cell_violations, uniqueness_role,
+    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, moved_residue,
+    part_column, required_value_violations, structural_required_cell_violations, uniqueness_role,
 };
 use super::tree::TreeOperationalError;
 use crate::fan::{candidates, violations_at};
@@ -235,6 +235,7 @@ const fn reads_the_restored_source(violation: &PutDomainError) -> bool {
             | PutDomainError::DuplicateKey { .. }
             | PutDomainError::MissingRequiredCell { .. }
             | PutDomainError::MalformedFan { .. }
+            | PutDomainError::ResidueEndpointMoved { .. }
     )
 }
 
@@ -838,6 +839,7 @@ impl GraphLens<'_> {
                 .into_iter()
                 .map(move |reason| PutDomainError::MalformedFan { node, reason })
         }));
+        errs.extend(moved_residue(self.src, view, c, out));
         PutDomainError::sort_report(&mut errs);
         errs
     }

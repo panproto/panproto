@@ -918,6 +918,13 @@ fn table_domain_in_graph(
             }
         }
         key_refused @ PutDomainError::KeyRefused { .. } => key_refused,
+        PutDomainError::ResidueEndpointMoved { elem, edge, found } => {
+            PutDomainError::ResidueEndpointMoved {
+                elem: table_ref_in_graph(elem, pair_ids)?,
+                edge,
+                found,
+            }
+        }
     })
 }
 

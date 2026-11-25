@@ -9103,15 +9103,19 @@ mod tests {
         );
         let mut stripped = complement;
         assert!(stripped.dropped_nodes.remove(&2).is_some());
-        assert_eq!(
-            GraphShape::check_put_domain(&lens, &replacement, &stripped, &()),
-            Ok(())
-        );
-        let restored = GraphShape::put(&lens, &replacement, &stripped, &())?;
-        assert_eq!(
-            panproto_inst::validate_graph(&restored, &lens.src_schema, &Protocol::default()).status,
-            panproto_gat::CheckStatus::Failed,
-            "the checker-admitted counterfactual violates the source schema"
+        let Err(report) = GraphShape::check_put_domain(&lens, &replacement, &stripped, &()) else {
+            return Err("the counterfactual violates the source schema".into());
+        };
+        assert!(
+            report.len() == 2
+                && report.iter().all(|violation| matches!(
+                    violation,
+                    PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Node(2),
+                        ..
+                    }
+                )),
+            "{report:?}"
         );
         Ok(())
     }
