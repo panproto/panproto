@@ -114,6 +114,20 @@ pub struct CompiledMigration {
     /// into a path by materializing fresh view nodes (nest).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub expansion_path: HashMap<(Name, Name), Vec<Name>>,
+    /// The severed source edges.
+    ///
+    /// A restrict removes the elements of a severed edge before it decides
+    /// anything else about the structure of the instance: a severed edge has
+    /// no image, and no contraction runs along it. So a tree loses the
+    /// subtree below an arc of a severed edge, which contraction would
+    /// otherwise reattach to the nearest surviving ancestor, and a graph or a
+    /// table loses the edge or pair alone. Predicates and value transforms
+    /// still read the whole instance, severed children included.
+    ///
+    /// Every severed edge is an edge of the source schema with no
+    /// `edge_remap` entry; plan compilation refuses any other.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub severed: BTreeSet<Edge>,
 }
 
 /// A value-level transformation on a node's `extra_fields`.
@@ -1464,7 +1478,8 @@ fn traverse(
             .map_or(&[][..], Vec::as_slice)
         {
             let (parent, child, ref label) = instance.arcs[index];
-            if !instance.nodes.contains_key(&child) {
+            if !instance.nodes.contains_key(&child) || plan.severs(label) {
+                // The subtree under a severed arc goes with it.
                 continue;
             }
             if survives(child) {
@@ -1769,8 +1784,9 @@ fn contracted_chain(
 /// [`EdgeImage`](crate::EdgeImage): kept, relabelled; expanded into a path
 /// of synthesized nodes; or dropped together with its subtree. A surviving
 /// node whose parent does not survive is joined to its nearest surviving
-/// ancestor by the plan's resolution of their pair: one edge, or a path. A
-/// surviving node is re-anchored and transformed as every engine transforms
+/// ancestor by the plan's resolution of their pair: one edge, or a path. An
+/// arc of a severed edge is dropped together with its subtree, whichever of
+/// its endpoints survive. A surviving node is re-anchored and transformed as every engine transforms
 /// (value transforms, then the coercion of the columns they write when the
 /// plan has a cell layer; trees apply no cell fates, since a tree's columns
 /// are child nodes). Fans are rebuilt over the survivors.
@@ -2000,6 +2016,9 @@ pub(crate) fn direct_source_edge_image(
     child_anchor: &Name,
     source_edge: &Edge,
 ) -> Option<Edge> {
+    if migration.severed.contains(source_edge) {
+        return None;
+    }
     if let Some(mapped) = migration.edge_remap.get(source_edge) {
         return Some(mapped.clone());
     }
@@ -2014,7 +2033,9 @@ pub(crate) fn direct_source_edge_image(
 
     if src_schema
         .edges_between(source_edge.src.as_str(), source_edge.tgt.as_str())
-        .len()
+        .iter()
+        .filter(|edge| !migration.severed.contains(*edge))
+        .count()
         == 1
     {
         for ((src, tgt), resolved) in &migration.resolver {
@@ -3726,13 +3747,17 @@ pub(crate) fn extension_vertex_image(
 
 /// The image of a source edge under total extension.
 ///
-/// An explicit remap wins. Otherwise the edge has an image exactly when the
-/// target has one edge between the images of its endpoints.
+/// A severed edge has none. Otherwise an explicit remap wins, and with no
+/// remap the edge has an image exactly when the target has one edge between
+/// the images of its endpoints.
 pub(crate) fn extension_edge_image(
     tgt_schema: &Schema,
     migration: &CompiledMigration,
     edge: &Edge,
 ) -> Option<Edge> {
+    if migration.severed.contains(edge) {
+        return None;
+    }
     if let Some(image) = migration.edge_remap.get(edge) {
         return Some(image.clone());
     }
@@ -3761,7 +3786,7 @@ pub(crate) fn total_extension_migration(
     let mut source_edges: Vec<&Edge> = src_schema.edges.keys().collect();
     source_edges.sort_unstable();
     for edge in &source_edges {
-        if total.edge_remap.contains_key(*edge) {
+        if total.edge_remap.contains_key(*edge) || total.severed.contains(*edge) {
             continue;
         }
         let Some(source_name) = edge.name.as_deref() else {
@@ -4466,6 +4491,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &schema, &migration).unwrap();
         assert_eq!(result.node_count(), 3);
@@ -4522,6 +4548,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &tgt_schema, &migration).unwrap();
         assert_eq!(result.node_count(), 3);
@@ -4566,6 +4593,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let extended = extend_engine(&inst, &tgt_schema, &migration).unwrap();
@@ -4645,6 +4673,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let extended = extend_engine(&inst, &tgt_schema, &migration).unwrap();
@@ -4709,6 +4738,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &tgt_schema, &migration).unwrap();
         assert_eq!(result.arc_count(), 2);
@@ -4753,6 +4783,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &schema, &migration).unwrap();
         // Verify parent/children maps are correctly rebuilt
@@ -4795,6 +4826,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Total extend must error rather than silently drop node 2.
@@ -4931,6 +4963,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let src_schema = make_test_schema(
@@ -5014,6 +5047,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let restricted = restrict_engine(&instance, &src_schema, &tgt_schema, &migration).unwrap();
@@ -5876,6 +5910,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         migration.add_conditional_survival("item", predicate);
 
@@ -5976,6 +6011,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result =
@@ -6772,8 +6808,7 @@ mod tests {
                     field_transforms: HashMap::new(),
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
-                    expansion_path: HashMap::new(),
-                };
+                    expansion_path: HashMap::new(), severed: std::collections::BTreeSet::new(), };
 
                 let result = restrict_engine(&instance, &schema, &schema, &migration);
                 prop_assert!(result.is_ok(), "identity restrict should succeed");

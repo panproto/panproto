@@ -976,6 +976,7 @@ fn wtype_fibres(migration: &CompiledMigration) -> BTreeMap<Name, Vec<Name>> {
 ///   map to the same target vertex.
 /// - [`RestrictError::UnmappedAnchor`] if a source node's anchor is neither
 ///   remapped nor surviving.
+/// - [`RestrictError::UnmappedEdge`] if an arc's edge is severed.
 /// - [`RestrictError::RootPruned`] if the root cannot be mapped, or another
 ///   [`RestrictError`] variant if edge resolution fails.
 pub fn wtype_pi(
@@ -1058,6 +1059,13 @@ pub fn wtype_pi(
     for &(parent, child, ref edge) in &instance.arcs {
         if !new_nodes.contains_key(&parent) || !new_nodes.contains_key(&child) {
             continue;
+        }
+        if migration.severed.contains(edge) {
+            // No image in the target schema; a total Pi cannot map this arc.
+            return Err(RestrictError::UnmappedEdge {
+                edge: Box::new(edge.clone()),
+                element: crate::ViewRef::Arc { parent, child },
+            });
         }
 
         if let Some(new_edge) = migration.edge_remap.get(edge) {
@@ -1196,6 +1204,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result = wtype_pi(&inst, &schema, &migration, 10_000).unwrap();
@@ -1336,6 +1345,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // src_a and src_b both map to `merged`: a non-injective vertex map,
@@ -1379,6 +1389,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let err = wtype_pi(&inst, &schema, &migration, 10_000).unwrap_err();

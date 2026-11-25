@@ -287,6 +287,7 @@ fn custom_protocol_build_instance_and_lift() -> Result<(), Box<dyn std::error::E
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let protocol = config_protocol();

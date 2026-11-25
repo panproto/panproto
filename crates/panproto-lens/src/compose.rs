@@ -592,6 +592,7 @@ pub(crate) fn compose_compiled_migrations(
         conditional_survival,
         op_term_assignments,
         expansion_path,
+        severed: std::collections::BTreeSet::new(),
     })
 }
 

@@ -152,6 +152,7 @@ pub fn compile(
         conditional_survival: HashMap::new(),
         op_term_assignments,
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     })
 }
 

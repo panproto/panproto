@@ -201,6 +201,7 @@ fn identity_compiled(vertices: &[Name], edges: &[Edge]) -> CompiledMigration {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     }
 }
 
@@ -392,6 +393,7 @@ fn wtype_restrict_contraction(bencher: Bencher, depth: usize) {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let plan =
@@ -444,6 +446,7 @@ fn wtype_restrict_identity(bencher: Bencher) {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let plan = RestrictPlan::compile(&schema, &schema, &compiled).expect("the plan compiles");
@@ -545,6 +548,7 @@ fn functor_extend_n_tables(bencher: Bencher, n: usize) {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let mut vertices: Vec<(String, &str)> = Vec::new();

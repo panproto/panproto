@@ -182,6 +182,7 @@ fn run_transform(transform: FieldTransform) -> serde_json::Value {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = restrict(&instance, &schema, &migration).expect("restrict should succeed");
@@ -299,6 +300,7 @@ fn transforms_compose_over_containers() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = restrict(&instance, &schema, &migration).expect("restrict should succeed");
@@ -351,6 +353,7 @@ fn a_failing_transform_reports_rather_than_no_opping() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let err = restrict(&instance, &schema, &migration)
@@ -400,6 +403,7 @@ fn membership_predicate_reads_a_list_field() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = restrict(&instance, &schema, &migration).expect("restrict should succeed");

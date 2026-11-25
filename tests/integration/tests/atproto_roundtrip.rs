@@ -100,6 +100,7 @@ fn parse_json_then_identity_lift_then_serialize() -> Result<(), Box<dyn std::err
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Lift with identity migration.

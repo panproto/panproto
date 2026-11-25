@@ -194,6 +194,7 @@ fn compiled_migration_msgpack_roundtrip() -> Result<(), Box<dyn std::error::Erro
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let bytes = rmp_serde::to_vec(&compiled)?;

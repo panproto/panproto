@@ -476,6 +476,7 @@ fn put_preserves_view_edit_with_handcrafted_compiled_migration() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let lens = Lens {

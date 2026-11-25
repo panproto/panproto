@@ -2581,6 +2581,7 @@ fn compute_migration_between(
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path,
+        severed: std::collections::BTreeSet::new(),
     }
 }
 
@@ -3694,6 +3695,7 @@ fn identity_lens(schema: &Schema) -> Lens {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         },
         src_schema: schema.clone(),
         tgt_schema: schema.clone(),

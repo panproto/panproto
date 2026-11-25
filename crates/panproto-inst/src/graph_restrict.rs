@@ -81,10 +81,10 @@ fn is_fan_node(node: &Node) -> bool {
 ///    label's fate in the plan's [`EdgeImage`](crate::EdgeImage): kept
 ///    under the same id and position with the image label; replaced by a
 ///    path of synthesized elements; or dropped, alone. An edge with a
-///    dropped endpoint is dropped.
+///    dropped endpoint is dropped, and so is every element of a severed edge.
 /// 2. Contraction. From each surviving node, in ascending id, a search
-///    through dropped nodes (out-edges in ascending id, one visited set per
-///    starting node) reaches surviving nodes; each one reached through at
+///    through dropped nodes (out-edges in ascending id, the elements of severed
+///    edges left out, one visited set per starting node) reaches surviving nodes; each one reached through at
 ///    least one dropped node forms a pair (the starting node included, for
 ///    a cycle), whatever direct edges join them, and each pair is joined
 ///    once by its resolution in the plan: one synthesized edge, or a
@@ -392,7 +392,7 @@ impl<'a> GraphRun<'a> {
                     let Some(edge) = instance.edge(id) else {
                         continue;
                     };
-                    if Self::is_fan_edge(edge) {
+                    if Self::is_fan_edge(edge) || self.plan.severs(&edge.edge) {
                         continue;
                     }
                     if dropped(edge.tgt) {

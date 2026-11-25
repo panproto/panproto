@@ -335,6 +335,7 @@ pub fn compose_compiled(c1: &CompiledMigration, c2: &CompiledMigration) -> Compi
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     }
 }
 

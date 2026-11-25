@@ -131,6 +131,7 @@ fn lens_with(schema: &Schema, transforms: Vec<FieldTransform>) -> Lens {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         },
         src_schema: schema.clone(),
         tgt_schema: schema.clone(),
