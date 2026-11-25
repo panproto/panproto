@@ -1572,6 +1572,7 @@ fn native_next_get_violations(
             .and_then(|(next, complement)| {
                 native_single_valued_edges(&next, &complement, &state.restored).err()
             })
+            .as_ref()
             .and_then(native_tree_refusal)
     } else {
         None
@@ -1607,17 +1608,17 @@ fn native_next_get_violations(
 }
 
 /// The clause-(5) refusal of a tree get that merges the fields of one node.
-fn native_tree_refusal(refusal: RestrictError) -> Option<PutDomainError> {
+fn native_tree_refusal(refusal: &RestrictError) -> Option<PutDomainError> {
     let RestrictError::MultipleArcsOnSingleValuedEdge {
         parent,
-        ref edge,
+        edge,
         count,
     } = refusal
     else {
         return None;
     };
     Some(PutDomainError::SurvivalPredicateRefused {
-        elem: ViewRef::Node(parent),
+        elem: ViewRef::Node(*parent),
         refusal: crate::restrict::PredicateRefusal::EvaluationFailed {
             message: format!("{count} arcs of node {parent} land on {edge:?}"),
         },

@@ -77,7 +77,7 @@ pub fn functor_restrict_with_plan(
     instance: &FInstance,
     plan: &RestrictPlan,
 ) -> Result<(FInstance, TableComplement), RestrictError> {
-    restrict_with_row_domain(instance, plan, RowDomain::Total).map_err(|refusal| refusal.error)
+    restrict_with_row_domain(instance, plan, RowDomain::Total).map_err(|refusal| *refusal.error)
 }
 
 /// Restrict finite table rows along a plan compiled for tables.
@@ -100,7 +100,7 @@ pub fn functor_restrict_finite_with_plan(
     instance: &FInstance,
     plan: &RestrictPlan,
 ) -> Result<(FInstance, TableComplement), RestrictError> {
-    restrict_with_row_domain(instance, plan, RowDomain::Finite).map_err(|refusal| refusal.error)
+    restrict_with_row_domain(instance, plan, RowDomain::Finite).map_err(|refusal| *refusal.error)
 }
 
 /// A refusal of the table restrict with the element it arose at.
@@ -109,16 +109,16 @@ pub struct TableRefusal {
     /// The row a row refusal arose at, the pair a pair refusal arose at, or
     /// the source row of a refused contraction. `None` for a plan compiled
     /// without the table functor, which no element decides.
-    pub element: Option<ViewRef>,
+    pub element: Option<Box<ViewRef>>,
     /// The refusal, as [`functor_restrict_finite_with_plan`] returns it.
-    pub error: RestrictError,
+    pub error: Box<RestrictError>,
 }
 
 impl TableRefusal {
-    const fn at(element: ViewRef, error: RestrictError) -> Self {
+    fn at(element: ViewRef, error: RestrictError) -> Self {
         Self {
-            element: Some(element),
-            error,
+            element: Some(Box::new(element)),
+            error: Box::new(error),
         }
     }
 }
@@ -207,7 +207,7 @@ fn restrict_with_row_domain(
     let Some(functor) = plan.table_functor() else {
         return Err(TableRefusal {
             element: None,
-            error: RestrictError::TablePlanRequired,
+            error: Box::new(RestrictError::TablePlanRequired),
         });
     };
     let mut run = TableRun::new(instance, plan, functor.source());

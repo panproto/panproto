@@ -2443,12 +2443,13 @@ fn tree_transform_trace(
     };
     let mut node = node.clone();
     let transforms = lens.compiled.value_transforms(&node.anchor);
-    let mut operations = Vec::new();
-    if !transforms.is_empty() {
+    let operations = if transforms.is_empty() {
+        Vec::new()
+    } else {
         let ctx =
             panproto_inst::TransformContext::new(Some(&lens.src_schema), source, id, &transforms);
-        operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?;
-    }
+        panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?
+    };
     Ok(TransformTrace {
         operations,
         fields: node.extra_fields,

@@ -1779,7 +1779,7 @@ mod tests {
         )));
         // The first lens's raw entry restores `y` at `x`, which the composed
         // reverse map of the candidate does not.
-        let mut first_view = middle.clone();
+        let mut first_view = middle;
         first_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
         first_view.schema_root = Name::from("y");
         assert!(hides_the_root(&crate::asymmetric::put(

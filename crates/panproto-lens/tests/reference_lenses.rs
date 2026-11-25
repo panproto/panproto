@@ -20474,8 +20474,7 @@ mod replayed_rows {
     /// A refusal of the get of the restored source, at any stage the edit of
     /// a view can reach, hides no edited cell of any row: the report has the
     /// one refusal and every edited derived or rewritten cell.
-    #[test]
-    fn every_edited_cell_is_reported_beside_the_refusal_of_the_next_get() {
+    pub(super) fn every_edit_is_reported() {
         let pair = pair();
         let source = source();
         let view = view_of(&pair, &source);
@@ -20539,42 +20538,31 @@ mod replayed_rows {
         assert_eq!(cases, 144);
     }
 
-    proptest! {
-        /// Any edits of any cells of the rows give one report on both sides,
-        /// and an admitted view is the view of its restored source.
-        #[test]
-        fn randomized_row_replay_differential(
-            edits in proptest::collection::vec(
-                (
-                    prop::sample::select(vec![0_u32, 5, 6]),
-                    prop::sample::select(vec!["f", "s", "w", "n", "keep"]),
-                    prop::option::of(0_i64..3),
-                ),
-                0..5,
-            ),
-        ) {
-            let pair = pair();
-            let source = source();
-            let mut view = view_of(&pair, &source);
-            for (id, column, value) in edits {
-                let cells = &mut view.rows.get_mut(&id).unwrap().1;
-                let value = match column {
-                    "keep" => Some(RefValue::Bool(value.is_some())),
-                    _ => value.map(RefValue::Int),
-                };
-                match value {
-                    Some(value) => cells.insert(column.to_owned(), value),
-                    None => cells.remove(column),
-                };
-            }
-            let production = without_messages(production_table_put(&pair, &source, &view));
-            let reference = without_messages(reference_table_put(&pair, &source, &view));
-            prop_assert_eq!(&production, &reference);
-            prop_assert_eq!(production.put.is_ok(), production.domain.is_ok());
-            if let Ok(restored) = production.put {
-                prop_assert_eq!(view_of(&pair, &restored), view);
-            }
+    /// Any edits of any cells of the rows give one report on both sides,
+    /// and an admitted view is the view of its restored source.
+    pub(super) fn random_edits(edits: &[(u32, &str, Option<i64>)]) -> Result<(), TestCaseError> {
+        let pair = pair();
+        let source = source();
+        let mut view = view_of(&pair, &source);
+        for &(id, column, value) in edits {
+            let cells = &mut view.rows.get_mut(&id).unwrap().1;
+            let value = match column {
+                "keep" => Some(RefValue::Bool(value.is_some())),
+                _ => value.map(RefValue::Int),
+            };
+            match value {
+                Some(value) => cells.insert(column.to_owned(), value),
+                None => cells.remove(column),
+            };
         }
+        let production = without_messages(production_table_put(&pair, &source, &view));
+        let reference = without_messages(reference_table_put(&pair, &source, &view));
+        prop_assert_eq!(&production, &reference);
+        prop_assert_eq!(production.put.is_ok(), production.domain.is_ok());
+        if let Ok(restored) = production.put {
+            prop_assert_eq!(view_of(&pair, &restored), view);
+        }
+        Ok(())
     }
 }
 
@@ -20752,8 +20740,7 @@ mod replayed_trees {
 
     /// A refusal of the tree get of the restored source, and a root it does
     /// not keep, hide no edited derived field of any node.
-    #[test]
-    fn every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get() {
+    pub(super) fn every_edit_is_reported() {
         use panproto_reference::enumerate::lenses::ReplayFieldEdit;
 
         let pair = pair();
@@ -20803,43 +20790,82 @@ mod replayed_trees {
         assert_eq!(cases, 245);
     }
 
-    proptest! {
-        /// Any edits of the fields of the tree's nodes give one report on
-        /// both sides, and an admitted view is the view of its source.
-        #[test]
-        fn randomized_tree_replay_differential(
-            edits in proptest::collection::vec(
-                (
-                    prop::sample::select(vec![0_u32, 2, 5, 7]),
-                    prop::sample::select(vec!["f", "g", "s", "n", "keep", "other"]),
-                    prop::option::of(0_i64..3),
-                ),
-                0..5,
-            ),
-            contraction in prop::bool::ANY,
-        ) {
-            let pair = pair();
-            let source = source();
-            let mut view = view_of(&pair, &source);
-            for (id, field, value) in edits {
-                let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
-                let value = match field {
-                    "keep" => Some(RefValue::Bool(value.is_some())),
-                    _ => value.map(RefValue::Int),
-                };
-                match value {
-                    Some(value) => fields.insert(field.to_owned(), value),
-                    None => fields.remove(field),
-                };
-            }
-            if contraction {
-                Stage::Contraction.apply(&mut view);
-            }
-            let outcome = agreed(&pair, &source, &view);
-            prop_assert_eq!(outcome.put.is_ok(), outcome.domain.is_ok());
-            if let Ok(restored) = outcome.put {
-                prop_assert_eq!(view_of(&pair, &restored), view);
-            }
+    /// Any edits of the fields of the tree's nodes give one report on
+    /// both sides, and an admitted view is the view of its source.
+    pub(super) fn random_edits(
+        edits: &[(u32, &str, Option<i64>)],
+        contraction: bool,
+    ) -> Result<(), TestCaseError> {
+        let pair = pair();
+        let source = source();
+        let mut view = view_of(&pair, &source);
+        for &(id, field, value) in edits {
+            let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+            let value = match field {
+                "keep" => Some(RefValue::Bool(value.is_some())),
+                _ => value.map(RefValue::Int),
+            };
+            match value {
+                Some(value) => fields.insert(field.to_owned(), value),
+                None => fields.remove(field),
+            };
         }
+        if contraction {
+            Stage::Contraction.apply(&mut view);
+        }
+        let outcome = agreed(&pair, &source, &view);
+        prop_assert_eq!(outcome.put.is_ok(), outcome.domain.is_ok());
+        if let Ok(restored) = outcome.put {
+            prop_assert_eq!(view_of(&pair, &restored), view);
+        }
+        Ok(())
+    }
+}
+
+/// The table lens reports every edited cell of every row beside the one
+/// refusal of the next get.
+#[test]
+fn every_edited_cell_is_reported_beside_the_refusal_of_the_next_table_get() {
+    replayed_rows::every_edit_is_reported();
+}
+
+proptest! {
+    #[test]
+    fn randomized_row_replay_differential(
+        edits in proptest::collection::vec(
+            (
+                prop::sample::select(vec![0_u32, 5, 6]),
+                prop::sample::select(vec!["f", "s", "w", "n", "keep"]),
+                prop::option::of(0_i64..3),
+            ),
+            0..5,
+        ),
+
+    ) {
+        replayed_rows::random_edits(&edits)?;
+    }
+}
+
+/// The tree lens reports every edited derived field of every node beside
+/// the one refusal of the next get, and beside a root it does not keep.
+#[test]
+fn every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get() {
+    replayed_trees::every_edit_is_reported();
+}
+
+proptest! {
+    #[test]
+    fn randomized_tree_replay_differential(
+        edits in proptest::collection::vec(
+            (
+                prop::sample::select(vec![0_u32, 2, 5, 7]),
+                prop::sample::select(vec!["f", "g", "s", "n", "keep", "other"]),
+                prop::option::of(0_i64..3),
+            ),
+            0..5,
+        ),
+        contraction in prop::bool::ANY,
+    ) {
+        replayed_trees::random_edits(&edits, contraction)?;
     }
 }

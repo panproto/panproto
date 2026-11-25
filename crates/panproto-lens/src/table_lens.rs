@@ -1649,14 +1649,11 @@ fn pull_changed_row(
         if !carries_edit(&trace.operations, &writer) {
             continue;
         }
-        match view_row.get(&field) {
-            Some(value) => {
-                shown.insert(writer, value.clone());
-            }
-            None => {
-                shown.remove(&writer);
-                removed.push(writer);
-            }
+        if let Some(value) = view_row.get(&field) {
+            shown.insert(writer, value.clone());
+        } else {
+            shown.remove(&writer);
+            removed.push(writer);
         }
     }
     if let Some(row) = source.row_mut(id) {
@@ -1909,16 +1906,17 @@ fn table_transform_trace(
     let mut node = panproto_inst::Node::new(id.0, table.clone());
     node.extra_fields.clone_from(row);
     let transforms = lens.compiled.value_transforms(table);
-    let mut operations = Vec::new();
-    if !transforms.is_empty() {
+    let operations = if transforms.is_empty() {
+        Vec::new()
+    } else {
         let ctx = panproto_inst::TransformContext::for_table(
             Some(&lens.src_schema),
             source,
             id,
             &transforms,
         );
-        operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?;
-    }
+        panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?
+    };
     Ok(TransformTrace {
         operations,
         fields: node.extra_fields,
@@ -2058,7 +2056,9 @@ fn key_refusal(
 /// The clause-5 refusal of a view whose restored source get refuses, at the
 /// element the refusal arose at: a row, or a pair at the pair stage.
 fn next_get_refusal(refusal: TableRefusal) -> PutDomainError {
-    let elem = refusal.element.unwrap_or(ViewRef::Row(RowId(0)));
+    let elem = refusal
+        .element
+        .map_or(ViewRef::Row(RowId(0)), |element| *element);
     let refusal = match refusal.error.unlocated() {
         RestrictError::SurvivalPredicateFailed { source, .. } => match source {
             panproto_expr::ExprError::TypeError { expected, got } if expected == "bool" => {

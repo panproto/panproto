@@ -5147,13 +5147,13 @@
               "role": "differential",
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
-              "test": "replayed_trees::every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get"
+              "test": "every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get"
             },
             {
               "role": "differential",
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
-              "test": "replayed_trees::randomized_tree_replay_differential"
+              "test": "randomized_tree_replay_differential"
             }
           ]
         },
@@ -5392,13 +5392,13 @@
               "role": "differential",
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
-              "test": "replayed_rows::every_edited_cell_is_reported_beside_the_refusal_of_the_next_get"
+              "test": "every_edited_cell_is_reported_beside_the_refusal_of_the_next_table_get"
             },
             {
               "role": "differential",
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
-              "test": "replayed_rows::randomized_row_replay_differential"
+              "test": "randomized_row_replay_differential"
             }
           ]
         },

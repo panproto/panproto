@@ -662,7 +662,6 @@ impl GraphLens<'_> {
     ) -> Result<Graph, Vec<PutDomainError>> {
         let mut errs = id_collisions(view, c);
         let mut anchors: BTreeMap<u32, Name> = BTreeMap::new();
-        let mut undetermined = BTreeSet::new();
         let mut out = Graph::default();
         for (id, n) in view
             .nodes
@@ -673,13 +672,10 @@ impl GraphLens<'_> {
                 Ok(a) => {
                     anchors.insert(*id, a);
                 }
-                Err(candidates) => {
-                    undetermined.insert(*id);
-                    errs.push(PutDomainError::AmbiguousReverseAnchor {
-                        elem: ViewRef::Node(*id),
-                        candidates,
-                    });
-                }
+                Err(candidates) => errs.push(PutDomainError::AmbiguousReverseAnchor {
+                    elem: ViewRef::Node(*id),
+                    candidates,
+                }),
             }
         }
         let anchor_of = |n: u32| {

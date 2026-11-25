@@ -7252,18 +7252,8 @@ fn replay_successor(value: &Value) -> Option<Value> {
     }
 }
 
-/// Definition: The replay carrier.
-///
-/// The vertices `a` and `c` run the program, and they and `d` survive where
-/// `keep` is true; `b` is dropped. The source has nodes `0: a -> 1: b ->
-/// 2: c` and `5: a -> 6: b -> 7: c`, which get contracts, a node `3: d` that
-/// its predicate drops under the edge `12` from node 0, whose fate has no
-/// target edge, and a fan `4` with parent 0 and child 2 under `x`.
-///
-/// Book anchors: `L-lenses-4`.
-#[must_use]
-pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
-    use crate::restrict::{HYPER_LABEL, HYPER_PARENT};
+/// The source and target schemas of the replay carrier.
+fn replay_refusal_schemas() -> (Schema, Schema) {
     let fan = |labels: &[&str]| crate::schema::HyperEdge {
         kind: "fan".to_owned(),
         signature: labels
@@ -7296,6 +7286,39 @@ pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
     target
         .hyper_edges
         .insert("h".to_owned(), fan(&["x", "y", "z"]));
+    (source, target)
+}
+
+/// The program of the replay carrier.
+fn replay_refusal_program() -> crate::lens::FieldProgram {
+    crate::lens::FieldProgram {
+        name: "default f, default g, compute s",
+        vertices: vec!["a".to_owned(), "c".to_owned()],
+        steps: vec![
+            crate::lens::FieldStep::Default {
+                key: "f",
+                value: Value::Int(0),
+            },
+            crate::lens::FieldStep::Default {
+                key: "g",
+                value: Value::Int(0),
+            },
+            crate::lens::FieldStep::Compute {
+                target: "s",
+                source: "n",
+                forward: replay_successor,
+                inverse: None,
+            },
+        ],
+    }
+}
+
+/// The migration of the replay carrier.
+fn replay_refusal_migration(
+    source: &Schema,
+    target: &Schema,
+    program: &crate::lens::FieldProgram,
+) -> Migration {
     let label_map = |pairs: &[(&str, &str)]| {
         (
             "h".to_owned(),
@@ -7314,28 +7337,7 @@ pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
                 .collect::<BTreeSet<_>>(),
         )
     };
-    let program_vertices = ["a".to_owned(), "c".to_owned()];
-    let layer = KeptFieldProgram(crate::lens::FieldProgram {
-        name: "default f, default g, compute s",
-        vertices: program_vertices.to_vec(),
-        steps: vec![
-            crate::lens::FieldStep::Default {
-                key: "f",
-                value: Value::Int(0),
-            },
-            crate::lens::FieldStep::Default {
-                key: "g",
-                value: Value::Int(0),
-            },
-            crate::lens::FieldStep::Compute {
-                target: "s",
-                source: "n",
-                forward: replay_successor,
-                inverse: None,
-            },
-        ],
-    });
-    let migration = Migration {
+    Migration {
         surviving_verts: target
             .vertices
             .keys()
@@ -7355,13 +7357,19 @@ pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
         ]
         .into(),
         conditional: ["a", "c", "d"].map(str::to_owned).into(),
-        transformed: program_vertices.iter().cloned().collect(),
-        output_fields: program_vertices
+        transformed: program.vertices.iter().cloned().collect(),
+        output_fields: program
+            .vertices
             .iter()
-            .map(|vertex| (vertex.clone(), layer.0.output_fields()))
+            .map(|vertex| (vertex.clone(), program.output_fields()))
             .collect(),
         ..Migration::default()
-    };
+    }
+}
+
+/// The source graph of the replay carrier.
+fn replay_refusal_graph() -> Graph {
+    use crate::restrict::{HYPER_LABEL, HYPER_PARENT};
     let mut graph = Graph::default();
     for (id, anchor) in [
         (0, "a"),
@@ -7410,12 +7418,28 @@ pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
             },
         );
     }
+    graph
+}
+
+/// Definition: The replay carrier.
+///
+/// The vertices `a` and `c` run the program, and they and `d` survive where
+/// `keep` is true; `b` is dropped. The source has nodes `0: a -> 1: b ->
+/// 2: c` and `5: a -> 6: b -> 7: c`, which get contracts, a node `3: d` that
+/// its predicate drops under the edge `12` from node 0, whose fate has no
+/// target edge, and a fan `4` with parent 0 and child 2 under `x`.
+///
+/// Book anchors: `L-lenses-4`.
+#[must_use]
+pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
+    let (source, target) = replay_refusal_schemas();
+    let program = replay_refusal_program();
     ReplayRefusalCarrier {
+        migration: replay_refusal_migration(&source, &target, &program),
         source,
         target,
-        migration,
-        layer,
-        graph,
+        layer: KeptFieldProgram(program),
+        graph: replay_refusal_graph(),
     }
 }
 
