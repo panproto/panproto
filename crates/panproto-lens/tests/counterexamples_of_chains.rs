@@ -1,0 +1,636 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! Chains of lens steps that once had another get than their steps in sequence,
+//! or a step that reached outside its scope. Each chain either has the get of
+//! its steps in sequence, or is refused as one lens.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use panproto_gat::{EnrichmentKind, LayoutPolicySpec, Name, TheoryMorphism, TheoryTransform};
+use panproto_inst::value::FieldPresence;
+use panproto_inst::{Node, Value, WInstance};
+use panproto_lens::protolens::{combinators, elementary};
+use panproto_lens::{EditLens, Lens, ProtolensChain, get, put};
+use panproto_schema::{Edge, Protocol, Schema, SchemaBuilder};
+
+type E<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+
+fn schema(vertices: &[(&str, &str)], edges: &[E<'_>]) -> Schema {
+    let protocol = Protocol::default();
+    let mut builder = SchemaBuilder::new(&protocol);
+    for (id, kind) in vertices {
+        builder = builder.vertex(id, kind, None).unwrap();
+    }
+    for (src, tgt, kind, name) in edges {
+        builder = builder.edge(src, tgt, kind, *name).unwrap();
+    }
+    builder.build().unwrap()
+}
+
+fn edge((src, tgt, kind, name): E<'_>) -> Edge {
+    Edge {
+        src: src.into(),
+        tgt: tgt.into(),
+        kind: kind.into(),
+        name: name.map(Name::from),
+    }
+}
+
+/// A tree of nodes `(anchor, value)`, each after the first with its parent and
+/// the edge to it.
+fn tree(root: &str, rest: &[(u32, E<'_>, Option<&str>)]) -> WInstance {
+    let mut nodes = HashMap::from([(0, Node::new(0, root))]);
+    let mut arcs = Vec::new();
+    for (id, (parent, label, value)) in (1u32..).zip(rest) {
+        let mut node = Node::new(id, label.1);
+        if let Some(value) = value {
+            node = node.with_value(FieldPresence::Present(Value::Str((*value).to_owned())));
+        }
+        nodes.insert(id, node);
+        arcs.push((*parent, id, edge(*label)));
+    }
+    WInstance::new(nodes, arcs, vec![], 0, root.into())
+}
+
+/// The nodes of a view by the path of names to them.
+fn shown(view: &WInstance) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut pending = vec![(view.root, String::new())];
+    while let Some((id, path)) = pending.pop() {
+        let node = &view.nodes[&id];
+        out.entry(path.clone())
+            .or_default()
+            .push(format!("{}={:?}", node.anchor, node.value));
+        for (name, value) in &node.extra_fields {
+            out.entry(format!("{path}.{name}"))
+                .or_default()
+                .push(format!("{value:?}"));
+        }
+        for (parent, child, label) in &view.arcs {
+            if *parent == id {
+                let name = label.name.as_deref().unwrap_or("_");
+                pending.push((*child, format!("{path}.{name}")));
+            }
+        }
+    }
+    for values in out.values_mut() {
+        values.sort();
+    }
+    out
+}
+
+/// The lenses of `steps`, each at the target schema of the one before.
+fn in_sequence(steps: &[ProtolensChain], schema: &Schema) -> Vec<Lens> {
+    let protocol = Protocol::default();
+    let mut lenses: Vec<Lens> = Vec::new();
+    for step in steps {
+        let running = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
+        let lens = step.instantiate(running, &protocol).expect("a step");
+        lenses.push(lens);
+    }
+    lenses
+}
+
+type Shown = Result<BTreeMap<String, Vec<String>>, ()>;
+
+fn sequential_view(lenses: &[Lens], source: &WInstance) -> Shown {
+    let mut view = source.clone();
+    for lens in lenses {
+        view = get(lens, &view).map_err(|_| ())?.0;
+    }
+    Ok(shown(&view))
+}
+
+/// The chain of `steps` shows what its steps show in sequence, or is no one lens.
+fn agrees(schema: &Schema, steps: &[ProtolensChain], source: &WInstance) {
+    let lenses = in_sequence(steps, schema);
+    let sequential = sequential_view(&lenses, source);
+    let chain = combinators::pipeline(steps.to_vec());
+    let Ok(fused) = chain.instantiate(schema, &Protocol::default()) else {
+        return;
+    };
+    let at_once = get(&fused, source)
+        .map(|(view, _)| shown(&view))
+        .map_err(|_| ());
+    assert_eq!(at_once, sequential);
+}
+
+fn one(step: panproto_lens::Protolens) -> ProtolensChain {
+    ProtolensChain::new(vec![step])
+}
+
+// ---------------------------------------------------------------------------
+// Scoped steps
+// ---------------------------------------------------------------------------
+
+fn scoped_schema() -> Schema {
+    schema(
+        &[
+            ("r", "object"),
+            ("r.title", "string"),
+            ("r.items", "object"),
+            ("r.items.x", "string"),
+        ],
+        &[
+            ("r", "r.title", "prop", Some("title")),
+            ("r", "r.items", "prop", Some("items")),
+            ("r.items", "r.items.x", "prop", Some("x")),
+        ],
+    )
+}
+
+fn scoped_record() -> WInstance {
+    tree(
+        "r",
+        &[
+            (0, ("r", "r.title", "prop", Some("title")), Some("T")),
+            (0, ("r", "r.items", "prop", Some("items")), None),
+            (2, ("r.items", "r.items.x", "prop", Some("x")), Some("X")),
+        ],
+    )
+}
+
+#[test]
+fn a_scoped_rename_leaves_what_is_outside_its_scope() {
+    let step = one(elementary::scoped(
+        "r.items",
+        elementary::rename_op("prop", "attr"),
+    ));
+    let lens = step
+        .instantiate(&scoped_schema(), &Protocol::default())
+        .unwrap();
+    let view = shown(&get(&lens, &scoped_record()).unwrap().0);
+    assert_eq!(
+        view.keys().collect::<Vec<_>>(),
+        ["", ".items", ".items.x", ".title"]
+    );
+}
+
+#[test]
+fn a_scoped_pullback_leaves_what_is_outside_its_scope() {
+    let ops: HashMap<Arc<str>, Arc<str>> = HashMap::from([("prop".into(), "attr".into())]);
+    let morphism = TheoryMorphism::new("rename", "a", "b", HashMap::new(), ops);
+    let mut inner = elementary::rename_op("prop", "attr");
+    inner.target.transform = TheoryTransform::Pullback(morphism);
+    let step = one(elementary::scoped("r.items", inner));
+    let lens = step
+        .instantiate(&scoped_schema(), &Protocol::default())
+        .unwrap();
+    let view = shown(&get(&lens, &scoped_record()).unwrap().0);
+    assert_eq!(
+        view.keys().collect::<Vec<_>>(),
+        ["", ".items", ".items.x", ".title"]
+    );
+}
+
+#[test]
+fn a_scoped_removal_by_kind_removes_nothing_outside_its_scope() {
+    let step = one(elementary::scoped(
+        "r.items",
+        elementary::remove_sort("string"),
+    ));
+    let lens = step
+        .instantiate(&scoped_schema(), &Protocol::default())
+        .unwrap();
+    let view = shown(&get(&lens, &scoped_record()).unwrap().0);
+    assert_eq!(view.keys().collect::<Vec<_>>(), ["", ".items", ".title"]);
+}
+
+#[test]
+fn a_scoped_removal_of_a_shared_vertex_leaves_no_dangling_edge() {
+    let s = schema(
+        &[("r", "object"), ("i", "object"), ("x", "string")],
+        &[
+            ("r", "x", "prop", Some("x")),
+            ("r", "i", "prop", Some("i")),
+            ("i", "x", "prop", Some("x")),
+        ],
+    );
+    let step = one(elementary::scoped("i", elementary::remove_sort("x")));
+    let lens = step.instantiate(&s, &Protocol::default()).unwrap();
+    for edge in lens.tgt_schema.edges.keys() {
+        assert!(lens.tgt_schema.vertices.contains_key(&edge.tgt), "{edge:?}");
+    }
+    let source = tree(
+        "r",
+        &[
+            (0, ("r", "x", "prop", Some("x")), Some("X")),
+            (0, ("r", "i", "prop", Some("i")), None),
+            (2, ("i", "x", "prop", Some("x")), Some("Y")),
+        ],
+    );
+    let view = shown(&get(&lens, &source).unwrap().0);
+    assert_eq!(view.keys().collect::<Vec<_>>(), ["", ".i"]);
+}
+
+/// Tags and authors are of one vertex. The chain removes the list by the kind
+/// that its first step gives it.
+#[test]
+fn a_removal_by_kind_reads_the_kind_that_an_earlier_step_gives() {
+    let s = schema(
+        &[("r", "object"), ("tags", "array"), ("label", "string")],
+        &[
+            ("r", "tags", "prop", Some("tags")),
+            ("tags", "label", "item", None),
+            ("r", "label", "prop", Some("author")),
+        ],
+    );
+    let source = tree(
+        "r",
+        &[
+            (0, ("r", "label", "prop", Some("author")), Some("A")),
+            (0, ("r", "tags", "prop", Some("tags")), None),
+            (2, ("tags", "label", "item", None), Some("T")),
+        ],
+    );
+    let steps = [
+        one(elementary::rename_sort("array", "list")),
+        combinators::remove_field("list"),
+    ];
+    agrees(&s, &steps, &source);
+    let chain = combinators::pipeline(steps.to_vec());
+    if let Ok(lens) = chain.instantiate(&s, &Protocol::default()) {
+        let view = shown(&get(&lens, &source).unwrap().0);
+        assert_eq!(view.keys().collect::<Vec<_>>(), ["", ".author"]);
+    }
+}
+
+#[test]
+fn a_scoped_chain_is_the_chain_of_its_scoped_steps() {
+    let s = schema(
+        &[("r", "object"), ("i", "object"), ("b", "string")],
+        &[("r", "i", "prop", Some("i")), ("i", "b", "prop", Some("b"))],
+    );
+    let source = tree(
+        "r",
+        &[
+            (0, ("r", "i", "prop", Some("i")), None),
+            (1, ("i", "b", "prop", Some("b")), Some("B")),
+        ],
+    );
+    let nest = combinators::nest_field(
+        "i",
+        "b",
+        "n",
+        "object",
+        "prop",
+        Some(Name::from("b")),
+        "n",
+        "b",
+    );
+    let remove = combinators::remove_field("b");
+    let inner = combinators::pipeline(vec![nest.clone(), remove.clone()])
+        .fuse()
+        .unwrap();
+    let mapped = one(combinators::map_items("i", inner));
+    let steps: Vec<ProtolensChain> = [nest, remove]
+        .iter()
+        .map(|step| one(combinators::map_items("i", step.fuse().unwrap())))
+        .collect();
+    let sequential = sequential_view(&in_sequence(&steps, &s), &source);
+    if let Ok(lens) = mapped.instantiate(&s, &Protocol::default()) {
+        let at_once = get(&lens, &source).map(|(v, _)| shown(&v)).map_err(|_| ());
+        assert_eq!(at_once, sequential);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parallel edges and nesting
+// ---------------------------------------------------------------------------
+
+fn parallel() -> (Schema, WInstance, WInstance) {
+    let s = schema(
+        &[("r", "object"), ("l", "string")],
+        &[
+            ("r", "l", "prop", Some("author")),
+            ("r", "l", "prop", Some("editor")),
+        ],
+    );
+    let author = tree("r", &[(0, ("r", "l", "prop", Some("author")), Some("A"))]);
+    let both = tree(
+        "r",
+        &[
+            (0, ("r", "l", "prop", Some("author")), Some("A")),
+            (0, ("r", "l", "prop", Some("editor")), Some("E")),
+        ],
+    );
+    (s, author, both)
+}
+
+fn nest(name: &str, through: &str) -> ProtolensChain {
+    combinators::nest_field(
+        "r",
+        "l",
+        through,
+        "object",
+        "prop",
+        Some(Name::from(name)),
+        through,
+        name,
+    )
+}
+
+#[test]
+fn nesting_one_of_two_parallel_edges_after_the_other_is_dropped() {
+    let (s, author, both) = parallel();
+    let steps = [
+        one(elementary::drop_edge("r", "l", Some(Name::from("author")))),
+        nest("editor", "x"),
+    ];
+    agrees(&s, &steps, &author);
+    agrees(&s, &steps, &both);
+    let lenses = in_sequence(&steps, &s);
+    assert_eq!(
+        sequential_view(&lenses, &author)
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        [""]
+    );
+    assert_eq!(
+        sequential_view(&lenses, &both).unwrap()[".x.editor"],
+        ["l=Some(Present(Str(\"E\")))"]
+    );
+}
+
+/// An expansion is by pair of vertices, so one of two parallel edges cannot be
+/// nested: no value shows under the other's name.
+#[test]
+fn nesting_one_of_two_parallel_edges_shows_no_value_elsewhere() {
+    let (s, _, both) = parallel();
+    let chain = nest("editor", "x");
+    if let Ok(lens) = chain.instantiate(&s, &Protocol::default()) {
+        let view = shown(&get(&lens, &both).unwrap().0);
+        assert_eq!(view[".author"], ["l=Some(Present(Str(\"A\")))"]);
+        assert_eq!(view[".x.editor"], ["l=Some(Present(Str(\"E\")))"]);
+    }
+    let two = combinators::pipeline(vec![nest("author", "x"), nest("editor", "y")]);
+    if let Ok(lens) = two.instantiate(&s, &Protocol::default()) {
+        let view = shown(&get(&lens, &both).unwrap().0);
+        assert_eq!(view[".x.author"], ["l=Some(Present(Str(\"A\")))"]);
+        assert_eq!(view[".y.editor"], ["l=Some(Present(Str(\"E\")))"]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contraction in the schema of its step
+// ---------------------------------------------------------------------------
+
+fn contracting(direct: bool) -> (Schema, WInstance) {
+    let mut edges = vec![("r", "d", "prop", Some("d")), ("d", "x", "prop", Some("x"))];
+    if direct {
+        edges.push(("r", "x", "prop", Some("y")));
+    }
+    let s = schema(&[("r", "object"), ("d", "object"), ("x", "string")], &edges);
+    let source = tree(
+        "r",
+        &[
+            (0, ("r", "d", "prop", Some("d")), None),
+            (1, ("d", "x", "prop", Some("x")), Some("X")),
+        ],
+    );
+    (s, source)
+}
+
+#[test]
+fn a_contraction_resolves_in_the_schema_of_its_step() {
+    let (s, source) = contracting(true);
+    agrees(
+        &s,
+        &[
+            one(elementary::drop_sort("d")),
+            one(elementary::drop_edge("r", "x", Some(Name::from("y")))),
+            one(elementary::add_edge("r", "x", "z", "prop")),
+        ],
+        &source,
+    );
+}
+
+#[test]
+fn a_refused_contraction_is_not_resolved_by_a_later_edge() {
+    let (s, source) = contracting(false);
+    agrees(
+        &s,
+        &[
+            one(elementary::drop_sort("d")),
+            one(elementary::add_edge("r", "x", "z", "prop")),
+        ],
+        &source,
+    );
+}
+
+#[test]
+fn a_hoisted_field_that_a_later_step_drops_does_not_appear_in_an_added_edge() {
+    let (s, source) = contracting(false);
+    agrees(
+        &s,
+        &[
+            combinators::hoist_field("r", "d", "x"),
+            one(elementary::drop_edge("r", "x", Some(Name::from("x")))),
+            one(elementary::add_edge("r", "x", "z", "prop")),
+        ],
+        &source,
+    );
+}
+
+#[test]
+fn a_refused_contraction_is_not_passed_over_by_a_later_removal() {
+    let (s, source) = contracting(false);
+    agrees(
+        &s,
+        &[
+            one(elementary::drop_sort("d")),
+            combinators::remove_field("x"),
+        ],
+        &source,
+    );
+}
+
+#[test]
+fn an_edge_added_beside_a_contraction_does_not_unsettle_it() {
+    let (s, source) = contracting(true);
+    agrees(
+        &s,
+        &[
+            one(elementary::drop_sort("d")),
+            one(elementary::add_edge("r", "x", "z", "prop")),
+        ],
+        &source,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Defaults
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_step_on_a_field_that_an_earlier_step_added() {
+    let s = schema(
+        &[("r", "object"), ("a", "string"), ("b", "string")],
+        &[("r", "a", "prop", Some("a")), ("r", "b", "prop", Some("b"))],
+    );
+    let source = tree(
+        "r",
+        &[
+            (0, ("r", "a", "prop", Some("a")), Some("A")),
+            (0, ("r", "b", "prop", Some("b")), Some("B")),
+        ],
+    );
+    let add =
+        || combinators::add_field_with_label("r", "n", "n", "string", Value::Str("NEW".to_owned()));
+    let later: Vec<ProtolensChain> = vec![
+        combinators::remove_field("n"),
+        combinators::rename_field("r", "n", "n", "z"),
+        one(elementary::drop_edge("r", "n", Some(Name::from("n")))),
+        one(elementary::add_edge("r", "n", "m", "prop")),
+        one(elementary::drop_sort("n")),
+    ];
+    for step in later {
+        agrees(&s, &[add(), step], &source);
+    }
+    // The vertex alone has no place for its default; a later edge gives none.
+    agrees(
+        &s,
+        &[
+            one(elementary::add_sort(
+                "n",
+                "string",
+                Value::Str("NEW".to_owned()),
+            )),
+            one(elementary::add_edge("r", "n", "n", "prop")),
+        ],
+        &source,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Drivers, edit lenses, declarations
+// ---------------------------------------------------------------------------
+
+struct Counting(AtomicUsize);
+
+impl panproto_lens::enrichment_registry::LayoutEnricher for Counting {
+    fn enrich(
+        &self,
+        schema: &Schema,
+        _: &LayoutPolicySpec,
+    ) -> Result<Schema, panproto_lens::LensError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(schema.clone())
+    }
+}
+
+#[test]
+fn a_chain_evaluates_each_transform_once() {
+    let driver = Arc::new(Counting(AtomicUsize::new(0)));
+    panproto_lens::enrichment_registry::register_enricher(
+        EnrichmentKind::Layout,
+        "counting",
+        driver.clone(),
+    );
+    let mut enrich = elementary::rename_sort("absent", "absent2");
+    enrich.source.precondition = panproto_gat::TheoryConstraint::Unconstrained;
+    enrich.target.precondition = panproto_gat::TheoryConstraint::Unconstrained;
+    enrich.target.transform = TheoryTransform::AddEnrichment {
+        kind: EnrichmentKind::Layout,
+        enricher: "counting".into(),
+        policy: LayoutPolicySpec::default(),
+    };
+    enrich.complement_constructor = panproto_lens::ComplementConstructor::Empty;
+    let chain = combinators::pipeline(vec![one(enrich), combinators::remove_field("r.title")]);
+    let _ = chain.instantiate(&scoped_schema(), &Protocol::default());
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1);
+    driver.0.store(0, Ordering::SeqCst);
+    let _ = chain.instantiate_staged(&scoped_schema(), &Protocol::default());
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1);
+}
+
+/// A step's view is an instance of the step's target: no attribute has the name
+/// of an edge that the source schema has at the node and the target has not.
+#[test]
+fn no_attribute_outlives_the_edge_it_stands_for() {
+    let s = schema(
+        &[("r", "object"), ("a", "string")],
+        &[("r", "a", "prop", Some("a"))],
+    );
+    let source = tree("r", &[(0, ("r", "a", "prop", Some("a")), Some("A"))]);
+    let add =
+        combinators::add_field_with_label("r", "n", "n", "string", Value::Str("NEW".to_owned()));
+    for (step, names) in [
+        (combinators::remove_field("n"), vec!["", ".a"]),
+        (
+            combinators::rename_field("r", "n", "n", "z"),
+            vec!["", ".a", ".z"],
+        ),
+        (
+            one(elementary::drop_edge("r", "n", Some(Name::from("n")))),
+            vec!["", ".a"],
+        ),
+        (one(elementary::drop_sort("n")), vec!["", ".a"]),
+    ] {
+        let lenses = in_sequence(&[add.clone(), step], &s);
+        let view = sequential_view(&lenses, &source).unwrap();
+        assert_eq!(view.keys().collect::<Vec<_>>(), names);
+    }
+}
+
+#[test]
+fn an_edit_lens_that_severs_an_edge_is_no_isomorphism() {
+    let (s, _, _) = parallel();
+    let mut compiled = panproto_inst::CompiledMigration {
+        surviving_verts: s.vertices.keys().cloned().collect(),
+        surviving_edges: s.edges.keys().cloned().collect(),
+        ..Default::default()
+    };
+    let cut = edge(("r", "l", "prop", Some("author")));
+    compiled.severed.insert(cut);
+    let lens = Lens {
+        compiled,
+        src_schema: s.clone(),
+        tgt_schema: s,
+    };
+    let edit = EditLens::from_lens(lens, Protocol::default());
+    assert_ne!(edit.optic_kind(), panproto_lens::OpticKind::Iso);
+}
+
+#[test]
+fn removing_the_field_of_a_key_leaves_a_schema_whose_lens_runs() {
+    use panproto_schema::{Key, KeyPart, KeyRole, KeyScope};
+    let mut s = schema(
+        &[("t", "object"), ("t.id", "string"), ("t.x", "string")],
+        &[
+            ("t", "t.id", "prop", Some("id")),
+            ("t", "t.x", "prop", Some("x")),
+        ],
+    );
+    s.declarations.keys.insert(
+        "t".into(),
+        vec![Key {
+            id: "by-id".into(),
+            parts: vec![KeyPart::Path(vec![edge(("t", "t.id", "prop", Some("id")))])],
+            role: KeyRole::Primary,
+            scope: KeyScope::Global,
+            equality: Vec::new(),
+        }],
+    );
+    let source = tree(
+        "t",
+        &[
+            (0, ("t", "t.id", "prop", Some("id")), Some("1")),
+            (0, ("t", "t.x", "prop", Some("x")), Some("X")),
+        ],
+    );
+    for chain in [
+        combinators::remove_field("t.id"),
+        one(elementary::drop_sort("t.id")),
+    ] {
+        let lens = chain.instantiate(&s, &Protocol::default()).unwrap();
+        let (view, complement) = get(&lens, &source).unwrap();
+        assert_eq!(shown(&view).keys().collect::<Vec<_>>(), ["", ".x"]);
+        assert_eq!(
+            shown(&put(&lens, &view, &complement).unwrap()),
+            shown(&source)
+        );
+    }
+}
