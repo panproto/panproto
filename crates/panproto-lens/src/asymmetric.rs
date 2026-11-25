@@ -1720,15 +1720,17 @@ fn replay_violations(
 }
 
 /// The violations of node `id`, shown as `shown` in the view, against the
-/// replay of its transforms on the restored source: every coordinate of its
-/// payload at which the two differ.
+/// replay of its transforms on the restored source.
 ///
 /// `baseline` holds the operations the transforms executed on the baseline
-/// source, or `None` when they refused it. The last operation of the
-/// baseline run and the replay to write or erase a coordinate decides its
-/// refusal: a computation or a default makes it derived, and any other
-/// operation, or none, makes it one no inverse reaches. Coordinates are
-/// listed latest writer first, then those no operation touches.
+/// source, or `None` when they refused it. The coordinates compared are
+/// those the baseline run or the replay writes or erases, since restoration
+/// gives every other coordinate the view's presence and value. A refused
+/// baseline run carries no edit back, so every coordinate is compared there.
+/// The last operation to write or erase a coordinate decides its refusal: a
+/// computation or a default makes it derived, and any other operation, or
+/// none, makes it one no inverse reaches. Coordinates are listed latest
+/// writer first, then those no operation touches.
 ///
 /// An output shown on a scalar child of the node counts as shown where the
 /// baseline run carried the edit to that child, and nowhere else.
@@ -1749,17 +1751,19 @@ pub(crate) fn replay_disagreements<'a>(
         .rev()
         .map(|(coordinate, transform)| (coordinate, Some(transform)))
         .collect();
-    let keys: BTreeSet<&str> = shown
-        .extra_fields
-        .keys()
-        .chain(replay.fields.keys())
-        .map(String::as_str)
-        .collect();
-    coordinates.extend(
-        keys.into_iter()
-            .map(|key| (TransformCoordinate::Field(key), None)),
-    );
-    coordinates.push((TransformCoordinate::OwnValue, None));
+    if baseline.is_none() {
+        let keys: BTreeSet<&str> = shown
+            .extra_fields
+            .keys()
+            .chain(replay.fields.keys())
+            .map(String::as_str)
+            .collect();
+        coordinates.extend(
+            keys.into_iter()
+                .map(|key| (TransformCoordinate::Field(key), None)),
+        );
+        coordinates.push((TransformCoordinate::OwnValue, None));
+    }
 
     let mut seen = HashSet::new();
     let mut found = Vec::new();

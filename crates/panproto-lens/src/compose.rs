@@ -1657,6 +1657,19 @@ mod tests {
         );
     }
 
+    /// Whether put refuses a view because the next get would not keep its
+    /// root.
+    fn hides_the_root(put: &Result<panproto_inst::WInstance, LensError>) -> bool {
+        matches!(
+            put,
+            Err(LensError::PutDomain(error))
+                if **error
+                    == panproto_inst::PutDomainError::SurvivalPredicateFails {
+                        elem: panproto_inst::ViewRef::Node(0),
+                    }
+        )
+    }
+
     #[test]
     fn fusion_preserves_identity_extended_reverse_anchor_composition() {
         let protocol = panproto_schema::Protocol::default();
@@ -1699,10 +1712,13 @@ mod tests {
             .test_unwrap("root exists")
             .anchor = Name::from("b");
         sequential_view.schema_root = Name::from("b");
-        let intermediate = crate::asymmetric::put(&second, &sequential_view, &second_complement)
-            .test_unwrap("second put uses identity extension outside c");
-        let sequential = crate::asymmetric::put(&first, &intermediate, &first_complement)
-            .test_unwrap("first put maps b back to a");
+        // `b` is no vertex the second get keeps, so no put returns a node
+        // restored there.
+        assert!(hides_the_root(&crate::asymmetric::put(
+            &second,
+            &sequential_view,
+            &second_complement
+        )));
 
         let candidate = fuse(&first, &second).test_unwrap("the structural migrations compose");
         let (mut fused_view, fused_complement) =
@@ -1713,14 +1729,25 @@ mod tests {
             .test_unwrap("root exists")
             .anchor = Name::from("b");
         fused_view.schema_root = Name::from("b");
-        let fused = crate::asymmetric::put(&candidate, &fused_view, &fused_complement)
-            .test_unwrap("candidate put uses its own identity extension");
-
-        assert_eq!(sequential.nodes[&0].anchor, Name::from("a"));
-        assert_eq!(fused.nodes[&0].anchor, Name::from("b"));
+        assert!(hides_the_root(&crate::asymmetric::put(
+            &candidate,
+            &fused_view,
+            &fused_complement
+        )));
+        // The anchors the two puts restore differ: `a` through the first
+        // lens's reverse map, and `b` through the candidate's identity
+        // extension.
+        assert_eq!(middle.nodes[&0].anchor, Name::from("b"));
+        assert_eq!(
+            crate::asymmetric::put(&first, &middle, &first_complement)
+                .test_unwrap("first put maps b back to a")
+                .nodes[&0]
+                .anchor,
+            Name::from("a")
+        );
         assert!(
             tree_fusion(&first, &second).is_none(),
-            "two non-identity relabelings must remain atomic on outside-schema edits"
+            "two non-identity relabelings must remain atomic on outside-schema anchors"
         );
     }
 
@@ -1756,21 +1783,33 @@ mod tests {
             crate::asymmetric::get(&second, &middle).test_unwrap("second tree get");
         sequential_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
         sequential_view.schema_root = Name::from("y");
-        let intermediate = crate::asymmetric::put(&second, &sequential_view, &second_complement)
-            .test_unwrap("second put uses identity extension at y");
-        let sequential = crate::asymmetric::put(&first, &intermediate, &first_complement)
-            .test_unwrap("first put uses its raw reverse entry");
+        assert!(hides_the_root(&crate::asymmetric::put(
+            &second,
+            &sequential_view,
+            &second_complement
+        )));
+        // The first lens's raw entry restores `y` at `x`, which the composed
+        // reverse map of the candidate does not.
+        let mut first_view = middle.clone();
+        first_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
+        first_view.schema_root = Name::from("y");
+        assert!(hides_the_root(&crate::asymmetric::put(
+            &first,
+            &first_view,
+            &first_complement
+        )));
 
         let candidate = fuse(&first, &second).test_unwrap("the raw migrations compose");
         let (mut fused_view, fused_complement) =
             crate::asymmetric::get(&candidate, &source).test_unwrap("candidate tree get");
         fused_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
         fused_view.schema_root = Name::from("y");
-        let fused = crate::asymmetric::put(&candidate, &fused_view, &fused_complement)
-            .test_unwrap("candidate put uses its composed reverse map");
+        assert!(hides_the_root(&crate::asymmetric::put(
+            &candidate,
+            &fused_view,
+            &fused_complement
+        )));
 
-        assert_eq!(sequential.nodes[&0].anchor, Name::from("x"));
-        assert_eq!(fused.nodes[&0].anchor, Name::from("y"));
         assert!(
             tree_fusion(&first, &second).is_none(),
             "raw remap entries outside the declared carrier still affect put"
