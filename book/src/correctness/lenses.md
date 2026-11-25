@@ -22,7 +22,7 @@ The **Single-Step Basis** of a view is the finite set of one-step edits a law ch
 
 Every finite claim below is checked by an exhaustive differential test over a stated scope and by a property-based test that perturbs its operational families. For small fixed boundary families, the property test traverses every case that the shared scope assigns to it. Such a test reports that no counterexample was found through its printed bound; it does not prove the law, which the proof does.
 
-The twenty laws proceed in five groups: L1–L4 fix lens identity, graph complements, graph operations and the graph put domain; L5–L12 extend these results to trees, tables, complement merging and the five law gates; L13–L16 establish the lens path category and fusion; L17–L18 state the graph/tree and graph/table commuting squares; and L19–L20 cover protolens instantiation and application.
+The twenty-one laws proceed in six groups: L1–L4 fix lens identity, graph complements, graph operations and the graph put domain; L5–L12 extend these results to trees, tables, complement merging and the five law gates; L13–L16 establish the lens path category and fusion; L17–L18 state the graph/tree and graph/table commuting squares; and L19–L20 cover protolens instantiation and application. L21 states what removing a field does.
 
 ## One lens value drives every shape {#L-lenses-1}
 
@@ -987,3 +987,47 @@ Protolens and checked instantiation are those of [L-lenses-19](#L-lenses-19); gr
 - File: `crates/panproto-lens/src/graph_protolens.rs`
 - File: `crates/panproto-reference/src/pages/lenses/protolens.rs`
 - File: `crates/panproto-reference/src/enumerate/lenses.rs`
+
+## Removing a field severs the edges into it {#L-lenses-21}
+
+### Statement
+
+Let $S$ be a schema and $\tau$ a field, and let $R$ be the set of the vertices of $S$ whose id or kind is $\tau$. The lens `remove_field`($\tau$) at $S$ has the target $S$ without the vertices of $R$ and their edges, and the structural migration that keeps every other vertex and every edge between two of them under its name, and severs the edges into $R$. Thus:
+
+1. *Get.* The graph view of a graph is the graph without the nodes over $R$ and the edges with an end over $R$, and no edge is synthesized. The tree view of a tree is the tree without every subtree whose root is over $R$. Get is defined on every graph, and on every tree whose root is not over $R$.
+2. *GetPut.* $\operatorname{put}(\operatorname{get}(s)) = s$.
+3. *PutGet.* Let $(v, c) = \operatorname{get}(s)$, and let $w$ be a graph over the target, none of whose nodes or edges has the id of one that $c$ drops, and in which each node of $s$ that an edge of $c$ ends at has the anchor it has in $s$. Then $\operatorname{get}(\operatorname{put}(w, c)) = w$, with equal ids. The same holds of trees.
+
+A lens derived from a schema diff or from an alignment severs an edge into a removed vertex exactly when contraction runs along the edge and no contraction pair whose region holds it resolves in the target. `drop_sort`($\tau$) severs no edge.
+
+### Outside the domain
+
+A tree whose root is over $R$ is refused as `RootPruned`. A schema with no vertex of id or kind $\tau$ is refused before instantiation ([L-lenses-19](#L-lenses-19)). The migration that the lens holds names only those edges into $R$ that lie on a walk between two vertices outside $R$ whose internal vertices are in $R$; by step 1 this is the same lens.
+
+### Definitions used
+
+A structural migration, its get on graphs and the words kept, realized and region are those of [L-restrict-and-contraction-17](./restrict-and-contraction.md#L-restrict-and-contraction-17), and tree get that of [L-restrict-and-contraction-15](./restrict-and-contraction.md#L-restrict-and-contraction-15). For the lens of the statement the complement of a graph holds the nodes over $R$ and the edges with an end over $R$, and put adds them to the view, an edge only when both its ends are there; the nodes of the view keep their anchors and its edges their labels, since the migration is the identity where it is defined. For a tree the complement holds the removed subtrees and the arcs into them, and put adds them likewise, with the order of the arcs of the source.
+
+### Proof
+
+1. *Which edges matter.* Let $e$ be an edge into $R$ on no walk between two vertices outside $R$ through vertices in $R$. Get along a structural migration reads an edge of the graph that is not kept only as part of a walk that realizes a pair; a graph walk that realizes a pair has the labels of such a schema walk, and none of them is $e$. So severing $e$ changes no realized pair, and no view. In a tree, a kept node below an arc labelled $e$ would give such a walk, from the nearest node above the arc outside $R$, which exists when the root is outside $R$. So there is none, and the subtree below the arc is not in the view either way.
+2. *Get on graphs.* Every vertex outside $R$ is kept under its name, and the vertices of $R$ are not. An edge between kept vertices is in the target and is not severed, since it does not end in $R$; it is kept under its label. A walk with an internal node over $R$ has an edge into $R$, which is severed, so no pair is realized, and get is defined everywhere.
+3. *Get on trees.* An arc into a node over $R$ is severed, so the subtree below it is not visited; no other arc is severed, and no arc between kept nodes has the fate `Drop`. So the tree that remains is the tree without the subtrees whose roots are over $R$, and all its nodes are kept, with their arcs. Each label is its own image, so arcs from two source edges never land on one edge.
+4. *GetPut.* By step 2 the view and the complement of a graph have together exactly its nodes and edges, with their anchors, payloads and labels, and both ends of each edge of the complement are there. By step 3 the same holds of a tree, and put takes the order of the arcs from the source.
+5. *PutGet.* Let $h = \operatorname{put}(w, c)$. By the hypothesis on ids, the nodes of $h$ are those of $w$ and the dropped nodes of $c$, with no clash, and likewise the edges. The graph $h$ is a graph over $S$: the edges of $w$ run between the anchors of their ends, and an edge of $c$ has in $s$ a label between the anchors of its ends, an end over $R$ has its anchor in $h$, and an end not over $R$ has the anchor that it has in $s$ by the hypothesis. By step 2 for $h$, its view has the nodes that are not over $R$, which are those of $w$, and the edges without an end over $R$. Each edge of $c$ has an end over $R$ and each edge of $w$ has none, so these are the edges of $w$. Ids are unchanged. For a tree, $h$ is $w$ with subtrees whose roots are over $R$ added below its nodes, and step 3 gives $w$.
+6. *Diffs, alignments and `drop_sort`.* These sentences define which edges the lenses sever. $\blacksquare$
+
+### Executable counterpart
+
+- Law ID: `lenses.remove-field`
+- Reference: `panproto_reference::lens::tree_component_view`
+- Enumerator: every schema over `a`, `b` and `c` with one to three of four edges, every nonempty set of kept vertices and every nonempty severed set, crossed with every tree of at most four nodes and its graph
+- Exhaustive differential test: `every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph)'`
+- Fixed differential test: `remove_field_drops_the_field_and_what_lies_below_it; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=remove_field_drops_the_field_and_what_lies_below_it)'`
+- Fixed differential test: `a_diff_lens_severs_exactly_where_no_contraction_resolves; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=a_diff_lens_severs_exactly_where_no_contraction_resolves)'`
+- Fixed differential test: `drop_sort_still_contracts; command: cargo nextest run --locked -p panproto-lens --test severed_edges_satisfy_the_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=drop_sort_still_contracts)'`
+- Evidence scope: the five law gates of production, on the single-step edits of each view, for every severing lens of the carrier, which is wider than `remove_field`
+- File: `crates/panproto-lens/src/protolens.rs`
+- File: `crates/panproto-lens/src/diff_to_protolens.rs`
+- File: `crates/panproto-lens/src/auto_lens.rs`
+- File: `crates/panproto-lens/src/asymmetric.rs`

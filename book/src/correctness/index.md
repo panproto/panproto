@@ -39,7 +39,7 @@ A statement its author cannot prove is reported as a defect and is never weakene
 
 ## Pages
 
-The table lists each correctness page and the number of laws it proves for the tree, table and graph engine.
+The table lists each correctness page and the number of laws it states for the tree, table and graph engine. The pages are being revised, and not every law has a complete proof: some proofs describe the implementation or name tests where a proof step is needed.
 
 | Page | Laws |
 |---|---|
@@ -49,9 +49,9 @@ The table lists each correctness page and the number of laws it proves for the t
 | [Keys and registration](keys-and-registration.md) | 18 |
 | [Instance representation](representation.md) | 8 |
 | [Kan extensions](kan-extensions.md) | 12 |
-| [Restriction and contraction](restrict-and-contraction.md) | 13 |
+| [Restriction and contraction](restrict-and-contraction.md) | 17 |
 | [Edits](edits.md) | 8 |
 | [Validation](validation.md) | 20 |
 | [Segments](segments.md) | 10 |
-| [Lenses](lenses.md) | 20 |
+| [Lenses](lenses.md) | 21 |
 | [Reference resolution](resolution.md) | 16 |

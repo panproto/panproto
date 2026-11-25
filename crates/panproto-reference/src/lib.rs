@@ -38,6 +38,8 @@
 //! | Restriction plan compilation | [`restrict::compile`] | `restrict-and-contraction.md` |
 //! | Restrict (Delta, then contraction, then fans) | [`restrict::get`] | `restrict-and-contraction.md` |
 //! | Restrict reachability by explicit walks | [`restrict::realized_pairs_by_walks`] | `restrict-and-contraction.md` |
+//! | The source schema without its severed edges | [`restrict::without_severed`] | `restrict-and-contraction.md` |
+//! | The tree view on every plan, severed edges included | [`lens::tree_component_view`] | `restrict-and-contraction.md` |
 //! | Relational-column and ordered-child restriction observables | [`restrict::column_fates`], [`restrict::scalar_child_bindings`] | `restrict-and-contraction.md` |
 //! | Tree restriction domain and law basis | [`lens::TreeShape::check_put_domain`](lens::LawShape::check_put_domain), [`lens::TreeShape::single_step_basis`](lens::LawShape::single_step_basis), [`lens::check_tree_laws`] | `restrict-and-contraction.md` |
 //! | Tree-edit restriction translation | [`pages::restrict_and_contraction::tree_edit_lens::lower`], [`pages::restrict_and_contraction::tree_edit_lens::Lens::get_edit`], [`pages::restrict_and_contraction::tree_edit_lens::Lens::put_edit`], [`pages::restrict_and_contraction::tree_edit_lens::Delta::compose`], [`pages::restrict_and_contraction::tree_edit_lens::Delta::invert`], [`pages::restrict_and_contraction::tree_edit_lens::Delta::apply`], [`pages::restrict_and_contraction::tree_edit_lens::is_minimal`] | `restrict-and-contraction.md` |
