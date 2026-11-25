@@ -7079,3 +7079,426 @@ pub fn value_step_count_certificate() -> ProtolensCarrierCertificate {
     }
     certificate
 }
+
+// ---------------------------------------------------------------------------
+// Edited derived fields beside a refusal of the next get
+// ---------------------------------------------------------------------------
+
+/// Where the get of the restored source of a replay case refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReplayRefusalStage {
+    /// The get does not refuse.
+    None,
+    /// The survival predicate of node 0 is not a boolean.
+    Predicate,
+    /// The computation of node 0 reads an absent field.
+    Transform,
+    /// A view node in a dropped node's place makes a dropped edge one whose
+    /// fate has no target edge.
+    Edge,
+    /// A re-anchored node reaches another through a dropped node, and the
+    /// pair has no target edge.
+    Contraction,
+    /// An inserted fan child takes the label of the other child.
+    Fan,
+}
+
+impl ReplayRefusalStage {
+    /// Every stage, in the order get evaluates them.
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::Predicate,
+        Self::Transform,
+        Self::Edge,
+        Self::Contraction,
+        Self::Fan,
+    ];
+}
+
+/// An edit of the fields the replay program writes or reads at one node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReplayFieldEdit {
+    /// No edit.
+    Unchanged,
+    /// The default `f` is set to another value.
+    First,
+    /// The default `g` is set to another value.
+    Second,
+    /// Both defaults and the computed `s` are set to other values.
+    Every,
+    /// The default `f` is removed.
+    Removed,
+    /// The field `n` that the computed `s` reads is edited, and `s` is not.
+    Read,
+    /// The computed `s` is set to another value.
+    Computed,
+}
+
+impl ReplayFieldEdit {
+    /// Every edit.
+    pub const ALL: [Self; 7] = [
+        Self::Unchanged,
+        Self::First,
+        Self::Second,
+        Self::Every,
+        Self::Removed,
+        Self::Read,
+        Self::Computed,
+    ];
+
+    /// Apply the edit to the fields of a view node.
+    pub fn apply(self, fields: &mut BTreeMap<String, Value>) {
+        let mut set = |field: &str, value: i64| {
+            fields.insert(field.to_owned(), Value::Int(value));
+        };
+        match self {
+            Self::Unchanged => {}
+            Self::First => set("f", 7),
+            Self::Second => set("g", 7),
+            Self::Every => {
+                set("f", 7);
+                set("g", 8);
+                set("s", 9);
+            }
+            Self::Removed => {
+                fields.remove("f");
+            }
+            Self::Read => set("n", 4),
+            Self::Computed => set("s", 9),
+        }
+    }
+
+    /// The derived fields the edit refuses where the program replays, the
+    /// latest written first.
+    #[must_use]
+    pub const fn refused(self) -> &'static [&'static str] {
+        match self {
+            Self::Unchanged => &[],
+            Self::First | Self::Removed => &["f"],
+            Self::Second => &["g"],
+            Self::Every => &["s", "g", "f"],
+            Self::Read | Self::Computed => &["s"],
+        }
+    }
+}
+
+/// The value layer of the replay carrier: a field program whose nodes
+/// survive where their field `keep` is true.
+#[derive(Clone, Debug)]
+pub struct KeptFieldProgram(pub crate::lens::FieldProgram);
+
+impl crate::restrict::ValueLayer for KeptFieldProgram {
+    fn canonical_semantics(&self) -> crate::restrict::ValueLayerSemantics {
+        crate::restrict::ValueLayerSemantics {
+            domain: "panproto-reference/kept-field-program",
+            ..self.0.canonical_semantics()
+        }
+    }
+
+    fn survives(&self, _: &Graph, node: &Node) -> Result<bool, crate::restrict::PredicateRefusal> {
+        use crate::restrict::PredicateRefusal;
+        match node.fields.get("keep") {
+            Some(Value::Bool(keep)) => Ok(*keep),
+            Some(Value::Int(_)) => Err(PredicateRefusal::NotBoolean {
+                got: "int".to_owned(),
+            }),
+            other => Err(PredicateRefusal::EvaluationFailed {
+                message: format!("keep is {other:?}"),
+            }),
+        }
+    }
+
+    fn transform(
+        &self,
+        source: &Graph,
+        node: &Node,
+    ) -> Result<
+        (BTreeMap<String, Value>, Option<crate::value::Presence>),
+        crate::restrict::LayerRefusal,
+    > {
+        self.0.transform(source, node)
+    }
+
+    fn restore(
+        &self,
+        view: &Node,
+        original_fields: Option<&BTreeMap<String, Value>>,
+        original_value: Option<&Option<crate::value::Presence>>,
+    ) -> crate::restrict::Restored {
+        self.0.restore(view, original_fields, original_value)
+    }
+}
+
+/// The lens and the source of the replay carrier.
+#[derive(Clone, Debug)]
+pub struct ReplayRefusalCarrier {
+    /// Source schema.
+    pub source: Schema,
+    /// Target schema.
+    pub target: Schema,
+    /// Migration.
+    pub migration: Migration,
+    /// The defaults `f` and `g` and the computed `s := n + 1`, with the
+    /// predicate `keep`.
+    pub layer: KeptFieldProgram,
+    /// The source.
+    pub graph: Graph,
+}
+
+fn replay_successor(value: &Value) -> Option<Value> {
+    match value {
+        Value::Int(value) => Some(Value::Int(value + 1)),
+        _ => None,
+    }
+}
+
+/// Definition: The replay carrier.
+///
+/// The vertices `a` and `c` run the program, and they and `d` survive where
+/// `keep` is true; `b` is dropped. The source has nodes `0: a -> 1: b ->
+/// 2: c` and `5: a -> 6: b -> 7: c`, which get contracts, a node `3: d` that
+/// its predicate drops under the edge `12` from node 0, whose fate has no
+/// target edge, and a fan `4` with parent 0 and child 2 under `x`.
+///
+/// Book anchors: `L-lenses-4`.
+#[must_use]
+pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
+    use crate::restrict::{HYPER_LABEL, HYPER_PARENT};
+    let fan = |labels: &[&str]| crate::schema::HyperEdge {
+        kind: "fan".to_owned(),
+        signature: labels
+            .iter()
+            .map(|label| ((*label).to_owned(), "c".to_owned()))
+            .collect(),
+        parent_label: "parent".to_owned(),
+    };
+    let fields = ["f", "g", "s", "n", "keep"];
+    let mut source = Schema::default();
+    for vertex in ["a", "b", "c", "d", "cell"] {
+        source = source.vertex(vertex, "object");
+    }
+    for vertex in ["a", "c", "d"] {
+        for field in fields {
+            source = source.edge(vertex, "cell", "prop", Some(field));
+        }
+    }
+    let mut target = source.clone();
+    target.vertices.remove("b");
+    target = target
+        .vertex("m", "object")
+        .edge("a", "c", "rel", Some("ac"));
+    let source = source
+        .edge("a", "b", "rel", Some("ab"))
+        .edge("b", "c", "rel", Some("bc"))
+        .edge("a", "d", "rel", Some("ad"));
+    let (mut source, mut target) = (source, target);
+    source.hyper_edges.insert("h".to_owned(), fan(&["x", "y"]));
+    target
+        .hyper_edges
+        .insert("h".to_owned(), fan(&["x", "y", "z"]));
+    let label_map = |pairs: &[(&str, &str)]| {
+        (
+            "h".to_owned(),
+            pairs
+                .iter()
+                .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+        )
+    };
+    let shape = |labels: &[&str]| {
+        (
+            "h".to_owned(),
+            labels
+                .iter()
+                .map(|label| (*label).to_owned())
+                .collect::<BTreeSet<_>>(),
+        )
+    };
+    let program_vertices = ["a".to_owned(), "c".to_owned()];
+    let layer = KeptFieldProgram(crate::lens::FieldProgram {
+        name: "default f, default g, compute s",
+        vertices: program_vertices.to_vec(),
+        steps: vec![
+            crate::lens::FieldStep::Default {
+                key: "f",
+                value: Value::Int(0),
+            },
+            crate::lens::FieldStep::Default {
+                key: "g",
+                value: Value::Int(0),
+            },
+            crate::lens::FieldStep::Compute {
+                target: "s",
+                source: "n",
+                forward: replay_successor,
+                inverse: None,
+            },
+        ],
+    });
+    let migration = Migration {
+        surviving_verts: target.vertices.keys().cloned().collect(),
+        surviving_edges: target
+            .edges
+            .iter()
+            .filter(|edge| source.edges.contains(edge))
+            .cloned()
+            .collect(),
+        expansion_path: [(("a".to_owned(), "d".to_owned()), vec!["m".to_owned()])].into(),
+        hyper_resolver: [
+            (shape(&["x"]), label_map(&[("x", "x")])),
+            (shape(&["x", "y"]), label_map(&[("x", "z"), ("y", "z")])),
+        ]
+        .into(),
+        conditional: ["a", "c", "d"].map(str::to_owned).into(),
+        transformed: program_vertices.iter().cloned().collect(),
+        output_fields: program_vertices
+            .iter()
+            .map(|vertex| (vertex.clone(), layer.0.output_fields()))
+            .collect(),
+        ..Migration::default()
+    };
+    let mut graph = Graph::default();
+    for (id, anchor) in [
+        (0, "a"),
+        (1, "b"),
+        (2, "c"),
+        (3, "d"),
+        (4, "h"),
+        (5, "a"),
+        (6, "b"),
+        (7, "c"),
+    ] {
+        let mut node = Node::new(id, anchor);
+        match anchor {
+            "h" => node.shape = NodeShape::HyperEdge,
+            "b" => {}
+            _ => {
+                node.fields
+                    .insert("keep".to_owned(), Value::Bool(anchor != "d"));
+                node.fields.insert("n".to_owned(), Value::Int(0));
+            }
+        }
+        graph.nodes.insert(id, node);
+    }
+    for (id, src, tgt, kind, name) in [
+        (10, 0, 1, "rel", "ab"),
+        (11, 1, 2, "rel", "bc"),
+        (12, 0, 3, "rel", "ad"),
+        (13, 4, 0, HYPER_PARENT, "parent"),
+        (14, 4, 2, HYPER_LABEL, "x"),
+        (15, 5, 6, "rel", "ab"),
+        (16, 6, 7, "rel", "bc"),
+    ] {
+        let label = SEdge::new(
+            &graph.nodes[&src].anchor,
+            &graph.nodes[&tgt].anchor,
+            kind,
+            Some(name),
+        );
+        graph.edges.insert(
+            id,
+            GEdge {
+                src,
+                tgt,
+                label,
+                position: None,
+            },
+        );
+    }
+    ReplayRefusalCarrier {
+        source,
+        target,
+        migration,
+        layer,
+        graph,
+    }
+}
+
+/// One view of the replay carrier.
+#[derive(Clone, Debug)]
+pub struct ReplayRefusalCase {
+    /// Where the next get refuses.
+    pub stage: ReplayRefusalStage,
+    /// The edit of node 0.
+    pub first: ReplayFieldEdit,
+    /// The edit of node 2.
+    pub second: ReplayFieldEdit,
+    /// Whether node 2 is hidden from the next get.
+    pub hidden: bool,
+    /// The edited view.
+    pub view: Graph,
+}
+
+/// Edit a view of the replay carrier so that the next get refuses at `stage`.
+pub fn refuse_replay_at(stage: ReplayRefusalStage, view: &mut Graph) {
+    let mut set = |id: u32, field: &str, value: Option<Value>| {
+        if let Some(node) = view.nodes.get_mut(&id) {
+            match value {
+                Some(value) => node.fields.insert(field.to_owned(), value),
+                None => node.fields.remove(field),
+            };
+        }
+    };
+    match stage {
+        ReplayRefusalStage::None => {}
+        ReplayRefusalStage::Predicate => set(0, "keep", Some(Value::Int(1))),
+        ReplayRefusalStage::Transform => set(0, "n", None),
+        ReplayRefusalStage::Edge => {
+            let mut node = Node::new(3, "d");
+            node.fields.insert("keep".to_owned(), Value::Bool(true));
+            view.nodes.insert(3, node);
+        }
+        ReplayRefusalStage::Contraction => {
+            if let Some(node) = view.nodes.get_mut(&5) {
+                "c".clone_into(&mut node.anchor);
+            }
+        }
+        ReplayRefusalStage::Fan => {
+            view.edges.insert(
+                100,
+                GEdge {
+                    src: 4,
+                    tgt: 2,
+                    label: SEdge::new("h", "c", crate::restrict::HYPER_LABEL, Some("y")),
+                    position: None,
+                },
+            );
+        }
+    }
+}
+
+/// Visit every case of the replay carrier over `view`, the get of its source:
+/// each stage with each pair of edits of nodes 0 and 2, node 2 hidden or not.
+pub fn for_each_replay_refusal_case(view: &Graph, mut visit: impl FnMut(&ReplayRefusalCase)) {
+    for stage in ReplayRefusalStage::ALL {
+        for first in ReplayFieldEdit::ALL {
+            for second in ReplayFieldEdit::ALL {
+                for hidden in [false, true] {
+                    let mut edited = view.clone();
+                    for (id, edit) in [(0, first), (2, second)] {
+                        if let Some(node) = edited.nodes.get_mut(&id) {
+                            edit.apply(&mut node.fields);
+                        }
+                    }
+                    if hidden && let Some(node) = edited.nodes.get_mut(&2) {
+                        node.fields.insert("keep".to_owned(), Value::Bool(false));
+                    }
+                    refuse_replay_at(stage, &mut edited);
+                    visit(&ReplayRefusalCase {
+                        stage,
+                        first,
+                        second,
+                        hidden,
+                        view: edited,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The number of cases [`for_each_replay_refusal_case`] visits.
+#[must_use]
+pub const fn replay_refusal_case_count() -> usize {
+    ReplayRefusalStage::ALL.len() * ReplayFieldEdit::ALL.len() * ReplayFieldEdit::ALL.len() * 2
+}
