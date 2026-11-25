@@ -1011,7 +1011,7 @@ class TestSeveredEdges:
     BODY = "com.example.note:body"
 
     def lexicon(self, tags: bool) -> panproto.Schema:
-        props: dict[str, object] = {
+        props: dict[str, JsonValue] = {
             "text": {"type": "string"},
             "author": {"type": "ref", "ref": "#label"},
         }
