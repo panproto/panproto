@@ -4473,8 +4473,8 @@ mod graph_basis_tests {
     use crate::pages::lenses::domain::PutDomainError;
     use crate::pages::lenses::graph::{GraphLens, LensError};
     use crate::restrict::{
-        Complement, LayerRefusal, NoValueLayer, PredicateRefusal, PutFieldRefusal, Restored, SynthKey,
-        ValueLayer, ValueLayerSemantics, compile,
+        Complement, LayerRefusal, NoValueLayer, PredicateRefusal, PutFieldRefusal, Restored,
+        SynthKey, ValueLayer, ValueLayerSemantics, compile,
     };
     use crate::schema::{
         Cardinality, HyperEdge, Key, KeyPart, KeyRole, KeyScope, NullMatch, OnUnresolved,

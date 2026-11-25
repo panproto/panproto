@@ -958,7 +958,8 @@ fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
         return Some(Err(error));
     }
     native_record_originals(lens, &mut state);
-    if let Err(error) = native_single_valued_edges(&state.view_graph, &state.complement, &state.source_graph)
+    if let Err(error) =
+        native_single_valued_edges(&state.view_graph, &state.complement, &state.source_graph)
     {
         return Some(Err(error));
     }
@@ -2140,8 +2141,7 @@ fn native_restore_residue(complement: &Complement, state: &mut NativeRestoreStat
         .values()
         .flat_map(|edge| [edge.src, edge.tgt])
         .filter(|node| {
-            !complement.dropped_nodes.contains_key(node)
-                && !state.restored.nodes.contains_key(node)
+            !complement.dropped_nodes.contains_key(node) && !state.restored.nodes.contains_key(node)
         })
         .collect();
     state.restored.nodes.extend(

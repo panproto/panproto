@@ -54,8 +54,8 @@ use panproto_reference::pages::representation::canonical::{
 };
 use panproto_reference::restrict::{
     Complement as RefComplement, EngineError, LayerRefusal, NoValueLayer, Plan, PlanError,
-    PredicateRefusal as RefPredicateRefusal, PutFieldRefusal, Restored as RefRestored, RestrictError as RefRestrictError,
-    SynthKey as RefSynthKey, ValueLayer, ValueLayerSemantics,
+    PredicateRefusal as RefPredicateRefusal, PutFieldRefusal, Restored as RefRestored,
+    RestrictError as RefRestrictError, SynthKey as RefSynthKey, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::Schema as RefSchema;
 use panproto_reference::value::{Presence as RefPresence, Value as RefValue};
@@ -19799,6 +19799,224 @@ proptest! {
                 production_put(pair, &source, edited).map(without_evaluator_messages),
                 reference_put(pair, &source, edited).map(without_evaluator_messages)
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Edited derived fields beside a refusal of the next get
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{
+    ReplayFieldEdit, ReplayRefusalCarrier, ReplayRefusalCase, ReplayRefusalStage,
+    for_each_replay_refusal_case, refuse_replay_at, replay_refusal_carrier,
+    replay_refusal_case_count,
+};
+
+/// The transforms of the replay carrier's program.
+fn production_replay_program() -> Vec<panproto_inst::FieldTransform> {
+    use panproto_inst::FieldTransform as F;
+    let default = |key: &str| F::AddField {
+        key: key.to_owned(),
+        value: panproto_inst::Value::Int(0),
+    };
+    vec![
+        default("f"),
+        default("g"),
+        F::ComputeField {
+            target_key: "s".to_owned(),
+            expr: panproto_expr::Expr::Builtin(
+                panproto_expr::BuiltinOp::Add,
+                vec![
+                    panproto_expr::Expr::Var("n".into()),
+                    panproto_expr::Expr::Lit(panproto_expr::Literal::Int(1)),
+                ],
+            ),
+            inverse: None,
+            coercion_class: panproto_gat::CoercionClass::Projection,
+        },
+    ]
+}
+
+/// The replay carrier's lens on both sides.
+fn replay_refusal_pair(carrier: &ReplayRefusalCarrier) -> Pair {
+    let mut structural = carrier.migration.clone();
+    structural.conditional.clear();
+    structural.transformed.clear();
+    structural.output_fields.clear();
+    let mut compiled = prod_migration(&structural);
+    for vertex in &carrier.migration.conditional {
+        compiled.conditional_survival.insert(
+            vertex.clone().into(),
+            panproto_expr::Expr::Var("keep".into()),
+        );
+    }
+    for vertex in &carrier.migration.transformed {
+        compiled
+            .field_transforms
+            .insert(vertex.clone().into(), production_replay_program());
+    }
+    assert_eq!(
+        reference_output_fields(&compiled),
+        carrier.migration.output_fields
+    );
+    let production = Lens {
+        compiled,
+        src_schema: prod_schema(&carrier.source),
+        tgt_schema: prod_schema(&carrier.target),
+    };
+    Pair::with_production(
+        carrier.source.clone(),
+        carrier.target.clone(),
+        carrier.migration.clone(),
+        Box::leak(Box::new(carrier.layer.clone())),
+        production,
+    )
+}
+
+/// The view of the replay carrier's source, agreed between the two sides.
+fn replay_refusal_view(pair: &Pair, source: &RefGraph) -> RefGraph {
+    let production = production_get(pair, source).expect("get of the replay source");
+    assert_eq!(Ok(&production), reference_get(pair, source).as_ref());
+    production.0
+}
+
+/// The report L-lenses-4 gives a replay case, from the case alone.
+fn replay_refusal_report(case: &ReplayRefusalCase) -> Vec<String> {
+    let refused_at = match case.stage {
+        ReplayRefusalStage::None => None,
+        ReplayRefusalStage::Predicate => Some("Node(0) NotBoolean int"),
+        ReplayRefusalStage::Transform => Some("Node(0) EvaluationFailed"),
+        ReplayRefusalStage::Edge => Some("Edge(12) EvaluationFailed"),
+        ReplayRefusalStage::Contraction => Some("Node(5) EvaluationFailed"),
+        // A hidden child leaves the fan no surviving child.
+        ReplayRefusalStage::Fan => (!case.hidden).then_some("Node(4) EvaluationFailed"),
+    };
+    let mut report = Vec::new();
+    if case.stage == ReplayRefusalStage::Edge {
+        report.push("IdCollision Node(3)".to_owned());
+    }
+    if case.hidden && refused_at.is_none() {
+        report.push("SurvivalPredicateFails Node(2)".to_owned());
+        report.push("SurvivalPredicateFails Node(4)".to_owned());
+    }
+    if case.stage != ReplayRefusalStage::Transform {
+        report.extend(
+            case.first
+                .refused()
+                .iter()
+                .map(|field| format!("DerivedCellEdited Node(0) {field}")),
+        );
+    }
+    report.extend(
+        case.second
+            .refused()
+            .iter()
+            .map(|field| format!("DerivedCellEdited Node(2) {field}")),
+    );
+    report.extend(refused_at.map(|at| format!("SurvivalPredicateRefused {at}")));
+    report
+}
+
+/// Clause 5 reports the one refusal of one get, and clause 6 reports every
+/// edited derived field of every node beside it, whichever stage of get
+/// refuses and whether or not get keeps the node.
+#[test]
+fn every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_get() {
+    let carrier = replay_refusal_carrier();
+    let pair = replay_refusal_pair(&carrier);
+    let view = replay_refusal_view(&pair, &carrier.graph);
+    let mut cases = 0;
+    let mut admitted = 0;
+    for_each_replay_refusal_case(&view, |case| {
+        cases += 1;
+        let production =
+            production_put(&pair, &carrier.graph, &case.view).map(without_evaluator_messages);
+        let reference =
+            reference_strict_put(&pair, &carrier.graph, &case.view).map(without_evaluator_messages);
+        assert_eq!(production, reference, "{case:?}");
+        let outcome = production.expect("get of the replay source succeeds");
+        let expected = replay_refusal_report(case);
+        assert_eq!(
+            outcome.domain,
+            if expected.is_empty() {
+                Ok(())
+            } else {
+                Err(expected.clone())
+            },
+            "{case:?}"
+        );
+        match outcome.put {
+            Ok(restored) => {
+                admitted += 1;
+                assert_eq!(replay_refusal_view(&pair, &restored), case.view);
+            }
+            Err(reason) => assert_eq!(reason, Reason::PutDomain(expected[0].clone())),
+        }
+    });
+    assert_eq!(cases, replay_refusal_case_count());
+    assert_eq!(cases, 588);
+    // Only the unedited view is admitted.
+    assert_eq!(admitted, 1);
+}
+
+proptest! {
+    /// Any edits of the carrier's fields at any nodes, beside refusals at any
+    /// stages at once, give one report on both sides, and an admitted view is
+    /// the view of its restored source.
+    #[test]
+    fn randomized_replay_refusal_differential(
+        stages in proptest::collection::vec(0..ReplayRefusalStage::ALL.len(), 0..3),
+        edits in proptest::collection::vec(
+            (
+                prop::sample::select(vec![0_u32, 2, 5, 7]),
+                prop::sample::select(vec!["f", "g", "s", "n", "keep", "other"]),
+                prop::option::of(-1_i64..3),
+            ),
+            0..6,
+        ),
+        consistent in prop::bool::ANY,
+    ) {
+        let carrier = replay_refusal_carrier();
+        let pair = replay_refusal_pair(&carrier);
+        let mut view = replay_refusal_view(&pair, &carrier.graph);
+        for (id, field, value) in edits {
+            let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+            let value = match field {
+                "keep" => Some(RefValue::Bool(value.is_some())),
+                _ => value.map(RefValue::Int),
+            };
+            match value {
+                Some(value) => fields.insert(field.to_owned(), value),
+                None => fields.remove(field),
+            };
+        }
+        for stage in stages {
+            refuse_replay_at(ReplayRefusalStage::ALL[stage], &mut view);
+        }
+        if consistent {
+            // Show the fields the program gives, so that some views are admitted.
+            for id in [0, 2, 5, 7] {
+                let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+                for field in ["f", "g"] {
+                    fields.insert(field.to_owned(), RefValue::Int(0));
+                }
+                if let Some(RefValue::Int(n)) = fields.get("n").cloned() {
+                    fields.insert("s".to_owned(), RefValue::Int(n + 1));
+                }
+            }
+        }
+        let production =
+            production_put(&pair, &carrier.graph, &view).map(without_evaluator_messages);
+        let reference =
+            reference_strict_put(&pair, &carrier.graph, &view).map(without_evaluator_messages);
+        prop_assert_eq!(&production, &reference);
+        let outcome = production.unwrap();
+        prop_assert_eq!(outcome.put.is_ok(), outcome.domain.is_ok());
+        if let Ok(domain) = &outcome.domain {
+            let () = *domain;
+            let restored = outcome.put.unwrap();
+            prop_assert_eq!(replay_refusal_view(&pair, &restored), view);
         }
     }
 }

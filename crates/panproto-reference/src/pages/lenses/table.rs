@@ -1209,8 +1209,7 @@ impl TableLens<'_> {
         };
         let transformed = self.m.transformed.contains(table);
         let columns = self.rs.columns.get(table);
-        let is_column =
-            |name: &str| columns.is_some_and(|columns| columns.contains_key(name));
+        let is_column = |name: &str| columns.is_some_and(|columns| columns.contains_key(name));
         if transformed && inserted {
             let mut written = crate::model::Node::new(row, table);
             for (target, value) in view {
@@ -1747,9 +1746,7 @@ impl TableLens<'_> {
                 view_cells,
                 complement.is_inserted_row(row),
             );
-            candidate
-                .rows
-                .insert(row, (table, restored.cells.clone()));
+            candidate.rows.insert(row, (table, restored.cells.clone()));
             rows.insert(row, restored);
         }
         table_to_graph(&candidate).ok()?;

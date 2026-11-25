@@ -7336,7 +7336,12 @@ pub fn replay_refusal_carrier() -> ReplayRefusalCarrier {
         ],
     });
     let migration = Migration {
-        surviving_verts: target.vertices.keys().cloned().collect(),
+        surviving_verts: target
+            .vertices
+            .keys()
+            .filter(|vertex| source.vertices.contains_key(*vertex))
+            .cloned()
+            .collect(),
         surviving_edges: target
             .edges
             .iter()

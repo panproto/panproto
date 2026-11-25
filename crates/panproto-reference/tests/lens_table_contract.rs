@@ -19,14 +19,14 @@ use panproto_reference::pages::representation::canonical::{
 };
 use panproto_reference::rel::{self, RelSchema};
 use panproto_reference::restrict::{
-    LayerRefusal, NoValueLayer, PlanError, PredicateRefusal,
-    PutFieldRefusal, Restored, RestrictError, ValueLayer, ValueLayerSemantics,
+    LayerRefusal, NoValueLayer, PlanError, PredicateRefusal, PutFieldRefusal, Restored,
+    RestrictError, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::{Key, KeyPart, KeyRole, KeyScope, Schema};
 use panproto_reference::table::{
     self, CellFate, DroppedRow, IdentityError, IdentityPolicy, IdentityStatus, RowIdsExhausted,
-    TableBoundaries, TableCheckError, TableComplement, TableLens, TablePlan,
-    TablePlanError, TablePutError,
+    TableBoundaries, TableCheckError, TableComplement, TableLens, TablePlan, TablePlanError,
+    TablePutError,
 };
 use panproto_reference::validation::Semantics;
 use panproto_reference::value::{Presence, Value};
@@ -638,7 +638,7 @@ impl ValueLayer for StringIntCandidateLayer {
     fn restore(
         &self,
         view: &Node,
-        _: Option<&BTreeMap<String, Value>>,
+        original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
     ) -> Restored {
         if view.anchor != "a" {
@@ -648,7 +648,12 @@ impl ValueLayer for StringIntCandidateLayer {
             refusals: vec![PutFieldRefusal::TransformNotInvertible {
                 field: "key".to_owned(),
             }],
-            ..Restored::admitted(view.fields.clone(), view.value.clone())
+            ..Restored::admitted(
+                original_fields
+                    .cloned()
+                    .unwrap_or_else(|| view.fields.clone()),
+                view.value.clone(),
+            )
         };
         let Some(Value::Int(value)) = view.fields.get("key") else {
             return refused();
@@ -2770,7 +2775,7 @@ impl ValueLayer for DoublingOnly {
     fn restore(
         &self,
         view: &Node,
-        _: Option<&BTreeMap<String, Value>>,
+        original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
     ) -> Restored {
         let halved = match view.fields.get("x") {
@@ -2782,7 +2787,12 @@ impl ValueLayer for DoublingOnly {
                 refusals: vec![PutFieldRefusal::TransformNotInvertible {
                     field: "x".to_owned(),
                 }],
-                ..Restored::admitted(view.fields.clone(), view.value.clone())
+                ..Restored::admitted(
+                    original_fields
+                        .cloned()
+                        .unwrap_or_else(|| view.fields.clone()),
+                    view.value.clone(),
+                )
             };
         };
         Restored::admitted(
@@ -2823,7 +2833,7 @@ impl ValueLayer for DerivedAndInvertible {
     fn restore(
         &self,
         view: &Node,
-        _: Option<&BTreeMap<String, Value>>,
+        original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
     ) -> Restored {
         let halved = match view.fields.get("x") {
@@ -2835,7 +2845,12 @@ impl ValueLayer for DerivedAndInvertible {
                 refusals: vec![PutFieldRefusal::TransformNotInvertible {
                     field: "x".to_owned(),
                 }],
-                ..Restored::admitted(view.fields.clone(), view.value.clone())
+                ..Restored::admitted(
+                    original_fields
+                        .cloned()
+                        .unwrap_or_else(|| view.fields.clone()),
+                    view.value.clone(),
+                )
             };
         };
         let mut fields = BTreeMap::from([("x".to_owned(), Value::Int(half))]);
