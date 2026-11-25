@@ -17210,6 +17210,32 @@ mod transformed_tables {
         );
     }
 
+    /// An edit of one cell leaves the unchanged output of a row's rewrite at
+    /// its exact source, whatever its inverse would give.
+    #[test]
+    fn an_edit_beside_an_unchanged_output_keeps_its_exact_source() {
+        let mut compiled = CompiledMigration {
+            surviving_verts: ["t", "t.a", "t.b"].into_iter().map(Into::into).collect(),
+            surviving_edges: [column("a"), column("b")].into(),
+            ..CompiledMigration::default()
+        };
+        compiled.field_transforms.insert(
+            "t".into(),
+            vec![FieldTransform::ApplyExpr {
+                key: "a".to_owned(),
+                expr: Expr::Lit(Literal::Int(7)),
+                inverse: Some(Expr::Lit(Literal::Int(8))),
+                coercion_class: CoercionClass::Projection,
+            }],
+        );
+        let pair = pair(&["a", "b"], &["a", "b"], compiled, &ConstantSeven);
+        let source = one_row(&[("a", 3), ("b", 1)]);
+        assert_eq!(
+            agreed_put(&pair, &source, &one_row(&[("a", 7), ("b", 5)])).put,
+            Ok(one_row(&[("a", 3), ("b", 5)]))
+        );
+    }
+
     /// A declared transform's output at a target column is that column's
     /// value: the rename `a -> b` places the source cell at `b`, and the
     /// computed `b := a + 1` then overwrites it.
@@ -20571,6 +20597,31 @@ mod replayed_rows {
 mod replayed_trees {
     use super::*;
 
+    /// A lens with no predicates and no transforms refuses a view whose
+    /// restored tree get refuses, as any other lens does.
+    pub fn a_structural_lens_is_checked() {
+        let program = pair();
+        let mut migration = program.migration.clone();
+        migration.conditional.clear();
+        migration.transformed.clear();
+        migration.output_fields.clear();
+        let structural = Pair::new(program.src, program.tgt, migration);
+        let mut source = source();
+        for node in source.nodes.values_mut() {
+            node.fields.clear();
+        }
+        let mut view = view_of(&structural, &source);
+        let unedited = agreed(&structural, &source, &view);
+        assert_eq!(unedited.put, Ok(source.clone()));
+        Stage::Contraction.apply(&mut view);
+        assert_eq!(
+            agreed(&structural, &source, &view).domain,
+            Err(vec![
+                "SurvivalPredicateRefused Node(5) EvaluationFailed".to_owned()
+            ])
+        );
+    }
+
     fn pair() -> Pair {
         let carrier = replay_refusal_carrier();
         let mut source = RefSchema::default();
@@ -20868,4 +20919,10 @@ proptest! {
     ) {
         replayed_trees::random_edits(&edits, contraction)?;
     }
+}
+
+/// Clause 5 runs the next get of a tree whatever the lens states.
+#[test]
+fn a_structural_tree_put_refuses_a_view_whose_restored_tree_get_refuses() {
+    replayed_trees::a_structural_lens_is_checked();
 }
