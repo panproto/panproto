@@ -37,7 +37,8 @@ const FUNCTOR_COMPLEMENT_FORMAT_VERSION: u16 = 2;
 /// This is the reference model's analogue of production's compiled-
 /// migration encoding. Field tags fix the record layout, maps and sets are
 /// already in key order, and vectors retain their semantic order. Nonempty
-/// output metadata is a framed extension; empty metadata preserves prior bytes.
+/// output metadata is a framed extension, and so is a nonempty severed set;
+/// empty ones add no bytes.
 #[must_use]
 pub fn canonical_migration_bytes(migration: &Migration) -> Vec<u8> {
     let mut writer = Writer::default();
@@ -125,6 +126,14 @@ pub fn canonical_migration_bytes(migration: &Migration) -> Vec<u8> {
             for field in fields {
                 writer.str(field);
             }
+        }
+    }
+
+    if !migration.severed.is_empty() {
+        writer.tag(10);
+        writer.len(migration.severed.len());
+        for edge in &migration.severed {
+            writer.edge(edge);
         }
     }
 

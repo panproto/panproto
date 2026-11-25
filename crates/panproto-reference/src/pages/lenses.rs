@@ -51,3 +51,4 @@ pub use self::path::{
     put_path,
 };
 pub use self::table::{TableLens, get};
+pub use self::tree::tree_component_view;

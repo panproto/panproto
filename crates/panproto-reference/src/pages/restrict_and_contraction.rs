@@ -132,6 +132,18 @@ pub mod restrict {
             /// Canonical bytes of the supplied migration.
             found: Vec<u8>,
         },
+        /// A severed edge is not an edge of the source schema.
+        UndeclaredSeveredEdge {
+            /// The severed edge.
+            edge: Box<SEdge>,
+        },
+        /// A severed edge also has an explicit image.
+        SeveredEdgeHasImage {
+            /// The severed edge.
+            edge: Box<SEdge>,
+            /// Its explicit image.
+            image: Box<SEdge>,
+        },
         /// A kept or expanded image is not coherent.
         IncoherentEdgeImage {
             /// The source edge.
@@ -183,7 +195,8 @@ pub mod restrict {
     /// self-delimiting, maps and sets are already in key order, and vectors
     /// retain their semantic order. This is private plan-binding material,
     /// not a portable interchange format. Nonempty output metadata has a
-    /// trailing framed extension; empty metadata preserves the prior bytes.
+    /// trailing framed extension, and so does a nonempty severed set; an
+    /// empty one adds no bytes.
     pub(crate) fn canonical_migration_bytes(migration: &Migration) -> Vec<u8> {
         let mut writer = Writer::default();
         writer.raw(b"panproto-reference/restrict-plan-migration/v1");
@@ -273,7 +286,43 @@ pub mod restrict {
             }
         }
 
+        if !migration.severed.is_empty() {
+            writer.tag(10);
+            writer.len(migration.severed.len());
+            for edge in &migration.severed {
+                writer.edge(edge);
+            }
+        }
+
         writer.bytes
+    }
+
+    /// The source schema without its severed edges: the schema whose
+    /// restriction a migration with severed edges runs.
+    #[must_use]
+    pub fn without_severed(src: &Schema, m: &Migration) -> Schema {
+        let mut cut = src.clone();
+        cut.edges.retain(|edge| !m.severed.contains(edge));
+        cut
+    }
+
+    /// Every severed edge is a source edge with no explicit image; the least
+    /// offending severed edge is refused.
+    fn check_severed(src: &Schema, m: &Migration) -> Result<(), PlanError> {
+        for edge in &m.severed {
+            if !src.edges.contains(edge) {
+                return Err(PlanError::UndeclaredSeveredEdge {
+                    edge: Box::new(edge.clone()),
+                });
+            }
+            if let Some(image) = m.edge_remap.get(edge) {
+                return Err(PlanError::SeveredEdgeHasImage {
+                    edge: Box::new(edge.clone()),
+                    image: Box::new(image.clone()),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The direct image of a source edge between surviving endpoints.
@@ -378,8 +427,9 @@ pub mod restrict {
 
     /// Definition: The edge image is the fate of every source schema edge.
     ///
-    /// An edge with a non-surviving endpoint is `Drop`; otherwise its direct
-    /// image is `Keep`; otherwise, when the expansion path has the endpoint
+    /// A severed edge is `Drop`, and every other edge is decided in the source
+    /// schema without the severed edges. An edge with a non-surviving endpoint
+    /// is `Drop`; otherwise its direct image is `Keep`; otherwise, when the expansion path has the endpoint
     /// images, the pair resolution (`Keep` for a label, `Expand`, or
     /// `Unresolved`); otherwise `Drop`. Every `Keep` image and expansion label
     /// must be a target edge joining the right anchors.
@@ -396,7 +446,12 @@ pub mod restrict {
         src: &Schema,
         mig: &Migration,
     ) -> Result<BTreeMap<SEdge, EdgeFate>, PlanError> {
-        let mut fates = BTreeMap::new();
+        let src = &without_severed(src, mig);
+        let mut fates: BTreeMap<SEdge, EdgeFate> = mig
+            .severed
+            .iter()
+            .map(|edge| (edge.clone(), EdgeFate::Drop))
+            .collect();
         for edge in &src.edges {
             let fate = if !(mig.survives(&edge.src) && mig.survives(&edge.tgt)) {
                 EdgeFate::Drop
@@ -519,6 +574,7 @@ pub mod restrict {
         tgt: &Schema,
         m: &Migration,
     ) -> Result<BTreeMap<(Name, Name), PlannedPair>, PlanError> {
+        let src = &without_severed(src, m);
         let endpoint: BTreeSet<Name> = src
             .vertices
             .keys()
@@ -617,6 +673,7 @@ pub mod restrict {
         tgt: &Schema,
         migration: &Migration,
     ) -> BTreeMap<(Name, Name), PlannedPair> {
+        let src = &without_severed(src, migration);
         let endpoints: BTreeSet<Name> = src
             .vertices
             .keys()
@@ -886,8 +943,8 @@ pub mod restrict {
         out
     }
 
-    /// Compile the plan: source declarations, target declarations, the edge
-    /// image, the contraction plan, then possible transform outputs.
+    /// Compile the plan: source declarations, target declarations, the severed
+    /// edges, the edge image, the contraction plan, then possible transform outputs.
     ///
     /// # Errors
     ///
@@ -906,6 +963,7 @@ pub mod restrict {
     ) -> Result<Plan, PlanError> {
         validate_declarations(src).map_err(PlanError::SourceDeclarations)?;
         validate_declarations(tgt).map_err(PlanError::TargetDeclarations)?;
+        check_severed(src, m)?;
         let fates = edge_image(tgt, src, m)?;
         let pairs = contraction_plan(src, tgt, m)?;
         let mut attributes = columns.clone();
@@ -1531,7 +1589,10 @@ pub mod restrict {
         tgt: &'a Schema,
         m: &'a Migration,
         plan: &'a Plan,
+        /// The source without the elements of its severed edges.
         g: &'a Graph,
+        /// The source, which predicates and transforms read.
+        read: &'a Graph,
         view: Graph,
         c: Complement,
         pending: Vec<(SynthKey, Pending)>,
@@ -1575,7 +1636,7 @@ pub mod restrict {
                 let mut alive = self.m.survives(&n.anchor);
                 if alive && self.m.conditional.contains(&n.anchor) {
                     alive = vl
-                        .survives(self.g, n)
+                        .survives(self.read, n)
                         .map_err(|r| at(0, *id, 0, EngineError::Predicate(r)))?;
                 }
                 if !alive {
@@ -1586,7 +1647,7 @@ pub mod restrict {
                 self.m.vertex_image(&n.anchor).clone_into(&mut v.anchor);
                 if self.m.transformed.contains(&n.anchor) {
                     let (fields, value) = vl
-                        .transform(self.g, n)
+                        .transform(self.read, n)
                         .map_err(|r| at(0, *id, 0, EngineError::Layer(r)))?;
                     v.fields = fields;
                     v.value = value;
@@ -2033,7 +2094,8 @@ pub mod restrict {
     /// compile the plan; refuse a graph outside the fan domain (some node of
     /// the fan shape, or some source of an edge of a reserved kind, is not a
     /// well-formed fan) with its least offending node and that node's first
-    /// violation; stage 0, every non-fan node survives iff its anchor's
+    /// violation; remove the elements of the severed edges, which only
+    /// predicates and transforms still read; stage 0, every non-fan node survives iff its anchor's
     /// image survives and its survival predicate (if any) holds, and a
     /// surviving node takes its image anchor and its transforms; stage 1,
     /// every non-fan edge with both endpoints surviving takes its label's fate
@@ -2041,7 +2103,9 @@ pub mod restrict {
     /// path), every other one is dropped; stage 2, every realized pair
     /// (contraction through dropped nodes) gets its planned resolution; stage
     /// 3, fans; then synthesized objects get ids in ascending key order from
-    /// the floors. The complement records what the view does not determine.
+    /// the floors, which are those of the whole source. The complement records
+    /// what the view does not determine, the elements of the severed edges
+    /// among its dropped edges.
     ///
     /// # Errors
     ///
@@ -2082,12 +2146,15 @@ pub mod restrict {
         if let Some((node, reason)) = crate::fan::first_violation(g, None) {
             return Err(RestrictError::MalformedFan { node, reason });
         }
+        let mut kept = g.clone();
+        kept.edges.retain(|_, e| !m.severed.contains(&e.label));
         let mut run = Run {
             src,
             tgt,
             m,
             plan,
-            g,
+            g: &kept,
+            read: g,
             view: Graph::default(),
             c: Complement::default(),
             pending: Vec::new(),
@@ -2102,7 +2169,14 @@ pub mod restrict {
         run.fans()?;
         run.allocate()?;
         run.record();
-        Ok((run.view, run.c))
+        let (view, mut complement) = (run.view, run.c);
+        complement.dropped_edges.extend(
+            g.edges
+                .iter()
+                .filter(|(_, e)| m.severed.contains(&e.label))
+                .map(|(id, e)| (*id, e.clone())),
+        );
+        Ok((view, complement))
     }
 }
 

@@ -909,12 +909,13 @@ pub fn present(n: &Node) -> Option<&Value> {
 
 /// Whether a lens lies on the Delta fragment of L-lenses-4: a subschema
 /// restriction with monic deletions and no contraction, expansion, fan
-/// retargeting, survival predicate or transform.
+/// retargeting, survival predicate, transform or severed edge.
 ///
 /// Every surviving source vertex keeps its own name and every surviving
 /// source edge is kept as itself, the target schema's vertices and edges are
 /// among the source schema's, and the migration states no resolver,
-/// expansion path, hyper-edge resolver, survival predicate or transform.
+/// expansion path, hyper-edge resolver, survival predicate, transform or
+/// severed edge.
 ///
 /// Book anchors: `L-lenses-4`.
 #[must_use]
@@ -927,6 +928,7 @@ pub fn on_delta_fragment(lens: &GraphLens<'_>) -> bool {
         && m.hyper_resolver.is_empty()
         && m.conditional.is_empty()
         && m.transformed.is_empty()
+        && m.severed.is_empty()
         && lens
             .tgt
             .vertices

@@ -404,6 +404,8 @@ struct NativeGetState<'a> {
     source: &'a Tree,
     source_graph: Graph,
     source_embedding: crate::encode::TreeEmbedding,
+    /// The graph that predicates and transforms read.
+    read: Graph,
     complement: Complement,
     view_graph: Graph,
     pending: Vec<(SynthKey, NativePending)>,
@@ -420,7 +422,7 @@ fn native_get_nodes(
         if survives && lens.m.conditional.contains(&node.anchor) {
             survives = lens
                 .vl
-                .survives(&state.source_graph, node)
+                .survives(&state.read, node)
                 .map_err(|error| native_at(0, *id, 0, EngineError::Predicate(error)))?;
         }
         if !survives {
@@ -434,7 +436,7 @@ fn native_get_nodes(
         if lens.m.transformed.contains(&node.anchor) {
             let (fields, value) = lens
                 .vl
-                .transform(&state.source_graph, node)
+                .transform(&state.read, node)
                 .map_err(|error| native_at(0, *id, 0, EngineError::Layer(error)))?;
             view_node.fields = fields;
             view_node.value = value;
@@ -915,6 +917,17 @@ fn native_finish_get(
 }
 
 fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
+    native_tree_get_within(lens, source, None)
+}
+
+/// Tree get of `source`, a part of the tree whose graph form is `whole` when
+/// given: predicates and transforms read the whole, and synthesized ids start
+/// above it.
+fn native_tree_get_within(
+    lens: &GraphLens<'_>,
+    source: &Tree,
+    whole: Option<&Graph>,
+) -> NativeTreeGet {
     if !native_tree_structure_is_valid(source) {
         return None;
     }
@@ -922,10 +935,11 @@ fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
         return Some(Err(RestrictError::Plan(error)));
     }
     let (source_graph, source_embedding) = native_source_carrier(source, lens.src)?;
+    let read = whole.unwrap_or(&source_graph).clone();
     let complement = Complement {
         floor: (
-            floor_of(source_graph.nodes.keys().copied()),
-            floor_of(source_graph.edges.keys().copied()),
+            floor_of(read.nodes.keys().copied()),
+            floor_of(read.edges.keys().copied()),
         ),
         ..Complement::default()
     };
@@ -933,6 +947,7 @@ fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
         source,
         source_graph,
         source_embedding,
+        read,
         complement,
         view_graph: Graph::default(),
         pending: Vec::new(),
@@ -1042,6 +1057,107 @@ pub fn tree_get(
         return None;
     }
     native_tree_get(lens, t)
+}
+
+/// The part of `tree` that hangs from its root once the arcs `cut` selects
+/// are removed, each with the subtree below it.
+fn native_root_component(tree: &Tree, cut: &dyn Fn(u32, u32, &SEdge) -> bool) -> Tree {
+    let mut kept = BTreeSet::from([tree.root]);
+    let mut queue = VecDeque::from([tree.root]);
+    while let Some(node) = queue.pop_front() {
+        for (parent, child, label) in &tree.arcs {
+            if *parent == node && !cut(*parent, *child, label) && kept.insert(*child) {
+                queue.push_back(*child);
+            }
+        }
+    }
+    Tree {
+        nodes: tree
+            .nodes
+            .iter()
+            .filter(|(id, _)| kept.contains(id))
+            .map(|(id, node)| (*id, node.clone()))
+            .collect(),
+        arcs: tree
+            .arcs
+            .iter()
+            .filter(|(parent, child, label)| {
+                kept.contains(parent) && kept.contains(child) && !cut(*parent, *child, label)
+            })
+            .cloned()
+            .collect(),
+        fans: tree
+            .fans
+            .iter()
+            .filter_map(|fan| {
+                let children: BTreeMap<Name, u32> = fan
+                    .children
+                    .iter()
+                    .filter(|(_, child)| kept.contains(child))
+                    .map(|(label, child)| (label.clone(), *child))
+                    .collect();
+                (kept.contains(&fan.parent) && !children.is_empty()).then(|| Fan {
+                    parent: fan.parent,
+                    hyper_edge: fan.hyper_edge.clone(),
+                    children,
+                })
+            })
+            .collect(),
+        root: tree.root,
+    }
+}
+
+/// Definition: The view of tree get, on every plan.
+///
+/// The view of a tree is the view of its root component once the arcs of
+/// severed edges, and the arcs between surviving nodes whose edge has the fate
+/// `Drop`, are removed with the subtrees below them. Predicates and transforms
+/// read the whole tree. On a plan that drops no edge between surviving
+/// vertices nothing is removed, and this is the view of [`tree_get`].
+///
+/// `None` when the tree has no graph form, or has a fan: a fan below a removed
+/// arc would be read through its full shape, which the removal hides.
+///
+/// Book anchors: `L-restrict-and-contraction-15`.
+#[must_use]
+pub fn tree_component_view(
+    lens: &GraphLens<'_>,
+    tree: &Tree,
+) -> Option<Result<Tree, RestrictError>> {
+    if !native_tree_structure_is_valid(tree) || !tree.fans.is_empty() {
+        return None;
+    }
+    if let Err(error) = lens.plan.validate_for(lens.src, lens.tgt, lens.m) {
+        return Some(Err(RestrictError::Plan(error)));
+    }
+    let (whole, _) = native_source_carrier(tree, lens.src)?;
+    // The nodes that survive, read off the whole tree.
+    let mut surviving = BTreeSet::new();
+    for (id, node) in &tree.nodes {
+        let mut alive = lens.m.survives(&node.anchor);
+        if alive && lens.m.conditional.contains(&node.anchor) {
+            alive = match lens.vl.survives(&whole, node) {
+                Ok(alive) => alive,
+                Err(error) => {
+                    return Some(Err(native_at(0, *id, 0, EngineError::Predicate(error))));
+                }
+            };
+        }
+        if alive {
+            surviving.insert(*id);
+        }
+    }
+    if !surviving.contains(&tree.root) {
+        return Some(Err(RestrictError::RootPruned { root: tree.root }));
+    }
+    let pruned = native_root_component(tree, &|parent, child, label| {
+        lens.m.severed.contains(label)
+            || (surviving.contains(&parent)
+                && surviving.contains(&child)
+                && lens.plan.fates.get(label) == Some(&EdgeFate::Drop))
+    });
+    native_tree_get_within(lens, &pruned, Some(&whole))
+        .map(|result| result.map(|(view, _, _)| view))
 }
 
 enum NativeExpected {
