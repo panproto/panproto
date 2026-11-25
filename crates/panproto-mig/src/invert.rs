@@ -18,6 +18,19 @@ use rustc_hash::FxHashSet;
 use crate::error::InvertError;
 use crate::migration::Migration;
 
+/// Refuse a migration that severs an edge, whose elements no migration brings
+/// back.
+fn refuse_severed(migration: &Migration) -> Result<(), InvertError> {
+    migration.severed.first().map_or(Ok(()), |edge| {
+        Err(InvertError::EdgeNotBijective {
+            detail: format!(
+                "edge {} -> {} ({}) is severed, so its elements cannot be brought back",
+                edge.src, edge.tgt, edge.kind
+            ),
+        })
+    })
+}
+
 /// Check invertibility and return the inverse migration if possible.
 ///
 /// A migration is invertible iff its vertex map and edge map are both
@@ -41,14 +54,7 @@ pub fn invert(
     tgt: &Schema,
 ) -> Result<Migration, InvertError> {
     validate_bijectivity(migration, tgt)?;
-    if let Some(edge) = migration.severed.first() {
-        return Err(InvertError::EdgeNotBijective {
-            detail: format!(
-                "edge {} -> {} ({}) is severed, so its elements cannot be brought back",
-                edge.src, edge.tgt, edge.kind
-            ),
-        });
-    }
+    refuse_severed(migration)?;
 
     // Build the inverse migration by swapping keys and values.
     let inv_vertex_map: HashMap<Name, Name> = migration

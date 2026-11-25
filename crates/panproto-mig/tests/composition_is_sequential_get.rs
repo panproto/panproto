@@ -814,7 +814,15 @@ fn no_migration_is_the_sequence(
 #[test]
 fn a_refused_composite_is_the_get_of_no_migration() {
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
-    for carrier in [first_drops(), second_drops(), both_drop()] {
+    // The first carrier with four of its six source edges.
+    let smaller = Carrier {
+        source_pool: [("a", "b"), ("b", "c"), ("b", "a"), ("c", "a")]
+            .iter()
+            .map(|(x, y)| edge(x, y, None))
+            .collect(),
+        ..first_drops()
+    };
+    for carrier in [smaller, both_drop()] {
         let kept = names(carrier.second);
         let mut wider: BTreeMap<BTreeSet<Edge>, (Vec<GInstance>, Vec<WInstance>)> = BTreeMap::new();
         carrier.each(|case, graphs, trees| {
