@@ -112,6 +112,34 @@ fn trees(s: &Schema, nodes: usize) -> Vec<WInstance> {
     out
 }
 
+/// Checks the law gates of `lens` at each of `sources` as a tree and as a graph,
+/// and counts those on which get is defined.
+fn law_gates_pass(lens: &Lens, sources: &[WInstance]) -> (usize, usize) {
+    let (mut trees, mut graphs) = (0, 0);
+    for source in sources {
+        if get(lens, source).is_ok() {
+            let report = check_laws_report::<TreeShape>(lens, source, &());
+            assert!(
+                report.is_ok(),
+                "{:?}\n{source:?}\n{report:?}",
+                lens.compiled
+            );
+            trees += 1;
+        }
+        let graph = GInstance::from_wtype(source).unwrap();
+        if graph_lens::get(lens, &graph).is_ok() {
+            let report = check_laws_report::<GraphShape>(lens, &graph, &());
+            assert!(
+                report.is_ok(),
+                "{:?}\n{source:?}\n{report:?}",
+                lens.compiled
+            );
+            graphs += 1;
+        }
+    }
+    (trees, graphs)
+}
+
 #[test]
 fn every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph() {
     let pool = [
@@ -120,7 +148,7 @@ fn every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph() {
         edge("a", "c", Some("ac")),
         edge("c", "b", None),
     ];
-    let (mut lenses, mut trees_passed, mut graphs_passed) = (0usize, 0usize, 0usize);
+    let mut cases: Vec<(Lens, Vec<WInstance>)> = Vec::new();
     for bits in 1u32..1 << pool.len() {
         let chosen: Vec<Edge> = (0..pool.len())
             .filter(|i| bits >> i & 1 == 1)
@@ -131,32 +159,37 @@ fn every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph() {
         }
         let s = schema(&["a", "b", "c"], &chosen);
         let sources = trees(&s, 3);
-        for lens in severing_lenses(&s) {
-            lenses += 1;
-            for source in &sources {
-                if get(&lens, source).is_ok() {
-                    let report = check_laws_report::<TreeShape>(&lens, source, &());
-                    assert!(
-                        report.is_ok(),
-                        "{:?}\n{source:?}\n{report:?}",
-                        lens.compiled
-                    );
-                    trees_passed += 1;
-                }
-                let graph = GInstance::from_wtype(source).unwrap();
-                if graph_lens::get(&lens, &graph).is_ok() {
-                    let report = check_laws_report::<GraphShape>(&lens, &graph, &());
-                    assert!(
-                        report.is_ok(),
-                        "{:?}\n{source:?}\n{report:?}",
-                        lens.compiled
-                    );
-                    graphs_passed += 1;
-                }
-            }
-        }
+        cases.extend(
+            severing_lenses(&s)
+                .into_iter()
+                .map(|lens| (lens, sources.clone())),
+        );
     }
-    println!("{lenses} lenses, {trees_passed} trees, {graphs_passed} graphs");
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let (trees_passed, graphs_passed) = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..workers)
+            .map(|worker| {
+                let cases = &cases;
+                scope.spawn(move || {
+                    let (mut trees, mut graphs) = (0usize, 0usize);
+                    for (lens, sources) in cases.iter().skip(worker).step_by(workers) {
+                        let passed = law_gates_pass(lens, sources);
+                        trees += passed.0;
+                        graphs += passed.1;
+                    }
+                    (trees, graphs)
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1))
+    });
+    println!(
+        "{} lenses, {trees_passed} trees, {graphs_passed} graphs",
+        cases.len()
+    );
     assert!(trees_passed > 1_000 && graphs_passed > 1_000);
 }
 
