@@ -12629,7 +12629,16 @@ fn assert_overlong_protolens_expansion_refusal() {
             transform: TheoryTransform::Identity,
         },
         target: protolens_add_enrichment("l19-overlong-expansion", TheoryConstraint::Unconstrained),
-        complement_constructor: ComplementConstructor::Empty,
+        // The step nests the data of the edge it drops along the path it adds.
+        complement_constructor: ComplementConstructor::DroppedEdge {
+            src: "a".into(),
+            tgt: "b".into(),
+            edge_name: Some("ab".into()),
+            edge_kind: "source".into(),
+            through: (0..L19_OVERLONG_EXPANSION_INTERMEDIATES)
+                .map(|index| format!("m{index}").into())
+                .collect(),
+        },
     };
     let production_error = panproto_lens::graph_protolens::apply(
         &overlong,

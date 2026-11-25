@@ -304,18 +304,19 @@ impl Protolens {
             apply_theory_transform_to_schema(&self.source.transform, schema, protocol)?
         };
 
-        // 2. Compute target schema: G(S)
-        let tgt_schema =
-            apply_theory_transform_to_schema(&self.target.transform, schema, protocol)?;
-
-        // 3. Compute the migration from F(S) to G(S)
-        // The images of the elements of F(S): through the source transform
-        // where it is the identity, G's steps act on them one by one.
-        let images = if matches!(self.source.transform, TheoryTransform::Identity) {
+        // 2. Compute the target schema G(S), and the images of the elements of
+        // F(S): where F is the identity, G's steps act on them one by one. The
+        // transforms are evaluated once, since a step may run a driver.
+        let (tgt_schema, images) = if matches!(self.source.transform, TheoryTransform::Identity) {
             ElementImages::of(&self.target.transform, schema, protocol)?
         } else {
-            ElementImages::between(&src_schema, &tgt_schema)
+            let tgt_schema =
+                apply_theory_transform_to_schema(&self.target.transform, schema, protocol)?;
+            let images = ElementImages::between(&src_schema, &tgt_schema);
+            (tgt_schema, images)
         };
+
+        // 3. Compute the migration from F(S) to G(S)
         let severed = severed_edges(&self.complement_constructor, &src_schema);
         let nested = nested_pairs(&self.complement_constructor);
         // A vertex nested under an added one that stays when it is dropped
@@ -2566,11 +2567,13 @@ impl ElementImages {
         }
     }
 
+    /// The target schema of a transform, and the images of the elements of
+    /// `schema`.
     fn of(
         transform: &TheoryTransform,
         schema: &Schema,
         protocol: &Protocol,
-    ) -> Result<Self, LensError> {
+    ) -> Result<(Schema, Self), LensError> {
         let mut images = Self {
             vertices: schema.vertices.keys().cloned().collect(),
             edges: schema
@@ -2581,7 +2584,7 @@ impl ElementImages {
         };
         let mut running = schema.clone();
         images.follow(transform, &mut running, protocol)?;
-        Ok(images)
+        Ok((running, images))
     }
 
     fn follow(
@@ -2836,8 +2839,7 @@ fn sever_unresolved_drops(
     let transforms: Vec<&TheoryTransform> =
         chain.steps.iter().map(|s| &s.target.transform).collect();
     let transform = compose_balanced(&transforms);
-    let tgt = apply_theory_transform_to_schema(&transform, src, protocol)?;
-    let images = ElementImages::of(&transform, src, protocol)?;
+    let (tgt, images) = ElementImages::of(&transform, src, protocol)?;
     let nested = chain
         .steps
         .iter()
