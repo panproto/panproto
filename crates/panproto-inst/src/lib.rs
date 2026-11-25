@@ -241,7 +241,7 @@ pub use wtype::{
     wtype_restrict,
 };
 pub use wtype::{
-    InstanceRef, NotExpressible, TreeSynthesis, tree_survival_verdicts, tree_transform_outcomes,
+    InstanceRef, NotExpressible, TreeSynthesis, tree_transform_outcomes,
     wtype_extend_engine, wtype_extend_validated, wtype_restrict_validated,
     wtype_restrict_with_plan, wtype_restrict_with_synthesis,
 };

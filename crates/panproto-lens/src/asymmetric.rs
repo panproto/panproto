@@ -3824,10 +3824,9 @@ mod tests {
         check_put_domain(&lens, &view, &complement).unwrap();
         let restored = put(&lens, &view, &complement).unwrap();
         assert!(crate::instances_equivalent(&source, &restored));
-        let plan =
-            RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled).unwrap();
-        let verdicts = panproto_inst::tree_survival_verdicts(&restored, &plan);
-        assert!(matches!(verdicts.get(&1), Some(Ok(false))));
+        assert!(restored.nodes.contains_key(&1));
+        let (again, _) = get(&lens, &restored).unwrap();
+        assert!(!again.nodes.contains_key(&1));
     }
 
     /// An output without an inverse may change with an independent input

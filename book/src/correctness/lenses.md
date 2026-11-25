@@ -280,6 +280,8 @@ Lens, put domain and report order are defined at the head of this page; the clau
 - Enumerator: `panproto_reference::enumerate::lenses::for_each_tree_put_law_case; bound: named_validation_cases=3, tree_stage_states=2548, base_cases=2551`
 - Exhaustive differential test: `tree_put_law_certificate; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=tree_put_law_certificate)'`
 - Property differential test: `randomized_tree_put_law_differential; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=randomized_tree_put_law_differential)'`
+- Exhaustive differential test: `replayed_trees::every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=replayed_trees::every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get)'`
+- Property differential test: `replayed_trees::randomized_tree_replay_differential; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=replayed_trees::randomized_tree_replay_differential)'`
 - Regression differential test: `tree_aligned_put_agrees_with_the_reference; command: cargo +1.99 nextest run --cargo-profile ci-test --profile ci -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=tree_aligned_put_agrees_with_the_reference)'`
 - File: `crates/panproto-lens/src/asymmetric.rs`
 - File: `crates/panproto-lens/src/view_alignment.rs`
@@ -624,6 +626,8 @@ The table complement is that of [L-lenses-11](#L-lenses-11). The view cells of a
 - Enumerator: `panproto_reference::enumerate::lenses::for_each_table_get_put_law_case; bound: projection_observations=156513, edited_writer_views=180, of_which_two_explicit_writer_edits=36, derived_column_edits=2, relation_pair_observations=5, named_identity_and_domain_refusals=4, cases=156704`
 - Exhaustive differential test: `table_get_put_law_certificate; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=table_get_put_law_certificate)'`
 - Property differential test: `randomized_table_get_put_law_differential; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=randomized_table_get_put_law_differential)'`
+- Exhaustive differential test: `replayed_rows::every_edited_cell_is_reported_beside_the_refusal_of_the_next_get; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=replayed_rows::every_edited_cell_is_reported_beside_the_refusal_of_the_next_get)'`
+- Property differential test: `replayed_rows::randomized_row_replay_differential; command: cargo nextest run --release -p panproto-lens --test reference_lenses --no-tests=fail -E 'test(=replayed_rows::randomized_row_replay_differential)'`
 - File: `crates/panproto-lens/src/table_lens.rs`
 - File: `crates/panproto-lens/src/table_shape.rs`
 - File: `crates/panproto-inst/src/error_detail.rs`
