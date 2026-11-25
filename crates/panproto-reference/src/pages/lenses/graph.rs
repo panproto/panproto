@@ -224,7 +224,7 @@ fn id_collisions(view: &Graph, c: &Complement) -> Vec<PutDomainError> {
 /// edge carries a source schema label, the plan is the lens's own, and
 /// graph get has no root and holds parallel arcs. They are carried with
 /// the reference's own description.
-fn next_get_refusal(refusal: crate::restrict::RestrictError) -> Option<PutDomainError> {
+pub(super) fn next_get_refusal(refusal: crate::restrict::RestrictError) -> Option<PutDomainError> {
     use crate::restrict::{EngineError, PredicateRefusal, RestrictError};
     let evaluation = |message: String| PredicateRefusal::EvaluationFailed { message };
     let (elem, refusal) = match refusal {
