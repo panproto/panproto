@@ -950,9 +950,9 @@ class TestChains:
     ROOT = "com.example.note:body"
 
     def lexicon(self) -> panproto.Schema:
-        fields = {name: {"type": "string"} for name in ("a", "b", "c")}
-        record = {"type": "object", "properties": fields}
-        main = {"type": "record", "key": "any", "record": record}
+        fields: dict[str, JsonValue] = {name: {"type": "string"} for name in ("a", "b", "c")}
+        record: dict[str, JsonValue] = {"type": "object", "properties": fields}
+        main: dict[str, JsonValue] = {"type": "record", "key": "any", "record": record}
         return panproto.parse_schema_bundle(
             "atproto", [{"lexicon": 1, "id": "com.example.note", "defs": {"main": main}}]
         )
@@ -1017,13 +1017,17 @@ class TestSeveredEdges:
         }
         if tags:
             props["tags"] = {"type": "array", "items": {"type": "ref", "ref": "#label"}}
-        label = {
+        label: dict[str, JsonValue] = {
             "type": "object",
             "required": ["name"],
             "properties": {"name": {"type": "string"}},
         }
-        record = {"type": "object", "required": ["text"], "properties": props}
-        document = {
+        record: dict[str, JsonValue] = {
+            "type": "object",
+            "required": ["text"],
+            "properties": props,
+        }
+        document: dict[str, JsonValue] = {
             "lexicon": 1,
             "id": "com.example.note",
             "defs": {
@@ -1036,12 +1040,12 @@ class TestSeveredEdges:
     def migration(self, sever: bool) -> panproto.CompiledMigration:
         new, old = self.lexicon(True), self.lexicon(False)
 
-        def key(edge: panproto.Edge) -> dict[str, str | None]:
+        def key(edge: panproto.Edge) -> dict[str, JsonValue]:
             return {"src": edge.src, "tgt": edge.tgt, "kind": edge.kind, "name": edge.name}
 
         kept = {vertex.id for vertex in old.vertices}
         old_edges = [key(edge) for edge in old.edges]
-        document: dict[str, object] = {
+        document: dict[str, JsonValue] = {
             "vertex_map": {v.id: v.id for v in new.vertices if v.id in kept},
             "edge_map": [[key(edge), key(edge)] for edge in new.edges if key(edge) in old_edges],
             "hyper_edge_map": {},

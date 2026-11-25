@@ -1117,9 +1117,9 @@ pp_lens_compile_document_with_refs (
  *  Compose two lenses sequentially.
  *
  *  `l1` and `l2` are migration/lens handles. On success, `out_handle`
- *  receives a fresh
- *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) handle.
- *  Calls `lens::compose`.
+ *  receives a fresh lens handle:
+ *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) where one
+ *  migration composes the two, and a lens of several stages otherwise.
  */
 int32_t
 pp_lens_compose (
@@ -1267,14 +1267,16 @@ pp_mig_compile (
 /** \brief
  *  Compose two compiled migrations into a single migration.
  *
- *  `m1` and `m2` are migration handles (either
- *  [`Resource::Migration`](crate::handle::Resource) or
- *  `MigrationWithSchemas`). On success, `out_handle` receives a fresh
- *  migration handle. When both operands carry their schemas, the result
- *  retains the first source and second target schemas so later lifts can
- *  validate both exact boundaries; otherwise the result is a bare
- *  [`Resource::Migration`](crate::handle::Resource). Calls
- *  [`crate::api::helpers::compose_compiled`].
+ *  `m1` and `m2` are migration handles that carry their schemas
+ *  ([`Resource::MigrationWithSchemas`](crate::handle::Resource)), and the
+ *  target schema of `m1` is the source schema of `m2`. On success,
+ *  `out_handle` receives a fresh handle to the composite, which carries the
+ *  source schema of `m1` and the target schema of `m2`: `get` along it is
+ *  `get` along `m1` and then `m2`, up to the ids of the edges it contracts to.
+ *
+ *  Fails with [`PpStatus::Operation`] when a handle carries no schemas, when
+ *  the schemas do not meet, or when the two in sequence are not one
+ *  migration. Calls `mig::compose_compiled`.
  */
 int32_t
 pp_mig_compose (
@@ -1493,12 +1495,10 @@ pp_protolens_fuse (
  *  `chain` is a [`Resource::ProtolensChain`](crate::handle::Resource) or
  *  compiled lens-document handle; `schema` is a
  *  [`Resource::Schema`](crate::handle::Resource) handle. On success,
- *  `out_handle` receives a fresh
- *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) handle.
- *  Plain chains call `ProtolensChain::instantiate`; compiled documents use
- *  their ordered-stage instantiation and retain value transforms at their
- *  stage positions. A compiled document is refused when its normalized path
- *  has more than one group because this ABI returns one concrete lens.
+ *  `out_handle` receives a fresh lens handle:
+ *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) where one
+ *  migration composes the steps, and a lens of several stages otherwise.
+ *  Compiled documents retain value transforms at their stage positions.
  */
 int32_t
 pp_protolens_instantiate (
