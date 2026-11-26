@@ -2595,7 +2595,8 @@ fn apply_compute_field<'t>(
                 key: target_key.clone(),
                 source,
             })?;
-    let reads = (inverse.is_some() && written_keys.failing.is_some())
+    let reads = inverse
+        .is_some()
         .then(|| panproto_expr::free_vars(expr))
         .filter(|names| names.len() == 1)
         .and_then(|names| names.into_iter().next());

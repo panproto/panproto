@@ -507,7 +507,7 @@ fn a_complement_taken_by_0_78_0_and_stored_puts_back_through_this_release() {
             }
         }
     }
-    assert_eq!((same, other), (57, 15));
+    assert_eq!((same, other), (56, 16));
     report(&failures);
 }
 

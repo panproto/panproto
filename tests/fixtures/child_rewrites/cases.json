@@ -1023,7 +1023,7 @@
  ],
  "undo": false,
  "complement_0_78_0": {"dropped_nodes": {}, "dropped_arcs": [], "dropped_fans": [], "contraction_choices": [], "original_parent": {"1": 0}, "source_fingerprint": 11875203015347107758, "original_extra_fields": {"0": {}}, "arc_edges": [], "arc_order": [[0, 1]], "original_values": {}, "synthesized_nodes": [], "contracted_into": {}, "original_anchors": {}, "id_floor": 2, "synthesized_keys": {}, "view_positions": {"0": {"root": {"anchor": "com.example.note:body"}}, "1": {"child": {"parent": 0, "edge": {"src": "com.example.note:body", "tgt": "com.example.note:body.n", "kind": "prop", "name": "n"}, "index": 0}}}, "identity": {"version": 2, "source_schema": "e457f7f6271ae8390d1dcf1ecf7dc06ae635eee65edf56f6ca12e42d876366e2", "target_schema": "e457f7f6271ae8390d1dcf1ecf7dc06ae635eee65edf56f6ca12e42d876366e2", "lens": "d9b1c5f42294efb1c3940e2dd4264e42ec1f770829ec84e655c6deda2ebf00b3", "complement_format": {"shape": "wtype", "version": 1}}},
- "same_complement": true
+ "same_complement": false
 },
 {
  "name": "rewritten, then read by a computation",

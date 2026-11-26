@@ -237,6 +237,9 @@ fn execute(
                 let from_child = !state.own.contains_key(key) && children.contains_key(key);
                 let result = to(&bindings(&state.own, children, reads))?;
                 state.own.insert(key.clone(), result);
+                if from.is_some() && computes_itself(key, reads) {
+                    state.rewritten.insert(key.clone());
+                }
                 if let Some(from) = from {
                     let inverted = state.inverted.entry(key.clone()).or_default();
                     inverted.push(from.clone());
@@ -398,8 +401,8 @@ pub struct ChildComplement {
 /// is recorded when
 ///
 /// 1. the view's child holds another content;
-/// 2. a rewrite ran on the field and its result is left among the record's
-///    own fields; or
+/// 2. a rewrite, or a computation with an inverse from the field alone, ran
+///    on the field and its result is left among the record's own fields; or
 /// 3. a rewrite ran on the field, and the value the view shows there,
 ///    carried back through the inverses of the operations that made it, is
 ///    another value, or one of the inverses is not defined.
@@ -434,12 +437,24 @@ pub fn child_get(program: &[Operation], source: &Record) -> Option<(Record, Chil
     Some((view, complement))
 }
 
-/// The keys a program can rewrite, in any branch.
+/// Whether a computation of `key` reading `reads` reads `key` alone.
+fn computes_itself(key: &str, reads: &BTreeSet<String>) -> bool {
+    reads.len() == 1 && reads.contains(key)
+}
+
+/// The keys a program can rewrite, and the keys a computation with an
+/// inverse computes from themselves, in any branch.
 fn rewritable(program: &[Operation]) -> BTreeSet<String> {
     program
         .iter()
         .flat_map(|operation| match operation {
             Operation::Rewrite { key, .. } => BTreeSet::from([key.clone()]),
+            Operation::Compute {
+                key,
+                reads,
+                from: Some(_),
+                ..
+            } if computes_itself(key, reads) => BTreeSet::from([key.clone()]),
             Operation::Case(branches) => branches
                 .iter()
                 .flat_map(|(_, _, operations)| rewritable(operations))
