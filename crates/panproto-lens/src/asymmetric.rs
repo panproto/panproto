@@ -782,13 +782,53 @@ pub(crate) fn put_with_identity(
         unbound_provenance(view, complement)?;
     }
     match restored_source(lens, view, complement) {
-        Ok(source) => Ok((source, status)),
+        Ok(source) => {
+            check_put_get_of(lens, view, complement, &source)?;
+            Ok((source, status))
+        }
         Err(found) => Err(found.into_iter().next().map_or_else(
             || LensError::ComplementMismatch {
                 detail: "the put domain refuses the view and names no violation".to_owned(),
             },
             put_domain,
         )),
+    }
+}
+
+/// Refuse `source`, restored from `view`, unless get of it shows `view`,
+/// naming the first node and field at which it does not: put returns only
+/// sources whose view is the one put, on every entry point.
+///
+/// The two views are compared node by node (`child_fields::put_get_divergence`),
+/// and where they differ there, by their serializations under the target
+/// schema, which present alike what a serialized reader cannot tell apart (a
+/// field shown on a node or on its child, a null and an absent value). A lens
+/// with no value-level transforms restores only structure, which the
+/// put-domain clauses check.
+fn check_put_get_of(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    source: &WInstance,
+) -> Result<(), LensError> {
+    if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
+        return Ok(());
+    }
+    let (again, _) = get(lens, source)?;
+    let synthesized: BTreeSet<u32> = complement.synthesized_nodes.iter().copied().collect();
+    let Some((id, field)) = crate::child_fields::put_get_divergence(view, &again, &synthesized)
+    else {
+        return Ok(());
+    };
+    match (
+        panproto_inst::to_json(&lens.tgt_schema, view),
+        panproto_inst::to_json(&lens.tgt_schema, &again),
+    ) {
+        (Ok(shown), Ok(shows)) if shown == shows => Ok(()),
+        _ => Err(put_domain(PutDomainError::TransformNotInvertible {
+            elem: ViewRef::Node(id),
+            field,
+        })),
     }
 }
 
@@ -1722,7 +1762,15 @@ fn replay_disagreements(
                 | panproto_inst::FieldTransform::ComputeField { .. } => {
                     PutDomainError::DerivedCellEdited { elem, field }
                 }
-                _ => PutDomainError::TransformNotInvertible { elem, field },
+                panproto_inst::FieldTransform::RenameField { .. }
+                | panproto_inst::FieldTransform::DropField { .. }
+                | panproto_inst::FieldTransform::KeepFields { .. }
+                | panproto_inst::FieldTransform::ApplyExpr { .. }
+                | panproto_inst::FieldTransform::PathTransform { .. }
+                | panproto_inst::FieldTransform::Case { .. }
+                | panproto_inst::FieldTransform::MapReferences { .. } => {
+                    PutDomainError::TransformNotInvertible { elem, field }
+                }
             },
         );
     }

@@ -256,6 +256,75 @@ pub fn held_as(lens: &Lens, view: &WInstance, again: &WInstance) -> WInstance {
     held
 }
 
+/// The first node of `view`, and field of it, at which `again`, the view get
+/// shows of the source put returns, shows something else, or none.
+///
+/// The nodes get synthesized, and those `again` does not hold, are left out.
+/// A field one of the two holds on a node and the other holds on the node's
+/// child of that name alone (a childless child, the only one of its column)
+/// is one field, shown by the node in the one and by the child in the other,
+/// as a serialization presents both; the child it shadows is not compared.
+pub fn put_get_divergence(
+    view: &WInstance,
+    again: &WInstance,
+    synthesized: &BTreeSet<u32>,
+) -> Option<(u32, String)> {
+    let (view_arcs, again_arcs) = (Arcs::new(view), Arcs::new(again));
+    let alone = |tree: &WInstance, arcs: &Arcs<'_>, id: u32, key: &str| -> Option<u32> {
+        let mut named = arcs
+            .below(id)
+            .iter()
+            .filter(|(_, edge)| column(edge) == key)
+            .map(|(child, _)| *child);
+        let (Some(child), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        (arcs.below(child).is_empty() && tree.nodes.contains_key(&child)).then_some(child)
+    };
+    let mut ids: Vec<u32> = view
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| !synthesized.contains(id) && again.nodes.contains_key(id))
+        .collect();
+    ids.sort_unstable();
+    let mut shadowed = BTreeSet::new();
+    for &id in &ids {
+        let (shown, shows) = (&view.nodes[&id], &again.nodes[&id]);
+        let keys: BTreeSet<&String> = shown
+            .extra_fields
+            .keys()
+            .chain(shows.extra_fields.keys())
+            .collect();
+        for key in keys {
+            let agrees = match (shown.extra_fields.get(key), shows.extra_fields.get(key)) {
+                (Some(a), Some(b)) => asymmetric::value_equiv(a, b),
+                (None, Some(b)) => alone(view, &view_arcs, id, key).is_some_and(|child| {
+                    shadowed.insert(child);
+                    asymmetric::value_equiv(&presented(&view.nodes[&child]), b)
+                }),
+                (Some(a), None) => alone(again, &again_arcs, id, key).is_some_and(|child| {
+                    shadowed.insert(child);
+                    asymmetric::value_equiv(a, &presented(&again.nodes[&child]))
+                }),
+                (None, None) => true,
+            };
+            if !agrees {
+                return Some((id, key.clone()));
+            }
+        }
+    }
+    ids.into_iter()
+        .filter(|id| !shadowed.contains(id))
+        .find(|id| {
+            !asymmetric::presence_equiv(
+                view.nodes[id].value.as_ref(),
+                again.nodes[id].value.as_ref(),
+            )
+        })
+        .map(|id| (id, "__value__".to_owned()))
+}
+
 /// What a child holds in place of a value: put restores these and nothing
 /// else of the node.
 #[derive(Clone, Debug)]
@@ -360,7 +429,14 @@ fn inverses_of(program: &[FieldTransform], key: &str) -> usize {
         .sum()
 }
 
-/// The keys the `ApplyExpr` operations of `program` rewrite, in any branch.
+/// Whether a computation of `key` by `expr` reads `key` and nothing else.
+fn computes_from_itself(key: &str, expr: &panproto_expr::Expr) -> bool {
+    let names = panproto_expr::free_vars(expr);
+    names.len() == 1 && names.iter().all(|name| &**name == key)
+}
+
+/// The keys the `ApplyExpr` operations of `program` rewrite, and the keys
+/// computations with an inverse compute from themselves, in any branch.
 fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
     for transform in program {
         match transform {
@@ -374,6 +450,14 @@ fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
                 for branch in branches {
                     rewritable_keys(&branch.transforms, keys);
                 }
+            }
+            FieldTransform::ComputeField {
+                target_key,
+                expr,
+                inverse: Some(_),
+                ..
+            } if computes_from_itself(target_key, expr) => {
+                keys.insert(target_key.clone());
             }
             FieldTransform::ApplyExpr { .. }
             | FieldTransform::PathTransform { .. }
@@ -618,6 +702,43 @@ struct World<'w> {
     /// The coordinates the world holds, with the contents they hold where
     /// an attempt does not try them.
     held: Vec<(usize, Content)>,
+    /// The whole source structure at the first contents tried, and the
+    /// source restored from it, which the graph builtins of a subtree's runs
+    /// on the source and on the restored source read where they name a node
+    /// the subtree does not hold; none for the whole tree.
+    outside: Option<Outside<'w>>,
+}
+
+/// What the programs of a tree read of elements named otherwise than as
+/// `"self"` ([`panproto_inst::FieldFootprint`]).
+#[derive(Default)]
+struct ById {
+    /// Whether any expression reads such an element.
+    any: bool,
+    /// The nodes, named by literal ids, whose children's fields are read.
+    below: BTreeSet<u32>,
+    /// Whether the children's fields of any node may be read.
+    below_any: bool,
+}
+
+/// The whole tree a subtree's runs read around it ([`World::outside`]).
+#[derive(Clone, Copy)]
+struct Outside<'w> {
+    source: &'w panproto_inst::OutsideTree<'w>,
+    restored: &'w panproto_inst::OutsideTree<'w>,
+}
+
+/// What the elements of a tree read by id, with the tree's parents.
+struct ByIdReads {
+    /// What every element reads.
+    all: ById,
+    /// The parent of each node.
+    parents: HashMap<u32, u32>,
+    /// Whether an element whose fields may be read and that runs a program
+    /// reads the children's fields of any node.
+    runners_below_any: bool,
+    /// The nodes whose children's fields such elements read.
+    named_by_runners: BTreeSet<u32>,
 }
 
 /// What the search by parts comes to.
@@ -740,6 +861,10 @@ pub struct Search<'a> {
     /// How many node runs the attempts have made.
     #[cfg(test)]
     runs: std::cell::Cell<usize>,
+    /// Whether every coordinate is searched together on the whole tree, the
+    /// search by parts left out.
+    #[cfg(test)]
+    together: std::cell::Cell<bool>,
 }
 
 impl<'a> Search<'a> {
@@ -788,6 +913,8 @@ impl<'a> Search<'a> {
             children,
             #[cfg(test)]
             runs: std::cell::Cell::new(0),
+            #[cfg(test)]
+            together: std::cell::Cell::new(false),
         })
     }
 
@@ -936,6 +1063,121 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Whether element `id` has a program or a survival predicate.
+    fn runs_at(&self, id: u32) -> bool {
+        self.structure.nodes.get(&id).is_some_and(|node| {
+            !self.plan.program(&node.anchor).is_empty()
+                || self
+                    .lens
+                    .compiled
+                    .conditional_survival
+                    .contains_key(&node.anchor)
+        })
+    }
+
+    /// What the program and survival predicate of `anchor` read of elements
+    /// they name otherwise than as `"self"`.
+    fn by_id_at(&self, anchor: &Name) -> ById {
+        let footprints = self
+            .plan
+            .program(anchor)
+            .iter()
+            .map(FieldTransform::footprint)
+            .chain(
+                self.lens
+                    .compiled
+                    .conditional_survival
+                    .get(anchor)
+                    .map(panproto_inst::FieldFootprint::of_predicate),
+            );
+        let mut reads = ById::default();
+        for footprint in footprints {
+            reads.any |= footprint.reads_by_id;
+            reads.below.extend(footprint.fields_below_ids);
+            reads.below_any |= footprint.fields_below_any_id;
+        }
+        reads
+    }
+
+    /// What the elements of the source structure read by id, and around
+    /// which parents a part searched in the subtree may read what the whole
+    /// tree would show otherwise ([`Self::reads_around`]).
+    fn by_id(&self) -> ByIdReads {
+        let anchors: BTreeSet<&Name> = self.structure.nodes.values().map(|n| &n.anchor).collect();
+        let at: HashMap<&Name, ById> = anchors
+            .into_iter()
+            .map(|anchor| (anchor, self.by_id_at(anchor)))
+            .collect();
+        let mut all = ById::default();
+        for reads in at.values() {
+            all.any |= reads.any;
+            all.below.extend(reads.below.iter().copied());
+            all.below_any |= reads.below_any;
+        }
+        let mut parents = HashMap::new();
+        let mut runners_below_any = false;
+        let mut named_by_runners = BTreeSet::new();
+        if all.any {
+            for (parent, child, _) in &self.structure.arcs {
+                if parent == child {
+                    continue;
+                }
+                parents.insert(*child, *parent);
+                let shown = all.below_any || all.below.contains(parent);
+                if shown && self.runs_at(*child) {
+                    let reads = &at[&self.structure.nodes[child].anchor];
+                    runners_below_any |= reads.below_any;
+                    named_by_runners.extend(reads.below.iter().copied());
+                }
+            }
+        }
+        ByIdReads {
+            all,
+            parents,
+            runners_below_any,
+            named_by_runners,
+        }
+    }
+
+    /// Whether a part whose coordinates are fields of `parent` alone, searched
+    /// in the subtree of `parent` with the whole tree around it at the first
+    /// contents tried, may read what the whole tree would show otherwise:
+    /// where an expression may read the fields of an element outside the
+    /// subtree that runs a program or predicate whose run may depend on the
+    /// part's contents. Such an element is a proper ancestor of `parent`, or
+    /// one whose expressions read the children's fields of a node they name
+    /// by id, any node or one in the subtree.
+    fn reads_around(&self, parent: u32, reads: &ByIdReads) -> bool {
+        let shown = |id: u32| {
+            reads
+                .parents
+                .get(&id)
+                .is_some_and(|above| reads.all.below_any || reads.all.below.contains(above))
+        };
+        let mut at = parent;
+        while let Some(&above) = reads.parents.get(&at) {
+            if at != parent && self.runs_at(at) && shown(at) {
+                return true;
+            }
+            at = above;
+        }
+        if reads.runners_below_any {
+            return true;
+        }
+        reads.named_by_runners.iter().any(|&named| {
+            let mut at = named;
+            loop {
+                if at == parent {
+                    return true;
+                }
+                match reads.parents.get(&at) {
+                    Some(&above) => at = above,
+                    None => return false,
+                }
+            }
+        })
+    }
+
     /// The slots of the coordinates whose children are below `node` in the
     /// source structure.
     fn coordinates_below(&self, node: u32, slots: &[usize]) -> Vec<usize> {
@@ -971,13 +1213,20 @@ impl<'a> Search<'a> {
             ids: Cow::Borrowed(&self.ids),
             children: Cow::Borrowed(&self.children),
             held: Vec::new(),
+            outside: None,
         }
     }
 
     /// The subtrees of `parent` in the source structure and the view, their
-    /// coordinates holding `contents`: none where the two do not hold the
-    /// same view nodes below `parent`.
-    fn world_below(&self, parent: u32, contents: &[Content]) -> Option<World<'_>> {
+    /// coordinates holding `contents`, read with `outside` around them where
+    /// it is given: none where the two do not hold the same view nodes below
+    /// `parent`.
+    fn world_below<'w>(
+        &'w self,
+        parent: u32,
+        contents: &[Content],
+        outside: Option<Outside<'w>>,
+    ) -> Option<World<'w>> {
         let mut structure_ids = BTreeSet::from([parent]);
         let mut structure_arcs = Vec::new();
         let mut pending = vec![parent];
@@ -1048,6 +1297,7 @@ impl<'a> Search<'a> {
             ids: Cow::Owned(ids),
             children: Cow::Owned(children),
             held,
+            outside,
         })
     }
 
@@ -1059,7 +1309,10 @@ impl<'a> Search<'a> {
         let mut source = baseline.clone();
         let mut traces = HashMap::new();
         let mut error = None;
-        let runs = TreeRuns::new(&baseline, self.plan);
+        let runs = match world.outside {
+            Some(outside) => TreeRuns::with_outside(&baseline, outside.source, self.plan),
+            None => TreeRuns::new(&baseline, self.plan),
+        };
         for &id in world.ids.iter() {
             let run = runs.run(id);
             #[cfg(test)]
@@ -1099,7 +1352,10 @@ impl<'a> Search<'a> {
         }
         self.place(part, contents, &mut source);
         let mut outcomes = Vec::with_capacity(part.len());
-        let runs = TreeRuns::new(&source, self.plan);
+        let runs = match world.outside {
+            Some(outside) => TreeRuns::with_outside(&source, outside.restored, self.plan),
+            None => TreeRuns::new(&source, self.plan),
+        };
         let mut of_parent: Option<(u32, NodeRun<'a>)> = None;
         for (&at, restored) in part.iter().zip(restored) {
             let coordinate = &self.coordinates[at];
@@ -1376,7 +1632,11 @@ impl<'a> Search<'a> {
             };
         }
         let parts = self.partition();
-        if parts.len() > 1 {
+        #[cfg(test)]
+        let apart = !self.together.get();
+        #[cfg(not(test))]
+        let apart = true;
+        if apart && parts.len() > 1 {
             match self.source_by_parts(&parts, &base, &edited) {
                 ByParts::Admitted(found) => return Ok(*found),
                 ByParts::Refused => return Err(self.refusal(&base, &edited)),
@@ -1407,6 +1667,22 @@ impl<'a> Search<'a> {
     ) -> ByParts {
         let all: Vec<usize> = (0..self.coordinates.len()).collect();
         let whole = self.whole();
+        let reads = self.by_id();
+        let at_base = reads.all.any.then(|| {
+            let mut tree = self.structure.clone();
+            self.place(&all, &base.contents, &mut tree);
+            tree
+        });
+        let source_outside = at_base.as_ref().map(panproto_inst::OutsideTree::new);
+        let restored_outside = reads
+            .all
+            .any
+            .then(|| panproto_inst::OutsideTree::new(&base.attempt.source));
+        let outside = source_outside
+            .as_ref()
+            .zip(restored_outside.as_ref())
+            .map(|(source, restored)| Outside { source, restored });
+
         let mut worlds: HashMap<u32, World<'_>> = HashMap::new();
         let mut contents = base.contents.clone();
         let accepts = |_: &Tried<'a>| true;
@@ -1420,12 +1696,13 @@ impl<'a> Search<'a> {
                 continue;
             }
             let parent = self.coordinates[part[0]].parent;
-            let alone = part.iter().all(|&at| self.coordinates[at].parent == parent);
+            let alone = part.iter().all(|&at| self.coordinates[at].parent == parent)
+                && !self.reads_around(parent, &reads);
             let world = if alone {
                 match worlds.entry(parent) {
                     std::collections::hash_map::Entry::Occupied(entry) => &*entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        let Some(world) = self.world_below(parent, &base.contents) else {
+                        let Some(world) = self.world_below(parent, &base.contents, outside) else {
                             return ByParts::Together;
                         };
                         &*entry.insert(world)

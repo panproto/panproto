@@ -234,7 +234,15 @@ fn with_payloads_of(word: TreeEdit, target: &WInstance) -> TreeEdit {
                 *node_id == id
             }
             TreeEdit::Sequence(inner) => edited_later(inner, id),
-            _ => false,
+            TreeEdit::Identity
+            | TreeEdit::InsertNode { .. }
+            | TreeEdit::DeleteNode { .. }
+            | TreeEdit::ContractNode { .. }
+            | TreeEdit::RelabelNode { .. }
+            | TreeEdit::MoveSubtree { .. }
+            | TreeEdit::InsertFan { .. }
+            | TreeEdit::DeleteFan { .. }
+            | TreeEdit::JoinFeatures { .. } => false,
         })
     }
     fn walk(step: TreeEdit, later: &[TreeEdit], target: &WInstance) -> TreeEdit {

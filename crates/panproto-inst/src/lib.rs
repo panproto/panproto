@@ -121,7 +121,7 @@ pub use contraction_plan::{
     ContractionMode, ContractionPlan, PairResolution, PlannedPair, UnresolvedReason, resolve_pair,
 };
 pub use edit_error::EditError;
-pub use element_ops::ElementOps;
+pub use element_ops::{ElementOps, OutsideTree};
 pub use error::{InstError, ParseError, RestrictError};
 pub use error_detail::{ErrorDetail, KeyRefusal, PredicateRefusal, PutDomainError};
 pub use fan::Fan;

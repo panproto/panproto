@@ -1736,6 +1736,7 @@ fn transformed_tree_node<'p>(
 pub struct TreeRuns<'t, 'p> {
     plan: &'p crate::restrict_plan::RestrictPlan,
     children: TreeChildren<'t>,
+    outside: Option<&'t crate::element_ops::OutsideTree<'t>>,
 }
 
 /// One run of a node's value transforms.
@@ -1768,6 +1769,22 @@ impl<'t, 'p> TreeRuns<'t, 'p> {
         Self {
             plan,
             children: TreeChildren::new(instance),
+            outside: None,
+        }
+    }
+
+    /// The runs of `plan`'s transforms on the nodes of `instance`, a subtree
+    /// of `outside`, with the graph builtins reading `outside` where they
+    /// name a node `instance` does not hold, and the arcs out of it.
+    #[must_use]
+    pub fn with_outside(
+        instance: &'t WInstance,
+        outside: &'t crate::element_ops::OutsideTree<'t>,
+        plan: &'p crate::restrict_plan::RestrictPlan,
+    ) -> Self {
+        Self {
+            outside: Some(outside),
+            ..Self::new(instance, plan)
         }
     }
 
@@ -1796,12 +1813,13 @@ impl<'t, 'p> TreeRuns<'t, 'p> {
         let mut node = source.clone();
         node.anchor
             .clone_from(self.plan.target_anchor(&source.anchor));
-        let ctx = TransformContext::bound(
+        let mut ctx = TransformContext::bound(
             Some(self.plan.source()),
             &self.children,
             InstanceRef::Tree(instance, id),
             &self.plan.demand(&source.anchor),
         );
+        ctx.outside = self.outside;
         let mut track = KeyTrack {
             failing: Some(BTreeSet::new()),
             ..KeyTrack::default()
@@ -3276,6 +3294,9 @@ pub struct TransformContext<'a> {
     repeated: BTreeSet<String>,
     /// The child names whose structural target is no tree.
     not_trees: BTreeSet<String>,
+    /// The tree around a subtree the instance is, which the graph builtins
+    /// read where they name a node the subtree does not hold.
+    outside: Option<&'a crate::element_ops::OutsideTree<'a>>,
 }
 
 impl Default for TransformContext<'_> {
@@ -3294,6 +3315,7 @@ impl<'a> TransformContext<'a> {
             instance: None,
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
+            outside: None,
         }
     }
 
@@ -3368,6 +3390,7 @@ impl<'a> TransformContext<'a> {
             instance: Some(at),
             repeated: bindings.repeated,
             not_trees: bindings.not_trees,
+            outside: None,
         }
     }
 
@@ -3379,6 +3402,7 @@ impl<'a> TransformContext<'a> {
             instance: None,
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
+            outside: None,
         }
     }
 
@@ -3390,6 +3414,7 @@ impl<'a> TransformContext<'a> {
             instance: self.instance,
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
+            outside: self.outside,
         }
     }
 
@@ -3413,9 +3438,19 @@ impl<'a> TransformContext<'a> {
     ) -> Result<panproto_expr::Literal, panproto_expr::ExprError> {
         use crate::instance_env::eval_with_element_ops;
         match self.instance {
-            Some(InstanceRef::Tree(instance, node)) => {
-                eval_with_element_ops(expr, env, config, instance, Some(node))
-            }
+            Some(InstanceRef::Tree(instance, node)) => match self.outside {
+                Some(outer) => crate::instance_env::eval_overlaid(
+                    expr,
+                    env,
+                    config,
+                    &crate::element_ops::Overlaid {
+                        inner: instance,
+                        outer,
+                    },
+                    node,
+                ),
+                None => eval_with_element_ops(expr, env, config, instance, Some(node)),
+            },
             Some(InstanceRef::Graph(instance, node)) => {
                 eval_with_element_ops(expr, env, config, instance, Some(node))
             }
@@ -3669,6 +3704,17 @@ pub struct FieldFootprint {
     pub writes_others: bool,
     /// Whether an expression reads other elements of the instance.
     pub reads_instance: bool,
+    /// Whether an expression reads an element it names otherwise than as
+    /// `"self"`: a graph builtin applied to another argument, or named as a
+    /// value, whose arguments are not known.
+    pub reads_by_id: bool,
+    /// The nodes, named by a literal id, whose children's fields an
+    /// expression reads (`edge`, `edges` or `children` of the node).
+    pub fields_below_ids: BTreeSet<u32>,
+    /// Whether an expression reads the children's fields of a node it names
+    /// by anything but a literal id or `"self"`, or names a graph builtin as
+    /// a value: those of any node.
+    pub fields_below_any_id: bool,
 }
 
 impl FieldFootprint {
@@ -3697,7 +3743,56 @@ impl FieldFootprint {
             }
         }
         self.reads_instance |= reads_the_instance(expr);
+        let named = named_graph_builtin(expr);
+        self.reads_by_id |= named;
+        self.fields_below_any_id |= named;
+        self.by_id(expr);
         self
+    }
+
+    /// Add what `expr` reads of elements it names otherwise than as
+    /// `"self"`.
+    fn by_id(&mut self, expr: &panproto_expr::Expr) {
+        use panproto_expr::{BuiltinOp, Expr, Literal};
+        match expr {
+            Expr::Var(_) | Expr::Lit(_) => {}
+            Expr::Lam(_, body) | Expr::Field(body, _) => self.by_id(body),
+            Expr::App(left, right) | Expr::Index(left, right) => {
+                self.by_id(left);
+                self.by_id(right);
+            }
+            Expr::Record(fields) => fields.iter().for_each(|(_, value)| self.by_id(value)),
+            Expr::List(items) => items.iter().for_each(|item| self.by_id(item)),
+            Expr::Match { scrutinee, arms } => {
+                self.by_id(scrutinee);
+                arms.iter().for_each(|(_, body)| self.by_id(body));
+            }
+            Expr::Let { value, body, .. } => {
+                self.by_id(value);
+                self.by_id(body);
+            }
+            Expr::Builtin(op, arguments) => {
+                let at = arguments.first();
+                let elsewhere = crate::instance_env::is_graph_builtin(*op)
+                    && !matches!(at, Some(Expr::Lit(Literal::Str(name))) if name == "self");
+                if elsewhere {
+                    self.reads_by_id = true;
+                    if matches!(op, BuiltinOp::Edge | BuiltinOp::Edges | BuiltinOp::Children) {
+                        let id = match at {
+                            Some(Expr::Lit(Literal::Int(id))) => u32::try_from(*id).ok(),
+                            _ => None,
+                        };
+                        match id {
+                            Some(id) => {
+                                self.fields_below_ids.insert(id);
+                            }
+                            None => self.fields_below_any_id = true,
+                        }
+                    }
+                }
+                arguments.iter().for_each(|argument| self.by_id(argument));
+            }
+        }
     }
 
     fn with(mut self, other: Self) -> Self {
@@ -3706,6 +3801,9 @@ impl FieldFootprint {
         self.reads_element |= other.reads_element;
         self.writes_others |= other.writes_others;
         self.reads_instance |= other.reads_instance;
+        self.reads_by_id |= other.reads_by_id;
+        self.fields_below_ids.extend(other.fields_below_ids);
+        self.fields_below_any_id |= other.fields_below_any_id;
         self
     }
 }
@@ -3741,9 +3839,15 @@ impl FieldTransform {
             } => named(&[], &[target_key]).reading(expr),
             Self::PathTransform { path, inner } => path.first().map_or_else(
                 || inner.footprint(),
-                |field| FieldFootprint {
-                    reads_instance: inner.footprint().reads_instance,
-                    ..named(&[field], &[field])
+                |field| {
+                    let inner = inner.footprint();
+                    FieldFootprint {
+                        reads_instance: inner.reads_instance,
+                        reads_by_id: inner.reads_by_id,
+                        fields_below_ids: inner.fields_below_ids,
+                        fields_below_any_id: inner.fields_below_any_id,
+                        ..named(&[field], &[field])
+                    }
                 },
             ),
             Self::Case { branches } => {
@@ -3955,6 +4059,27 @@ mod footprint_routes {
             body: Box::new(is_one(var("edge"))),
         };
         assert!(!guarded(shadowed).reads_instance);
+    }
+
+    #[test]
+    fn a_graph_builtin_on_an_element_named_by_id_reads_by_id() {
+        let counted = |at: Expr| guarded(is_one(Expr::Builtin(BuiltinOp::EdgeCount, vec![at])));
+        assert!(counted(Expr::Lit(Literal::Int(0))).reads_by_id);
+        assert!(counted(var("b")).reads_by_id);
+        assert!(!counted(Expr::Lit(Literal::Str("self".into()))).reads_by_id);
+        assert!(guarded(is_one(var("edge"))).reads_by_id);
+        assert!(!guarded(is_one(var("b"))).reads_by_id);
+        let below = |at: Expr| guarded(is_one(Expr::Builtin(BuiltinOp::Children, vec![at])));
+        assert_eq!(
+            below(Expr::Lit(Literal::Int(3))).fields_below_ids,
+            BTreeSet::from([3])
+        );
+        assert!(!below(Expr::Lit(Literal::Int(3))).fields_below_any_id);
+        assert!(below(var("b")).fields_below_any_id);
+        assert!(!below(Expr::Lit(Literal::Str("self".into()))).fields_below_any_id);
+        assert!(counted(var("b")).fields_below_ids.is_empty());
+        assert!(!counted(var("b")).fields_below_any_id);
+        assert!(guarded(is_one(var("edge"))).fields_below_any_id);
     }
 
     #[test]

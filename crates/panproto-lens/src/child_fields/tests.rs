@@ -320,6 +320,43 @@ fn put_edits(lens: &Lens, source: &WInstance, edits: &[(u32, i64)]) -> (Option<W
     (restored, runs)
 }
 
+/// The value and fields of every node of `tree`, by id.
+fn canonical(tree: &WInstance) -> Vec<(u32, String)> {
+    let mut nodes: Vec<(u32, String)> = tree
+        .nodes
+        .iter()
+        .map(|(id, node)| {
+            let fields: std::collections::BTreeMap<&String, &Value> =
+                node.extra_fields.iter().collect();
+            (*id, format!("{:?} {fields:?}", node.value))
+        })
+        .collect();
+    nodes.sort();
+    nodes
+}
+
+/// Put of `source`'s view with each child of `edits` set to its value,
+/// searched by parts and searched together on the whole tree: the two
+/// restored sources, or none for a refusal.
+fn put_both_ways(
+    lens: &Lens,
+    source: &WInstance,
+    edits: &[(u32, i64)],
+) -> (Option<WInstance>, Option<WInstance>) {
+    let (mut view, complement) = crate::get(lens, source).unwrap();
+    for &(child, value) in edits {
+        view.nodes.get_mut(&child).unwrap().value = Some(FieldPresence::Present(Value::Int(value)));
+    }
+    let plan = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled).unwrap();
+    let apart = Search::new(lens, &view, &complement, &plan)
+        .unwrap()
+        .source()
+        .ok();
+    let search = Search::new(lens, &view, &complement, &plan).unwrap();
+    search.together.set(true);
+    (apart, search.source().ok())
+}
+
 /// The invertible rewrites `key + 1`, `key * 2`, `key + 3`, `key * 3` and
 /// `key + 5`, the first `count` of them.
 fn invertible(key: &str, count: usize) -> Vec<FieldTransform> {
@@ -408,6 +445,327 @@ fn every_item_edited_out_of_reach_is_refused_in_runs_linear_in_the_list() {
     let (restored, runs) = put_edits(&lens, &source, &edits);
     assert!(restored.is_none());
     assert!(runs <= LIST_RUNS_AT_010D408D * 4, "{runs} node runs");
+}
+
+/// The list above with each record's guards also counting the arcs out of
+/// the list, node 0, by its id: each part is searched in its record's
+/// subtree, reading the list in the whole tree. With every `n` edited to a
+/// value no source gives put refuses, and with every `n` edited to what a
+/// source gives every part finds it, in runs linear in the list and as many
+/// as with no guard reading by id.
+#[test]
+fn every_item_edited_under_a_guard_reading_by_id_is_put_in_runs_linear_in_the_list() {
+    for items in [100, 1600] {
+        let (schema, source) = list(items);
+        let counted = op(
+            BuiltinOp::Gt,
+            vec![op(BuiltinOp::EdgeCount, vec![lit(0)]), lit(0)],
+        );
+        let branch = |test: Expr, count: usize| panproto_inst::CaseBranch {
+            predicate: op(BuiltinOp::And, vec![test, counted.clone()]),
+            transforms: invertible("n", count),
+        };
+        let modulo = |residue: i64| {
+            op(
+                BuiltinOp::Eq,
+                vec![op(BuiltinOp::Mod, vec![var("m"), lit(3)]), lit(residue)],
+            )
+        };
+        let guarded = FieldTransform::Case {
+            branches: vec![
+                branch(modulo(0), 2),
+                branch(modulo(1), 3),
+                branch(Expr::Lit(Literal::Bool(true)), 4),
+            ],
+        };
+        let lens = lens(schema, "r", vec![guarded, thousandths("n")]);
+        let edits: Vec<(u32, i64)> = (0..items)
+            .map(|item| (3 * item + 2, 5000 + i64::from(item)))
+            .collect();
+        let started = std::time::Instant::now();
+        let (restored, runs) = put_edits(&lens, &source, &edits);
+        println!("{items} items: {runs} node runs in {:?}", started.elapsed());
+        assert!(restored.is_none());
+        // The same list with no guard reading by id: 12,834 at 1600 items.
+        assert!(
+            runs <= 9 * items as usize,
+            "{items} items: {runs} node runs"
+        );
+        // Every `n` edited to what get shows of `n % 20 + 1`, which the
+        // inverses carry back to: each part finds it.
+        let mut moved = source.clone();
+        for item in 0..items {
+            moved.nodes.get_mut(&(3 * item + 2)).unwrap().value =
+                Some(FieldPresence::Present(Value::Int(i64::from(item % 20) + 1)));
+        }
+        let (shown, _) = crate::get(&lens, &moved).unwrap();
+        let edits: Vec<(u32, i64)> = (0..items)
+            .map(|item| {
+                let Some(FieldPresence::Present(Value::Int(value))) =
+                    &shown.nodes[&(3 * item + 2)].value
+                else {
+                    panic!("get shows an integer n");
+                };
+                (3 * item + 2, *value)
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let (restored, runs) = put_edits(&lens, &source, &edits);
+        println!(
+            "{items} items reachable: {runs} node runs in {:?}",
+            started.elapsed()
+        );
+        assert!(restored.is_some());
+        // The same list with no guard reading by id: 19,202 at 1600 items.
+        assert!(
+            runs <= 13 * items as usize,
+            "{items} items: {runs} node runs"
+        );
+    }
+}
+
+/// A list whose records' guards read nodes by id: the list (node 0), the
+/// first record (node 1), which is inside the first record's own subtree,
+/// and a record named by a computed id, its own. The search by parts gives
+/// what the search of every coordinate together on the whole tree gives,
+/// edit by edit, with each item's `n` left, edited to what a source gives,
+/// or edited to what none gives.
+#[test]
+fn a_search_by_parts_reading_by_id_puts_what_the_whole_tree_search_puts() {
+    let items = 12;
+    let (schema, source) = list(items);
+    let reads = [
+        op(
+            BuiltinOp::Gt,
+            vec![op(BuiltinOp::EdgeCount, vec![lit(0)]), lit(0)],
+        ),
+        op(
+            BuiltinOp::Gt,
+            vec![op(BuiltinOp::EdgeCount, vec![lit(1)]), lit(1)],
+        ),
+        op(
+            BuiltinOp::Eq,
+            vec![
+                op(
+                    BuiltinOp::EdgeCount,
+                    vec![op(
+                        BuiltinOp::Add,
+                        vec![op(BuiltinOp::Mul, vec![var("m"), lit(3)]), lit(1)],
+                    )],
+                ),
+                lit(2),
+            ],
+        ),
+        op(
+            BuiltinOp::Gt,
+            vec![
+                op(
+                    BuiltinOp::Length,
+                    vec![op(BuiltinOp::Children, vec![lit(0)])],
+                ),
+                lit(0),
+            ],
+        ),
+        op(
+            BuiltinOp::Eq,
+            vec![
+                op(
+                    BuiltinOp::Length,
+                    vec![op(
+                        BuiltinOp::Children,
+                        vec![op(
+                            BuiltinOp::Add,
+                            vec![op(BuiltinOp::Mul, vec![var("m"), lit(3)]), lit(1)],
+                        )],
+                    )],
+                ),
+                lit(2),
+            ],
+        ),
+    ];
+    let mut compared = 0;
+    for read in reads {
+        let branch = |test: Expr, count: usize| panproto_inst::CaseBranch {
+            predicate: op(BuiltinOp::And, vec![test, read.clone()]),
+            transforms: invertible("n", count),
+        };
+        let modulo = |residue: i64| {
+            op(
+                BuiltinOp::Eq,
+                vec![op(BuiltinOp::Mod, vec![var("m"), lit(3)]), lit(residue)],
+            )
+        };
+        let guarded = FieldTransform::Case {
+            branches: vec![
+                branch(modulo(0), 2),
+                branch(modulo(1), 3),
+                branch(Expr::Lit(Literal::Bool(true)), 1),
+            ],
+        };
+        let lens = lens(schema.clone(), "r", vec![guarded, thousandths("n")]);
+        let mut moved = source.clone();
+        for item in 0..items {
+            moved.nodes.get_mut(&(3 * item + 2)).unwrap().value =
+                Some(FieldPresence::Present(Value::Int(i64::from(item) + 2)));
+        }
+        let (shown, _) = crate::get(&lens, &moved).unwrap();
+        let reachable = |item: u32| {
+            let Some(FieldPresence::Present(Value::Int(value))) =
+                &shown.nodes[&(3 * item + 2)].value
+            else {
+                panic!("get shows an integer n");
+            };
+            *value
+        };
+        for pattern in 0..27_u32 {
+            let edits: Vec<(u32, i64)> = (0..3)
+                .filter_map(|at| {
+                    let item = at * 5;
+                    match pattern / 3_u32.pow(at) % 3 {
+                        0 => None,
+                        1 => Some((3 * item + 2, reachable(item))),
+                        _ => Some((3 * item + 2, 5000)),
+                    }
+                })
+                .collect();
+            let (apart, together) = put_both_ways(&lens, &source, &edits);
+            assert_eq!(
+                apart.as_ref().map(canonical),
+                together.as_ref().map(canonical),
+                "{edits:?}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 135);
+}
+
+/// Groups `g` of a list `s`, each holding `k` and records `r` that hold `n`
+/// and `m`, `groups` groups of `items` records; the `n` nodes in order.
+fn grouped(groups: u32, items: u32) -> (Schema, WInstance, Vec<u32>) {
+    let protocol = Protocol::default();
+    let schema = SchemaBuilder::new(&protocol)
+        .vertex("s", "object", None)
+        .and_then(|b| b.vertex("g", "object", None))
+        .and_then(|b| b.vertex("g.k", "integer", None))
+        .and_then(|b| b.vertex("r", "object", None))
+        .and_then(|b| b.vertex("r.n", "integer", None))
+        .and_then(|b| b.vertex("r.m", "integer", None))
+        .and_then(|b| b.edge("s", "g", "item", None))
+        .and_then(|b| b.edge("g", "g.k", "prop", Some("k")))
+        .and_then(|b| b.edge("g", "r", "item", None))
+        .and_then(|b| b.edge("r", "r.n", "prop", Some("n")))
+        .and_then(|b| b.edge("r", "r.m", "prop", Some("m")))
+        .and_then(SchemaBuilder::build)
+        .unwrap();
+    let mut nodes = HashMap::from([(0, Node::new(0, "s"))]);
+    let mut arcs = Vec::new();
+    let mut next = 1;
+    let mut ns = Vec::new();
+    for group in 0..groups {
+        let g = next;
+        nodes.insert(g, Node::new(g, "g"));
+        leaf(&mut nodes, g + 1, "g.k", i64::from(group));
+        arcs.push((0, g, edge("s", "g", "item", None)));
+        arcs.push((g, g + 1, edge("g", "g.k", "prop", Some("k"))));
+        next += 2;
+        for item in 0..items {
+            let record = next;
+            nodes.insert(record, Node::new(record, "r"));
+            leaf(&mut nodes, record + 1, "r.n", i64::from(item));
+            leaf(&mut nodes, record + 2, "r.m", i64::from(item));
+            arcs.push((g, record, edge("g", "r", "item", None)));
+            arcs.push((record, record + 1, edge("r", "r.n", "prop", Some("n"))));
+            arcs.push((record, record + 2, edge("r", "r.m", "prop", Some("m"))));
+            ns.push(record + 1);
+            next += 3;
+        }
+    }
+    (
+        schema,
+        WInstance::new(nodes, arcs, Vec::new(), 0, "s".into()),
+        ns,
+    )
+}
+
+/// Groups that rewrite their own `k`, of records whose guards read the
+/// groups' fields through the list by id: a record's group is an ancestor
+/// that runs a program, so each record's part is searched on the whole tree,
+/// and puts what the search of every coordinate together puts.
+#[test]
+fn a_part_below_an_ancestor_whose_fields_are_read_by_id_is_searched_on_the_whole_tree() {
+    let (schema, source, ns) = grouped(2, 4);
+    let read = op(
+        BuiltinOp::Gt,
+        vec![
+            op(
+                BuiltinOp::Length,
+                vec![op(BuiltinOp::Children, vec![lit(0)])],
+            ),
+            lit(0),
+        ],
+    );
+    let guarded = FieldTransform::Case {
+        branches: vec![
+            panproto_inst::CaseBranch {
+                predicate: op(
+                    BuiltinOp::And,
+                    vec![
+                        op(
+                            BuiltinOp::Eq,
+                            vec![op(BuiltinOp::Mod, vec![var("m"), lit(2)]), lit(0)],
+                        ),
+                        read,
+                    ],
+                ),
+                transforms: invertible("n", 2),
+            },
+            panproto_inst::CaseBranch {
+                predicate: Expr::Lit(Literal::Bool(true)),
+                transforms: invertible("n", 1),
+            },
+        ],
+    };
+    let mut lens = lens(schema, "r", vec![guarded, thousandths("n")]);
+    lens.compiled
+        .field_transforms
+        .insert("g".into(), invertible("k", 1));
+    let mut moved = source.clone();
+    for (at, &n) in ns.iter().enumerate() {
+        moved.nodes.get_mut(&n).unwrap().value =
+            Some(FieldPresence::Present(Value::Int(at as i64 + 3)));
+    }
+    let (shown, _) = crate::get(&lens, &moved).unwrap();
+    let mut compared = 0;
+    for pattern in 0..27_u32 {
+        let edits: Vec<(u32, i64)> = [0, 3, 5]
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &item)| {
+                let n = ns[item];
+                match pattern / 3_u32.pow(at as u32) % 3 {
+                    0 => None,
+                    1 => {
+                        let Some(FieldPresence::Present(Value::Int(value))) =
+                            &shown.nodes[&n].value
+                        else {
+                            panic!("get shows an integer n");
+                        };
+                        Some((n, *value))
+                    }
+                    _ => Some((n, 5000)),
+                }
+            })
+            .collect();
+        let (apart, together) = put_both_ways(&lens, &source, &edits);
+        assert_eq!(
+            apart.as_ref().map(canonical),
+            together.as_ref().map(canonical),
+            "{edits:?}"
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 27);
 }
 
 /// The node runs of the two refusals above at 010d408d.

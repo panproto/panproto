@@ -344,7 +344,7 @@ impl ElementOps for WInstance {
         args: &[Literal],
         context: Option<u32>,
     ) -> Result<Literal, panproto_expr::ExprError> {
-        winstance_graph_builtin(self, op, args, context)
+        tree_graph_builtin(self, op, args, context)
     }
 
     fn attributes(&self, element_id: u32) -> HashMap<String, Value> {
@@ -662,8 +662,84 @@ fn edge_kind_arg(lit: &Literal) -> Result<Name, panproto_expr::ExprError> {
 }
 
 /// Graph builtins for [`WInstance`].
-fn winstance_graph_builtin(
-    instance: &WInstance,
+/// A tree as the graph builtins read it: its nodes, and the arcs out of
+/// each in arc order.
+pub(crate) trait BuiltinTree {
+    /// The node `id`, if the tree holds it.
+    fn node(&self, id: u32) -> Option<&Node>;
+    /// The targets and edges of the arcs out of `id`, in arc order.
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &SchemaEdge)>;
+}
+
+impl BuiltinTree for WInstance {
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &SchemaEdge)> {
+        self.arcs
+            .iter()
+            .filter(|(src, _, _)| *src == id)
+            .map(|(_, tgt, edge)| (*tgt, edge))
+            .collect()
+    }
+}
+
+/// A tree around a subtree, with its arcs indexed by parent, that the graph
+/// builtins read where they name a node a subtree does not hold
+/// ([`crate::TreeRuns::with_outside`]).
+#[derive(Debug)]
+pub struct OutsideTree<'t> {
+    tree: &'t WInstance,
+    by_parent: HashMap<u32, Vec<usize>>,
+}
+
+impl<'t> OutsideTree<'t> {
+    /// `tree`, its arcs indexed by parent.
+    #[must_use]
+    pub fn new(tree: &'t WInstance) -> Self {
+        let mut by_parent: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (at, (parent, _, _)) in tree.arcs.iter().enumerate() {
+            by_parent.entry(*parent).or_default().push(at);
+        }
+        Self { tree, by_parent }
+    }
+}
+
+/// A subtree read with the tree around it: a node the subtree holds, and the
+/// arcs out of it, are the subtree's; any other node, and the arcs out of
+/// it, are the outside tree's.
+pub(crate) struct Overlaid<'a> {
+    pub(crate) inner: &'a WInstance,
+    pub(crate) outer: &'a OutsideTree<'a>,
+}
+
+impl BuiltinTree for Overlaid<'_> {
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.inner
+            .nodes
+            .get(&id)
+            .or_else(|| self.outer.tree.nodes.get(&id))
+    }
+
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &SchemaEdge)> {
+        if self.inner.nodes.contains_key(&id) {
+            return self.inner.arcs_from(id);
+        }
+        self.outer.by_parent.get(&id).map_or_else(Vec::new, |arcs| {
+            arcs.iter()
+                .map(|&at| {
+                    let (_, tgt, edge) = &self.outer.tree.arcs[at];
+                    (*tgt, edge)
+                })
+                .collect()
+        })
+    }
+}
+
+/// Graph builtins over a tree.
+pub(crate) fn tree_graph_builtin(
+    tree: &dyn BuiltinTree,
     op: BuiltinOp,
     args: &[Literal],
     context: Option<u32>,
@@ -672,82 +748,53 @@ fn winstance_graph_builtin(
     match op {
         BuiltinOp::Edge => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let edge_kind =
-                args[1]
-                    .as_str()
-                    .ok_or_else(|| panproto_expr::ExprError::TypeError {
-                        expected: "string".into(),
-                        got: args[1].type_name().into(),
-                    })?;
-            let edge_name = Name::from(edge_kind);
-            for &(src, tgt, ref edge) in &instance.arcs {
-                if src == node_id && edge.kind == edge_name {
-                    if let Some(node) = instance.nodes.get(&tgt) {
-                        return Ok(node_to_literal(node));
-                    }
-                    return Ok(Literal::Null);
-                }
-            }
-            Ok(Literal::Null)
+            let edge_name = edge_kind_arg(&args[1])?;
+            Ok(tree
+                .arcs_from(node_id)
+                .into_iter()
+                .find(|(_, edge)| edge.kind == edge_name)
+                .and_then(|(tgt, _)| tree.node(tgt))
+                .map_or(Literal::Null, node_to_literal))
         }
         BuiltinOp::Edges => {
             let node_id = resolve_node_ref(&args[0], context)?;
             let edge_name = edge_kind_arg(&args[1])?;
             Ok(Literal::List(
-                instance
-                    .arcs
-                    .iter()
-                    .filter(|(src, _, edge)| *src == node_id && edge.kind == edge_name)
-                    .filter_map(|(_, tgt, _)| instance.nodes.get(tgt).map(node_to_literal))
+                tree.arcs_from(node_id)
+                    .into_iter()
+                    .filter(|(_, edge)| edge.kind == edge_name)
+                    .filter_map(|(tgt, _)| tree.node(tgt).map(node_to_literal))
                     .collect(),
             ))
         }
         BuiltinOp::Children => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let mut children = Vec::new();
-            for &(src, tgt, _) in &instance.arcs {
-                if src == node_id
-                    && let Some(node) = instance.nodes.get(&tgt)
-                {
-                    children.push(node_to_literal(node));
-                }
-            }
-            Ok(Literal::List(children))
+            Ok(Literal::List(
+                tree.arcs_from(node_id)
+                    .into_iter()
+                    .filter_map(|(tgt, _)| tree.node(tgt).map(node_to_literal))
+                    .collect(),
+            ))
         }
         BuiltinOp::HasEdge => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let edge_kind =
-                args[1]
-                    .as_str()
-                    .ok_or_else(|| panproto_expr::ExprError::TypeError {
-                        expected: "string".into(),
-                        got: args[1].type_name().into(),
-                    })?;
-            let edge_name = Name::from(edge_kind);
-            let found = instance
-                .arcs
-                .iter()
-                .any(|(src, _, edge)| *src == node_id && edge.kind == edge_name);
-            Ok(Literal::Bool(found))
+            let edge_name = edge_kind_arg(&args[1])?;
+            Ok(Literal::Bool(
+                tree.arcs_from(node_id)
+                    .iter()
+                    .any(|(_, edge)| edge.kind == edge_name),
+            ))
         }
         BuiltinOp::EdgeCount => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let count = instance
-                .arcs
-                .iter()
-                .filter(|(src, _, _)| *src == node_id)
-                .count();
-            #[allow(clippy::cast_possible_wrap)]
-            Ok(Literal::Int(count as i64))
+            let count = tree.arcs_from(node_id).len();
+            Ok(Literal::Int(i64::try_from(count).unwrap_or(i64::MAX)))
         }
         BuiltinOp::Anchor => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            instance
-                .nodes
-                .get(&node_id)
-                .map_or(Ok(Literal::Null), |node| {
-                    Ok(Literal::Str(node.anchor.as_ref().into()))
-                })
+            Ok(tree.node(node_id).map_or(Literal::Null, |node| {
+                Literal::Str(node.anchor.as_ref().into())
+            }))
         }
         _ => Ok(Literal::Null),
     }
