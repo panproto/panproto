@@ -799,3 +799,28 @@ fn computations_of_a_field_under_guards_are_carried_back_on_the_source() {
         )],
     );
 }
+
+/// A guard on a field computed from itself, read before the computation,
+/// of a rewrite after one without an inverse: the unedited view and an edit
+/// of the computed field are put back through the computation get ran.
+#[test]
+fn a_guard_read_before_a_computation_from_itself_is_decided_on_the_source() {
+    let case = Case::new(serde_json::json!({
+        "name": "squared, doubled under a guard on d, then a successor of d",
+        "at": ROOT,
+        "properties": {"b": {"type": "integer"}, "d": {"type": "integer"}},
+        "transforms": [
+            {"rewrite": "b", "to": "b * b"},
+            {"case": [["d % 2 == 0", [{"rewrite": "b", "to": "b * 2", "from": "b / 2"}]]]},
+            {"compute": "d", "to": "d + 1", "from": "d - 1"},
+        ],
+        "source": {"b": 4, "d": 3},
+    }));
+    check_puts(
+        &case,
+        &[(
+            serde_json::json!({"b": 16, "d": 6}),
+            serde_json::json!({"b": 4, "d": 5}),
+        )],
+    );
+}
