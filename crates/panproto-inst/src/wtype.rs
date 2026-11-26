@@ -4072,7 +4072,7 @@ mod footprint_routes {
         let below = |at: Expr| guarded(is_one(Expr::Builtin(BuiltinOp::Children, vec![at])));
         assert_eq!(
             below(Expr::Lit(Literal::Int(3))).fields_below_ids,
-            BTreeSet::from([3])
+            std::collections::BTreeSet::from([3])
         );
         assert!(!below(Expr::Lit(Literal::Int(3))).fields_below_any_id);
         assert!(below(var("b")).fields_below_any_id);

@@ -263,10 +263,34 @@ pub fn put_checked(
     if let Err(found) = check_put_domain(lens, view, complement) {
         return Err(LensError::PutDomain(Box::new(found[0].clone())));
     }
-    Ok((
-        restore(lens, view, complement).map_err(first_put_error)?,
-        status,
-    ))
+    let source = restore(lens, view, complement).map_err(first_put_error)?;
+    check_put_get_of(lens, view, complement, &source)?;
+    Ok((source, status))
+}
+
+/// Refuse `source`, restored from `view`, unless get of it shows `view`,
+/// naming the first node and field at which it does not
+/// (`child_fields::put_get_divergence`), as tree put does.
+fn check_put_get_of(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    source: &GInstance,
+) -> Result<(), LensError> {
+    if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
+        return Ok(());
+    }
+    let (again, _) = get(lens, source)?;
+    let synthesized: BTreeSet<u32> = complement.synthesized_nodes.keys().copied().collect();
+    match crate::child_fields::put_get_divergence(view, &again, &synthesized) {
+        None => Ok(()),
+        Some((id, field)) => Err(LensError::PutDomain(Box::new(
+            PutDomainError::TransformNotInvertible {
+                elem: ViewRef::Node(id),
+                field,
+            },
+        ))),
+    }
 }
 
 /// Reconstruct a graph through an isomorphism without a complement.

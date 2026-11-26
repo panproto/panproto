@@ -2823,8 +2823,10 @@ fn rebuild_source_arcs(
 /// same coordinate, it evaluates the inverse against the view's own child
 /// values and writes the result back to that child. A computation reading a
 /// distinct child leaves that child as the view shows it, and the children
-/// in `rewritten`, whose fields an `ApplyExpr` may rewrite, are restored by
-/// [`child_fields`](crate::child_fields).
+/// in `rewritten`, whose fields an `ApplyExpr` may rewrite or a computation
+/// with an inverse compute from themselves, are restored by
+/// [`child_fields`](crate::child_fields) through the operations get runs on
+/// each source it tries.
 pub(crate) fn invert_computations_on_child_scalars(
     view: &WInstance,
     traces: &HashMap<u32, TransformTrace>,
@@ -2871,15 +2873,12 @@ pub(crate) fn invert_computations_on_child_scalars(
             continue;
         }
 
-        // The value carried back so far under each key: the view's, then
-        // each inverse's, last computation first, so that computations of a
-        // key from itself are inverted one after the other.
-        let mut env_fields: HashMap<String, Value> = child_of
+        let env_fields: HashMap<String, Value> = child_of
             .iter()
             .map(|(k, (_, v))| (k.clone(), v.clone()))
             .collect();
 
-        for transform in trace.operations.iter().rev() {
+        for transform in &trace.operations {
             let panproto_inst::FieldTransform::ComputeField {
                 target_key,
                 expr,
@@ -2925,9 +2924,9 @@ pub(crate) fn invert_computations_on_child_scalars(
             if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config)
                 && let Some(node) = nodes.get_mut(&target_child)
             {
-                let value = panproto_inst::expr_literal_to_value(&result);
-                env_fields.insert(target_key.clone(), value.clone());
-                node.value = Some(FieldPresence::Present(value));
+                node.value = Some(FieldPresence::Present(
+                    panproto_inst::expr_literal_to_value(&result),
+                ));
             }
         }
     }

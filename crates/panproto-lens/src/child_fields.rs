@@ -256,6 +256,54 @@ pub fn held_as(lens: &Lens, view: &WInstance, again: &WInstance) -> WInstance {
     held
 }
 
+/// The nodes of a tree or a graph and the children of each, as PutGet
+/// compares two views ([`put_get_divergence`]).
+pub trait Shown {
+    /// The ids of the nodes.
+    fn ids(&self) -> Vec<u32>;
+    /// The node `id`.
+    fn shown_node(&self, id: u32) -> Option<&Node>;
+    /// The children of `id`, with the column each is under.
+    fn shown_children(&self, id: u32) -> Vec<(u32, &str)>;
+}
+
+impl Shown for WInstance {
+    fn ids(&self) -> Vec<u32> {
+        self.nodes.keys().copied().collect()
+    }
+
+    fn shown_node(&self, id: u32) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    fn shown_children(&self, id: u32) -> Vec<(u32, &str)> {
+        self.arcs
+            .iter()
+            .filter(|(parent, child, _)| *parent == id && *child != id)
+            .map(|(_, child, edge)| (*child, column(edge)))
+            .collect()
+    }
+}
+
+impl Shown for panproto_inst::GInstance {
+    fn ids(&self) -> Vec<u32> {
+        self.nodes().keys().copied().collect()
+    }
+
+    fn shown_node(&self, id: u32) -> Option<&Node> {
+        self.node(id)
+    }
+
+    fn shown_children(&self, id: u32) -> Vec<(u32, &str)> {
+        self.out_edges(id)
+            .iter()
+            .filter_map(|edge| self.edge(*edge))
+            .filter(|edge| edge.tgt != id)
+            .map(|edge| (edge.tgt, column(&edge.edge)))
+            .collect()
+    }
+}
+
 /// The first node of `view`, and field of it, at which `again`, the view get
 /// shows of the source put returns, shows something else, or none.
 ///
@@ -264,33 +312,33 @@ pub fn held_as(lens: &Lens, view: &WInstance, again: &WInstance) -> WInstance {
 /// child of that name alone (a childless child, the only one of its column)
 /// is one field, shown by the node in the one and by the child in the other,
 /// as a serialization presents both; the child it shadows is not compared.
-pub fn put_get_divergence(
-    view: &WInstance,
-    again: &WInstance,
+pub fn put_get_divergence<T: Shown>(
+    view: &T,
+    again: &T,
     synthesized: &BTreeSet<u32>,
 ) -> Option<(u32, String)> {
-    let (view_arcs, again_arcs) = (Arcs::new(view), Arcs::new(again));
-    let alone = |tree: &WInstance, arcs: &Arcs<'_>, id: u32, key: &str| -> Option<u32> {
-        let mut named = arcs
-            .below(id)
-            .iter()
-            .filter(|(_, edge)| column(edge) == key)
-            .map(|(child, _)| *child);
+    let alone = |tree: &T, id: u32, key: &str| -> Option<u32> {
+        let mut named = tree
+            .shown_children(id)
+            .into_iter()
+            .filter(|(_, column)| *column == key)
+            .map(|(child, _)| child);
         let (Some(child), None) = (named.next(), named.next()) else {
             return None;
         };
-        (arcs.below(child).is_empty() && tree.nodes.contains_key(&child)).then_some(child)
+        (tree.shown_children(child).is_empty() && tree.shown_node(child).is_some()).then_some(child)
     };
     let mut ids: Vec<u32> = view
-        .nodes
-        .keys()
-        .copied()
-        .filter(|id| !synthesized.contains(id) && again.nodes.contains_key(id))
+        .ids()
+        .into_iter()
+        .filter(|id| !synthesized.contains(id) && again.shown_node(*id).is_some())
         .collect();
     ids.sort_unstable();
     let mut shadowed = BTreeSet::new();
     for &id in &ids {
-        let (shown, shows) = (&view.nodes[&id], &again.nodes[&id]);
+        let (Some(shown), Some(shows)) = (view.shown_node(id), again.shown_node(id)) else {
+            continue;
+        };
         let keys: BTreeSet<&String> = shown
             .extra_fields
             .keys()
@@ -299,13 +347,16 @@ pub fn put_get_divergence(
         for key in keys {
             let agrees = match (shown.extra_fields.get(key), shows.extra_fields.get(key)) {
                 (Some(a), Some(b)) => asymmetric::value_equiv(a, b),
-                (None, Some(b)) => alone(view, &view_arcs, id, key).is_some_and(|child| {
+                (None, Some(b)) => alone(view, id, key).is_some_and(|child| {
                     shadowed.insert(child);
-                    asymmetric::value_equiv(&presented(&view.nodes[&child]), b)
+                    view.shown_node(child)
+                        .is_some_and(|child| asymmetric::value_equiv(&presented(child), b))
                 }),
-                (Some(a), None) => alone(again, &again_arcs, id, key).is_some_and(|child| {
+                (Some(a), None) => alone(again, id, key).is_some_and(|child| {
                     shadowed.insert(child);
-                    asymmetric::value_equiv(a, &presented(&again.nodes[&child]))
+                    again
+                        .shown_node(child)
+                        .is_some_and(|child| asymmetric::value_equiv(a, &presented(child)))
                 }),
                 (None, None) => true,
             };
@@ -316,10 +367,10 @@ pub fn put_get_divergence(
     }
     ids.into_iter()
         .filter(|id| !shadowed.contains(id))
-        .find(|id| {
+        .find(|&id| {
             !asymmetric::presence_equiv(
-                view.nodes[id].value.as_ref(),
-                again.nodes[id].value.as_ref(),
+                view.shown_node(id).and_then(|node| node.value.as_ref()),
+                again.shown_node(id).and_then(|node| node.value.as_ref()),
             )
         })
         .map(|id| (id, "__value__".to_owned()))
