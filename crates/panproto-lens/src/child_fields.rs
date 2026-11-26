@@ -486,20 +486,47 @@ fn computes_from_itself(key: &str, expr: &panproto_expr::Expr) -> bool {
     names.len() == 1 && names.iter().all(|name| &**name == key)
 }
 
-/// The keys the `ApplyExpr` operations of `program` rewrite, and the keys
-/// computations with an inverse compute from themselves, in any branch.
+/// The keys the `ApplyExpr` operations of `program` rewrite, in any branch,
+/// and the keys that computations with an inverse compute from themselves
+/// where every other operation that may write the key is one of these.
 fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
+    let mut computed = BTreeSet::new();
+    let mut written = BTreeSet::new();
+    let mut every = false;
+    writers(program, keys, &mut computed, &mut written, &mut every);
+    if !every {
+        keys.extend(computed.difference(&written).cloned());
+    }
+}
+
+/// Collect the keys of `program`'s `ApplyExpr` operations into `rewritten`,
+/// those its computations with an inverse compute from themselves into
+/// `computed`, and those any other operation may write into `written`, with
+/// `every` set where one may remove fields it does not name.
+fn writers(
+    program: &[FieldTransform],
+    rewritten: &mut BTreeSet<String>,
+    computed: &mut BTreeSet<String>,
+    written: &mut BTreeSet<String>,
+    every: &mut bool,
+) {
     for transform in program {
         match transform {
             FieldTransform::ApplyExpr { key, .. } if key != "__value__" => {
-                keys.insert(key.clone());
+                rewritten.insert(key.clone());
             }
             FieldTransform::PathTransform { path, inner } if path.is_empty() => {
-                rewritable_keys(std::slice::from_ref(inner), keys);
+                writers(
+                    std::slice::from_ref(inner),
+                    rewritten,
+                    computed,
+                    written,
+                    every,
+                );
             }
             FieldTransform::Case { branches } => {
                 for branch in branches {
-                    rewritable_keys(&branch.transforms, keys);
+                    writers(&branch.transforms, rewritten, computed, written, every);
                 }
             }
             FieldTransform::ComputeField {
@@ -508,7 +535,7 @@ fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
                 inverse: Some(_),
                 ..
             } if computes_from_itself(target_key, expr) => {
-                keys.insert(target_key.clone());
+                computed.insert(target_key.clone());
             }
             FieldTransform::ApplyExpr { .. }
             | FieldTransform::PathTransform { .. }
@@ -517,7 +544,11 @@ fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
             | FieldTransform::AddField { .. }
             | FieldTransform::KeepFields { .. }
             | FieldTransform::ComputeField { .. }
-            | FieldTransform::MapReferences { .. } => {}
+            | FieldTransform::MapReferences { .. } => {
+                let footprint = transform.footprint();
+                *every |= footprint.writes_others;
+                written.extend(footprint.writes);
+            }
         }
     }
 }

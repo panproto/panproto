@@ -824,3 +824,22 @@ fn a_guard_read_before_a_computation_from_itself_is_decided_on_the_source() {
         )],
     );
 }
+
+/// A field computed without an inverse from itself and another, then from
+/// itself with an inverse: the second computation is not put back as a
+/// field a child holds, and the unedited view puts back the source through
+/// its serialization.
+#[test]
+fn a_computation_after_one_without_an_inverse_is_carried_back_on_the_view() {
+    let case = Case::new(serde_json::json!({
+        "name": "computed from b and c, then a successor of b",
+        "at": ROOT,
+        "properties": {"b": {"type": "integer"}, "c": {"type": "integer"}},
+        "transforms": [
+            {"compute": "b", "to": "c * 10 + b"},
+            {"compute": "b", "to": "b + 1", "from": "b - 1"},
+        ],
+        "source": {"b": 4, "c": 0},
+    }));
+    check_puts(&case, &[]);
+}

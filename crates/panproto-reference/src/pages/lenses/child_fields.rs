@@ -237,15 +237,15 @@ fn execute(
                 let from_child = !state.own.contains_key(key) && children.contains_key(key);
                 let result = to(&bindings(&state.own, children, reads))?;
                 state.own.insert(key.clone(), result);
-                if from.is_some() && computes_itself(key, reads) {
-                    state.rewritten.insert(key.clone());
-                }
                 if let Some(from) = from {
                     let inverted = state.inverted.entry(key.clone()).or_default();
                     inverted.push(from.clone());
                 }
                 let mut made = state.made.remove(key).unwrap_or_default();
                 if from.is_some() && (from_child || !made.by.is_empty()) {
+                    if computes_itself(key, reads) {
+                        state.rewritten.insert(key.clone());
+                    }
                     made.by.push(from.clone());
                     made.on_child = false;
                     state.made.insert(key.clone(), made);
@@ -442,26 +442,58 @@ fn computes_itself(key: &str, reads: &BTreeSet<String>) -> bool {
     reads.len() == 1 && reads.contains(key)
 }
 
-/// The keys a program can rewrite, and the keys a computation with an
-/// inverse computes from themselves, in any branch.
+/// The keys a program can rewrite, in any branch, and the keys a
+/// computation with an inverse computes from themselves where every other
+/// operation that may write the key is one of these.
 fn rewritable(program: &[Operation]) -> BTreeSet<String> {
-    program
-        .iter()
-        .flat_map(|operation| match operation {
-            Operation::Rewrite { key, .. } => BTreeSet::from([key.clone()]),
+    let (mut rewritten, mut computed, mut written) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let every = writers(program, &mut rewritten, &mut computed, &mut written);
+    if !every {
+        rewritten.extend(computed.difference(&written).cloned());
+    }
+    rewritten
+}
+
+/// Collect the keys `program` rewrites, those its computations with an
+/// inverse compute from themselves, and those its other operations may
+/// write; whether one may drop fields it does not name.
+fn writers(
+    program: &[Operation],
+    rewritten: &mut BTreeSet<String>,
+    computed: &mut BTreeSet<String>,
+    written: &mut BTreeSet<String>,
+) -> bool {
+    let mut every = false;
+    for operation in program {
+        match operation {
+            Operation::Rewrite { key, .. } => {
+                rewritten.insert(key.clone());
+            }
             Operation::Compute {
                 key,
                 reads,
                 from: Some(_),
                 ..
-            } if computes_itself(key, reads) => BTreeSet::from([key.clone()]),
-            Operation::Case(branches) => branches
-                .iter()
-                .flat_map(|(_, _, operations)| rewritable(operations))
-                .collect(),
-            _ => BTreeSet::new(),
-        })
-        .collect()
+            } if computes_itself(key, reads) => {
+                computed.insert(key.clone());
+            }
+            Operation::Compute { key, .. } | Operation::Drop(key) | Operation::Add(key, _) => {
+                written.insert(key.clone());
+            }
+            Operation::Rename { from, to } => {
+                written.insert(from.clone());
+                written.insert(to.clone());
+            }
+            Operation::Keep(_) => every = true,
+            Operation::Case(branches) => {
+                for (_, _, operations) in branches {
+                    every |= writers(operations, rewritten, computed, written);
+                }
+            }
+        }
+    }
+    every
 }
 
 /// What an operation reads and may change, from what it declares: a rewrite
