@@ -706,3 +706,96 @@ fn a_field_computed_twice_from_itself_reads_back_from_its_serialization() {
         ],
     );
 }
+
+/// A rewrite of an item that names the root by its id, through a graph
+/// builtin, reads the whole tree: put of the unedited view gives the source
+/// back, and an edit of another field of an item is put back.
+#[test]
+fn a_rewrite_reading_another_element_by_id_is_put_back_on_the_whole_tree() {
+    let item = "com.example.note#it";
+    for program in [
+        serde_json::json!([{"rewrite": "a", "to": "if edge_count(0) > 0 then a else a * 0"}]),
+        serde_json::json!([{"case": [["edge_count(0) == 0", [{"rewrite": "a", "to": "a * 0"}]]]}]),
+    ] {
+        let case = Case::new(serde_json::json!({
+            "name": "a rewrite reading the root by its id",
+            "properties": {
+                "t": {"type": "integer"},
+                "items": {"type": "array", "items": {"type": "ref", "ref": "#it"}},
+            },
+            "defs": {"it": {"type": "object", "properties": {
+                "a": {"type": "integer"}, "b": {"type": "integer"},
+            }}},
+            "programs": {item: program},
+            "source": {"t": 1, "items": [{"a": 1, "b": 2}, {"a": 3, "b": 4}]},
+        }));
+        let (view, complement) = get(&case.lens, &case.source()).unwrap();
+        let restored = put(&case.lens, &view, &complement).map(|source| case.write(&source));
+        assert_eq!(
+            restored.map_err(|error| error.to_string()),
+            Ok(case.json["source"].clone())
+        );
+        check_puts(
+            &case,
+            &[(
+                serde_json::json!({"t": 1, "items": [{"a": 1, "b": 2}, {"a": 3, "b": 9}]}),
+                serde_json::json!({"t": 1, "items": [{"a": 1, "b": 2}, {"a": 3, "b": 9}]}),
+            )],
+        );
+    }
+}
+
+/// Computations of a field from itself under guards on the source: each
+/// guard is decided on the source value, as get decides it.
+#[test]
+fn computations_of_a_field_under_guards_are_carried_back_on_the_source() {
+    let three = serde_json::json!({
+        "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
+    });
+    let guarded = |name: &str, transforms: Json| {
+        Case::new(serde_json::json!({
+            "name": name,
+            "at": ROOT,
+            "properties": three,
+            "transforms": transforms,
+            "source": {"a": 1, "b": 2, "c": 3},
+        }))
+    };
+    let doubled_if_big = serde_json::json!({"case": [["a > 3", [
+        {"compute": "a", "to": "a * 2", "from": "a / 2"},
+    ]]]});
+    let next_if_b_big = serde_json::json!({"case": [["b > 3", [
+        {"compute": "a", "to": "a + 1", "from": "a - 1"},
+    ]]]});
+    let next = |key: &str| serde_json::json!({"compute": key, "to": format!("{key} + 1"), "from": format!("{key} - 1")});
+    check_puts(
+        &guarded(
+            "guards on a and b, then a successor",
+            serde_json::json!([doubled_if_big, next_if_b_big, next("a")]),
+        ),
+        &[(
+            serde_json::json!({"a": 4, "b": 2, "c": 3}),
+            serde_json::json!({"a": 3, "b": 2, "c": 3}),
+        )],
+    );
+    check_puts(
+        &guarded(
+            "a successor of b, then guards on b and a",
+            serde_json::json!([next("b"), next_if_b_big, doubled_if_big]),
+        ),
+        &[(
+            serde_json::json!({"a": 8, "b": 3, "c": 3}),
+            serde_json::json!({"a": 4, "b": 2, "c": 3}),
+        )],
+    );
+    check_puts(
+        &guarded(
+            "a guard on b, then a successor of b",
+            serde_json::json!([next_if_b_big, next("b")]),
+        ),
+        &[(
+            serde_json::json!({"a": 1, "b": 4, "c": 3}),
+            serde_json::json!({"a": 1, "b": 3, "c": 3}),
+        )],
+    );
+}
