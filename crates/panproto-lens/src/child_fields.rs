@@ -1377,6 +1377,29 @@ impl<'a> Search<'a> {
         self.partition()
     }
 
+    /// Each part with whether the search by parts searches it on the whole
+    /// tree: its coordinates have several parents, or a run outside its
+    /// subtree may depend on it.
+    #[cfg(test)]
+    fn exposure(&self) -> Vec<(Vec<usize>, bool)> {
+        let reads = self.by_id();
+        self.partition()
+            .into_iter()
+            .map(|part| {
+                let parent = self.coordinates[part[0]].parent;
+                let exposed = part.iter().any(|&at| self.coordinates[at].parent != parent)
+                    || self.reads_around(parent, &reads, part.iter().any(|&at| self.visible(at)));
+                (part, exposed)
+            })
+            .collect()
+    }
+
+    /// The child of coordinate `at`.
+    #[cfg(test)]
+    fn child_of(&self, at: usize) -> u32 {
+        self.coordinates[at].child
+    }
+
     /// The whole source structure and view.
     fn whole(&self) -> World<'_> {
         World {

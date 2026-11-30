@@ -33,6 +33,17 @@ fn cases() -> Vec<Json> {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// Programs and sources with the view, the complement and the put release
+/// 0.78.0 gave, and a source differing in one child that gives the same
+/// view and complement there, where 0.78.0 found one.
+fn complements_0_78_0() -> Vec<Json> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/child_rewrites/complements_0_78_0.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
 /// An expression written as source text, or as the expression itself.
 fn expr(source: &Json) -> Expr {
     let Some(text) = source.as_str() else {
@@ -77,7 +88,9 @@ fn transform(json: &Json) -> FieldTransform {
     } else if let Some(key) = json.get("add") {
         FieldTransform::AddField {
             key: text(key),
-            value: Value::Str(text(&json["value"])),
+            value: json["value"]
+                .as_i64()
+                .map_or_else(|| Value::Str(text(&json["value"])), Value::Int),
         }
     } else if let Some(keys) = json.get("keep") {
         FieldTransform::KeepFields {
@@ -1011,30 +1024,41 @@ fn earlier_operations() -> Vec<(&'static str, Json)> {
             serde_json::json!({"case": [["a > 3", [compute("a", "a * 2", Some("a / 2"))]]]}),
         ),
         ("cfb+1", compute("b", "b + 1", Some("b - 1"))),
+        (
+            "g b>100 cf=b",
+            serde_json::json!({"case": [["b > 100", [compute("a", "b", None)]]]}),
+        ),
+        ("add a=7", serde_json::json!({"add": "a", "value": 7})),
+        ("add c=7", serde_json::json!({"add": "c", "value": 7})),
     ]
 }
 
-/// Every sequence of two or three distinct operations, at least two of them
+/// Every operation alone, every sequence of two distinct operations, and
+/// every sequence of three distinct operations at least two of them
 /// computations or guards.
-fn programs_of_two_or_three(operations: &[(&'static str, Json)]) -> Vec<Vec<usize>> {
+fn programs_of_one_to_three(operations: &[(&'static str, Json)]) -> Vec<Vec<usize>> {
     let names: Vec<usize> = (0..operations.len()).collect();
+    let computed =
+        |at: &usize| operations[*at].0.starts_with("cf") || operations[*at].0.starts_with('g');
     let mut programs: Vec<Vec<usize>> = Vec::new();
     for first in &names {
+        programs.push(vec![*first]);
         for second in &names {
             if second == first {
                 continue;
             }
             programs.push(vec![*first, *second]);
             for third in &names {
-                if third != first && third != second {
-                    programs.push(vec![*first, *second, *third]);
+                let program = vec![*first, *second, *third];
+                if third != first
+                    && third != second
+                    && program.iter().filter(|at| computed(at)).count() >= 2
+                {
+                    programs.push(program);
                 }
             }
         }
     }
-    let computed =
-        |at: &usize| operations[*at].0.starts_with("cf") || operations[*at].0.starts_with('g');
-    programs.retain(|program| program.iter().filter(|at| computed(at)).count() >= 2);
     programs
 }
 
@@ -1061,15 +1085,17 @@ fn unedited_and_edited(shown: &Json, item: bool) -> Vec<Json> {
     views
 }
 
-/// Every program of two or three of the operations above, at least two of
-/// them computations or guards, at the root and at an item of a list, over
-/// three sources, each view put back unedited and edited at every integer of
-/// the record by 1, 2 and 7, through this release's complement and through
-/// the one 0.78.0 takes. Through either, put satisfies `PutGet`; through this
-/// release's it satisfies `GetPut`; through 0.78.0's it satisfies `GetPut` or
-/// refuses wherever every operation has an exact inverse, and fails it only
-/// for a rewrite without an inverse that maps several values to one, which
-/// the upgrading notes name.
+/// Every program of one to three of the operations above (three only with
+/// at least two computations or guards), at the root and at an item of a
+/// list, over four sources, one without `c`, each view put back unedited
+/// and edited at every integer of the record by 1, 2 and 7, through this
+/// release's complement and through the one 0.78.0 takes. Through either,
+/// put satisfies `PutGet`; through this release's it satisfies `GetPut`;
+/// through 0.78.0's it satisfies `GetPut` or refuses wherever every
+/// operation has an exact inverse, and fails it only for a rewrite without
+/// an inverse that maps several values to one, which the upgrading notes
+/// name. Where the program wrote no field anywhere, 0.78.0's complement
+/// determines the source and put gives it back.
 #[test]
 fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_operations() {
     let operations = earlier_operations();
@@ -1077,11 +1103,12 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
         serde_json::json!({"a": 1, "b": 2, "c": 3}),
         serde_json::json!({"a": -3, "b": 5, "c": 0}),
         serde_json::json!({"a": 4, "b": 4, "c": 7}),
+        serde_json::json!({"a": 2, "b": 9}),
     ];
     let three = serde_json::json!({
         "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
     });
-    let programs = programs_of_two_or_three(&operations);
+    let programs = programs_of_one_to_three(&operations);
     let mut failures = Vec::new();
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     for program in &programs {
@@ -1119,6 +1146,16 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
                     for (through, used) in [("this release", &complement), ("0.78.0", &earlier)] {
                         *counts.entry("puts").or_default() += 1;
                         let Ok(found) = case.put_json(put_view, used) else {
+                            if index == 0 && through == "0.78.0" {
+                                *counts.entry("0.78.0 unedited refused").or_default() += 1;
+                                if earlier.original_extra_fields.is_empty() {
+                                    failures.push(format!(
+                                        "unedited refused through 0.78.0, which wrote no field: {:?} over {}",
+                                        program.iter().map(|at| operations[*at].0).collect::<Vec<_>>(),
+                                        case.json["source"]
+                                    ));
+                                }
+                            }
                             continue;
                         };
                         let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
@@ -1145,11 +1182,101 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
         }
     }
     report(&failures);
-    assert_eq!(
-        counts,
-        std::collections::BTreeMap::from([
-            ("0.78.0 GetPut through a rewrite without an inverse", 218),
-            ("puts", 198_720),
-        ])
-    );
+    assert_eq!(counts, std::collections::BTreeMap::new());
+}
+
+/// A complement 0.78.0 took, with the fingerprint and identity left out,
+/// which the release that reads it binds anew.
+fn without_binding(complement: &Json) -> Json {
+    let mut complement = complement.clone();
+    let fields = complement.as_object_mut().unwrap();
+    fields.remove("source_fingerprint");
+    fields.remove("identity");
+    complement
+}
+
+/// Through a complement 0.78.0 took, put gives back every source the view
+/// and that complement determine, and refuses every view another source
+/// shares with it, view and complement alike, since no put satisfies
+/// `GetPut` for both. A refusal does not call the unedited view edited.
+/// Every edit put back satisfies `PutGet`, and the 0.78.0 complement is the
+/// one this release's complement gives with its records of shadowed children
+/// left out.
+#[test]
+fn complements_0_78_0_took_put_back_every_source_they_determine_and_refuse_the_others() {
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for json in complements_0_78_0() {
+        let case = Case::new(json.clone());
+        let name = text(&json["name"]);
+        let earlier = case.recorded_complement();
+        let source = case.source();
+        let (view, complement) = get(&case.lens, &source).unwrap();
+        if case.write(&view) != json["view"] {
+            failures.push(format!("{name}: this release shows {}", case.write(&view)));
+        }
+        let emulated = serde_json::to_value(as_0_78_0_took_it(&view, &complement)).unwrap();
+        if without_binding(&emulated) != without_binding(&json["complement_0_78_0"]) {
+            failures.push(format!(
+                "{name}: the complement without its records of shadowed children is {emulated}"
+            ));
+        }
+        let routes = [
+            put(&case.lens, &view, &earlier).map(|restored| case.write(&restored)),
+            case.put_json(&json["view"], &earlier),
+        ];
+        let forced = !json["same_view_and_complement"].is_null();
+        let determined_put_back = json["put_0_78_0"] == json["source"];
+        for (route, found) in ["in memory", "serialized"].into_iter().zip(routes) {
+            match (&found, forced) {
+                (Err(error), _)
+                    if error.to_string().contains("edited")
+                        || error.to_string().contains("inverse") =>
+                {
+                    failures.push(format!(
+                        "{name} {route}: the unedited view is refused as {error}"
+                    ));
+                }
+                (Ok(found), true) => failures.push(format!(
+                    "{name} {route}: put {found}, though {} shares the view and complement",
+                    json["same_view_and_complement"]
+                )),
+                (Ok(found), false) if *found != json["source"] => {
+                    failures.push(format!("{name} {route}: put {found}"));
+                }
+                (Err(error), false) if determined_put_back => {
+                    failures.push(format!("{name} {route}: refused as {error}"));
+                }
+                _ => {}
+            }
+        }
+        let label = match (
+            forced,
+            determined_put_back,
+            put(&case.lens, &view, &earlier).is_ok(),
+        ) {
+            (true, _, _) => "another source shares the view and complement",
+            (false, true, _) => "determined and put back by 0.78.0",
+            (false, false, true) => "determined, refused by 0.78.0, put back",
+            (false, false, false) => "determined, refused by 0.78.0 and by this release",
+        };
+        *counts.entry(label).or_default() += 1;
+        for edited in json["edits"].as_array().unwrap() {
+            match case.put_json(edited, &earlier) {
+                Ok(found) => {
+                    let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+                    if case.write(&again) != *edited {
+                        failures.push(format!(
+                            "{name} at {edited}: put {found}, which shows {}",
+                            case.write(&again)
+                        ));
+                    }
+                    *counts.entry("edits put back").or_default() += 1;
+                }
+                Err(_) => *counts.entry("edits refused").or_default() += 1,
+            }
+        }
+    }
+    report(&failures);
+    assert_eq!(counts, std::collections::BTreeMap::new());
 }

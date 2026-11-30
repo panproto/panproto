@@ -1016,3 +1016,79 @@ fn parts_below_an_ancestor_read_by_id_are_searched_in_runs_quadratic_in_the_reco
         assert!(pair[1] * 2 <= pair[0] * 9, "{runs_at:?}");
     }
 }
+
+/// A group whose guard reads, by the literal id of the first record, whether
+/// that record's first child holds the field `z`, over records whose `n` a
+/// rewrite increments where it holds an integer. A view whose first `n`
+/// holds the record `{z: 1}` makes the group's run depend on that part,
+/// which the view's content of the child shows a builtin though the
+/// recorded content is a value: the part is searched on the whole tree by
+/// the search by parts itself, and puts what the search of every coordinate
+/// together puts.
+#[test]
+fn a_part_whose_view_child_holds_fields_a_reader_by_id_sees_is_searched_on_the_whole_tree() {
+    let (schema, source, ns) = grouped(1, 2);
+    let first_record = ns[0] - 1;
+    let guard = op(
+        BuiltinOp::HasField,
+        vec![
+            op(
+                BuiltinOp::Head,
+                vec![op(BuiltinOp::Children, vec![lit(i64::from(first_record))])],
+            ),
+            Expr::Lit(Literal::Str("z".into())),
+        ],
+    );
+    let integer = |then: Expr| Expr::Match {
+        scrutinee: Box::new(op(
+            BuiltinOp::Eq,
+            vec![
+                op(BuiltinOp::TypeOf, vec![var("n")]),
+                Expr::Lit(Literal::Str("int".into())),
+            ],
+        )),
+        arms: vec![
+            (panproto_expr::Pattern::Lit(Literal::Bool(true)), then),
+            (panproto_expr::Pattern::Wildcard, var("n")),
+        ],
+    };
+    let mut lens = lens(
+        schema,
+        "r",
+        vec![FieldTransform::ApplyExpr {
+            key: "n".into(),
+            expr: integer(op(BuiltinOp::Add, vec![var("n"), lit(1)])),
+            inverse: Some(integer(op(BuiltinOp::Sub, vec![var("n"), lit(1)]))),
+            coercion_class: CoercionClass::Iso,
+        }],
+    );
+    lens.compiled.field_transforms.insert(
+        "g".into(),
+        vec![FieldTransform::Case {
+            branches: vec![panproto_inst::CaseBranch {
+                predicate: guard,
+                transforms: invertible("k", 1),
+            }],
+        }],
+    );
+    let (mut view, complement) = crate::get(&lens, &source).unwrap();
+    let child = view.nodes.get_mut(&ns[0]).unwrap();
+    child.value = None;
+    child.extra_fields.insert("z".into(), Value::Int(1));
+    let plan = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled).unwrap();
+    let search = Search::new(&lens, &view, &complement, &plan).unwrap();
+    let exposure = search.exposure();
+    let (_, exposed) = exposure
+        .iter()
+        .find(|(part, _)| part.iter().any(|&at| search.child_of(at) == ns[0]))
+        .unwrap();
+    assert!(exposed, "{exposure:?}");
+    let apart = search.source().ok();
+    let together = Search::new(&lens, &view, &complement, &plan).unwrap();
+    together.together.set(true);
+    assert_eq!(
+        apart.as_ref().map(canonical),
+        together.source().ok().as_ref().map(canonical)
+    );
+    assert!(apart.is_some());
+}
