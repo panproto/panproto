@@ -111,13 +111,14 @@ pub fn eval_with_instance(
     panproto_expr::eval_with_resolver(expr, env, config, &resolver)
 }
 
-/// The graph builtins over a subtree read with the tree around it.
-struct OverlaidResolver<'a> {
-    tree: &'a crate::element_ops::Overlaid<'a>,
+/// The graph builtins over a tree as [`crate::element_ops::BuiltinTree`]
+/// reads it.
+struct TreeResolver<'a> {
+    tree: &'a dyn crate::element_ops::BuiltinTree,
     context: u32,
 }
 
-impl BuiltinResolver for OverlaidResolver<'_> {
+impl BuiltinResolver for TreeResolver<'_> {
     fn handles(&self, op: BuiltinOp) -> bool {
         is_graph_builtin(op)
     }
@@ -127,17 +128,16 @@ impl BuiltinResolver for OverlaidResolver<'_> {
     }
 }
 
-/// Evaluate `expr` at `context`, a node of a subtree, with the graph
-/// builtins reading the subtree where they name a node it holds and the
-/// tree around it otherwise.
-pub(crate) fn eval_overlaid(
+/// Evaluate `expr` at `context`, a node of `tree`, with the graph builtins
+/// reading `tree`: an indexed tree, or a subtree read with the tree around it.
+pub(crate) fn eval_in_tree(
     expr: &Expr,
     env: &panproto_expr::Env,
     config: &EvalConfig,
-    tree: &crate::element_ops::Overlaid<'_>,
+    tree: &dyn crate::element_ops::BuiltinTree,
     context: u32,
 ) -> Result<Literal, ExprError> {
-    panproto_expr::eval_with_resolver(expr, env, config, &OverlaidResolver { tree, context })
+    panproto_expr::eval_with_resolver(expr, env, config, &TreeResolver { tree, context })
 }
 
 /// Evaluate an expression with graph builtins resolved via [`ElementOps`].

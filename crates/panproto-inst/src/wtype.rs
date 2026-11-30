@@ -1369,10 +1369,10 @@ fn failing_predicates(
         {
             continue;
         }
-        let ctx = TransformContext::bound(
+        let ctx = TransformContext::bound_tree(
             Some(plan.source()),
             children,
-            InstanceRef::Tree(instance, id),
+            id,
             &plan.demand(&node.anchor),
         );
         if !plan.passes_predicate(&node.anchor, &ctx, &node.extra_fields)? {
@@ -1409,10 +1409,10 @@ pub fn tree_survival_verdicts(
         {
             continue;
         }
-        let ctx = TransformContext::bound(
+        let ctx = TransformContext::bound_tree(
             Some(plan.source()),
             &children,
-            InstanceRef::Tree(instance, id),
+            id,
             &plan.demand(&node.anchor),
         );
         verdicts.insert(
@@ -1719,10 +1719,10 @@ fn transformed_tree_node<'p>(
     if plan.program(&source.anchor).is_empty() {
         return Ok((node, Vec::new()));
     }
-    let ctx = TransformContext::bound(
+    let ctx = TransformContext::bound_tree(
         Some(plan.source()),
         children,
-        InstanceRef::Tree(instance, id),
+        id,
         &plan.demand(&source.anchor),
     );
     let mut track = KeyTrack::default();
@@ -1813,10 +1813,10 @@ impl<'t, 'p> TreeRuns<'t, 'p> {
         let mut node = source.clone();
         node.anchor
             .clone_from(self.plan.target_anchor(&source.anchor));
-        let mut ctx = TransformContext::bound(
+        let mut ctx = TransformContext::bound_tree(
             Some(self.plan.source()),
             &self.children,
-            InstanceRef::Tree(instance, id),
+            id,
             &self.plan.demand(&source.anchor),
         );
         ctx.outside = self.outside;
@@ -2943,6 +2943,7 @@ impl Child<'_> {
 
 /// A tree with its arcs indexed by parent, so that each node's children
 /// are found without a scan of every arc.
+#[derive(Debug)]
 pub(crate) struct TreeChildren<'a> {
     tree: &'a WInstance,
     by_parent: HashMap<u32, Vec<usize>>,
@@ -2965,6 +2966,23 @@ impl<'a> TreeChildren<'a> {
     /// The number of arcs whose parent is `id`, loops included.
     pub(crate) fn arc_count(&self, id: u32) -> usize {
         self.by_parent.get(&id).map_or(0, Vec::len)
+    }
+}
+
+impl crate::element_ops::BuiltinTree for TreeChildren<'_> {
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.tree.nodes.get(&id)
+    }
+
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &Edge)> {
+        self.by_parent.get(&id).map_or_else(Vec::new, |arcs| {
+            arcs.iter()
+                .map(|&at| {
+                    let (_, tgt, edge) = &self.tree.arcs[at];
+                    (*tgt, edge)
+                })
+                .collect()
+        })
     }
 }
 
@@ -3298,6 +3316,9 @@ pub struct TransformContext<'a> {
     /// The tree around a subtree the instance is, which the graph builtins
     /// read where they name a node the subtree does not hold.
     outside: Option<&'a crate::element_ops::OutsideTree<'a>>,
+    /// The arcs of the tree the instance is, indexed by parent, which the
+    /// graph builtins read where it is given.
+    index: Option<&'a TreeChildren<'a>>,
 }
 
 impl Default for TransformContext<'_> {
@@ -3317,6 +3338,7 @@ impl<'a> TransformContext<'a> {
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
             outside: None,
+            index: None,
         }
     }
 
@@ -3392,7 +3414,26 @@ impl<'a> TransformContext<'a> {
             repeated: bindings.repeated,
             not_trees: bindings.not_trees,
             outside: None,
+            index: None,
         }
+    }
+
+    /// A context at node `id` of the tree `children` indexes, with the
+    /// children bound under `demand` and the graph builtins reading the index.
+    pub(crate) fn bound_tree(
+        schema: Option<&Schema>,
+        children: &'a TreeChildren<'a>,
+        id: u32,
+        demand: &Demand,
+    ) -> Self {
+        let mut ctx = Self::bound(
+            schema,
+            children,
+            InstanceRef::Tree(children.tree(), id),
+            demand,
+        );
+        ctx.index = Some(children);
+        ctx
     }
 
     /// A context carrying pre-collected child values and no instance.
@@ -3404,6 +3445,7 @@ impl<'a> TransformContext<'a> {
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
             outside: None,
+            index: None,
         }
     }
 
@@ -3416,6 +3458,7 @@ impl<'a> TransformContext<'a> {
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
             outside: self.outside,
+            index: self.index,
         }
     }
 
@@ -3439,21 +3482,25 @@ impl<'a> TransformContext<'a> {
     ) -> Result<panproto_expr::Literal, panproto_expr::ExprError> {
         use crate::instance_env::eval_with_element_ops;
         match self.instance {
-            Some(InstanceRef::Tree(instance, node)) => self.outside.map_or_else(
-                || eval_with_element_ops(expr, env, config, instance, Some(node)),
-                |outer| {
-                    crate::instance_env::eval_overlaid(
+            Some(InstanceRef::Tree(instance, node)) => {
+                let inner: &dyn crate::element_ops::BuiltinTree = match self.index {
+                    Some(index) => index,
+                    None => instance,
+                };
+                match self.outside {
+                    Some(outer) => crate::instance_env::eval_in_tree(
                         expr,
                         env,
                         config,
-                        &crate::element_ops::Overlaid {
-                            inner: instance,
-                            outer,
-                        },
+                        &crate::element_ops::Overlaid { inner, outer },
                         node,
-                    )
-                },
-            ),
+                    ),
+                    None if self.index.is_some() => {
+                        crate::instance_env::eval_in_tree(expr, env, config, inner, node)
+                    }
+                    None => eval_with_element_ops(expr, env, config, instance, Some(node)),
+                }
+            }
             Some(InstanceRef::Graph(instance, node)) => {
                 eval_with_element_ops(expr, env, config, instance, Some(node))
             }
@@ -4833,10 +4880,10 @@ fn wtype_extend_inner(
         let ctx = if transforms.is_empty() {
             TransformContext::detached()
         } else {
-            TransformContext::bound(
+            TransformContext::bound_tree(
                 Some(plan.source()),
                 &children,
-                InstanceRef::Tree(instance, id),
+                id,
                 &transform_demand(transforms),
             )
         };

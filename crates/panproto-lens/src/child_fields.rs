@@ -1123,21 +1123,7 @@ impl<'a> Search<'a> {
             .map(|coordinate| classes.index(coordinate.parent, &coordinate.key))
             .collect();
         let visible: Vec<usize> = (0..count)
-            .filter(|&at| {
-                let coordinate = &self.coordinates[at];
-                let fielded = coordinate
-                    .recorded
-                    .as_ref()
-                    .unwrap_or(&coordinate.on_child)
-                    .value
-                    .is_none();
-                let holding = |tree: &WInstance| {
-                    tree.nodes
-                        .get(&coordinate.parent)
-                        .is_some_and(|node| !node.extra_fields.is_empty())
-                };
-                fielded || holding(&self.structure) || holding(self.view)
-            })
+            .filter(|&at| self.visible(at))
             .map(|at| slots[at])
             .collect();
         let mut ids: Vec<u32> = self.structure.nodes.keys().copied().collect();
@@ -1300,15 +1286,37 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Whether a graph builtin can see the contents coordinate `at` takes: its
+    /// child holds a record as fields, which a builtin reaching the child
+    /// returns, or its parent holds fields of its own, which restoration may
+    /// make of them. A builtin returns ids, anchors and fields, never a
+    /// value, so a coordinate whose contents are values is seen by none.
+    fn visible(&self, at: usize) -> bool {
+        let coordinate = &self.coordinates[at];
+        let fielded = coordinate
+            .recorded
+            .as_ref()
+            .unwrap_or(&coordinate.on_child)
+            .value
+            .is_none();
+        let holding = |tree: &WInstance| {
+            tree.nodes
+                .get(&coordinate.parent)
+                .is_some_and(|node| !node.extra_fields.is_empty())
+        };
+        fielded || holding(&self.structure) || holding(self.view)
+    }
+
     /// Whether a part whose coordinates are fields of `parent` alone, searched
     /// in the subtree of `parent` with the whole tree around it at the first
     /// contents tried, may read what the whole tree would show otherwise:
     /// where an expression may read the fields of an element outside the
     /// subtree that runs a program or predicate whose run may depend on the
-    /// part's contents. Such an element is a proper ancestor of `parent`, or
-    /// one whose expressions read the children's fields of a node they name
-    /// by id, any node or one in the subtree.
-    fn reads_around(&self, parent: u32, reads: &ByIdReads) -> bool {
+    /// part's contents. Such an element is a proper ancestor of `parent`, or,
+    /// where a builtin can see a coordinate of the part (`seen`), one whose
+    /// expressions read the children's fields of a node they name by id, any
+    /// node or one in the subtree.
+    fn reads_around(&self, parent: u32, reads: &ByIdReads, seen: bool) -> bool {
         let shown = |id: u32| {
             reads
                 .parents
@@ -1321,6 +1329,9 @@ impl<'a> Search<'a> {
                 return true;
             }
             at = above;
+        }
+        if !seen {
+            return false;
         }
         if reads.runners_below_any {
             return true;
@@ -1795,6 +1806,17 @@ impl<'a> Search<'a> {
                 Err(found)
             };
         }
+        // Where every edited coordinate's first candidate is the content it
+        // holds in the first source, the first round of every search tries
+        // that source; where it is admitted, every search returns it.
+        let unmoved = self
+            .first_candidates(&all, &base, &edited)
+            .iter()
+            .zip(&base.contents)
+            .all(|(first, held)| first.same(held));
+        if unmoved && missed.is_empty() && self.violations(&base).is_empty() {
+            return Ok(base.attempt.source);
+        }
         let parts = self.partition();
         #[cfg(test)]
         let apart = !self.together.get();
@@ -1861,7 +1883,7 @@ impl<'a> Search<'a> {
             }
             let parent = self.coordinates[part[0]].parent;
             let alone = part.iter().all(|&at| self.coordinates[at].parent == parent)
-                && !self.reads_around(parent, &reads);
+                && !self.reads_around(parent, &reads, part.iter().any(|&at| self.visible(at)));
             let world = if alone {
                 match worlds.entry(parent) {
                     std::collections::hash_map::Entry::Occupied(entry) => &*entry.into_mut(),
