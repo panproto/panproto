@@ -840,7 +840,7 @@ fn check_put_get_of(
         panproto_inst::to_json(&lens.tgt_schema, view),
         panproto_inst::to_json(&lens.tgt_schema, &again),
     ) {
-        (Ok(shown), Ok(shows)) if shown == shows => Ok(()),
+        (Ok(put_json), Ok(got_json)) if put_json == got_json => Ok(()),
         _ => Err(put_domain(PutDomainError::TransformNotInvertible {
             elem: ViewRef::Node(id),
             field,
@@ -992,6 +992,16 @@ fn fold_children(
     }
     let gave_back = !shadowed.is_empty();
 
+    (folded_view(view, folds, shadowed), gave_back)
+}
+
+/// `view` with the children of `folds` folded into their parents' fields and
+/// the children of `shadowed` given back.
+fn folded_view(
+    view: &WInstance,
+    folds: Vec<(u32, String, u32, panproto_inst::value::Value)>,
+    shadowed: Vec<Shadowed>,
+) -> WInstance {
     let mut nodes = view.nodes.clone();
     for (parent, key, child, value, held, fields) in shadowed {
         if let Some(node) = nodes.get_mut(&child) {
@@ -1016,15 +1026,12 @@ fn fold_children(
         .filter(|(_, child, _)| !folded.contains(child))
         .cloned()
         .collect();
-    (
-        WInstance::new(
-            nodes,
-            arcs,
-            view.fans.clone(),
-            view.root,
-            view.schema_root.clone(),
-        ),
-        gave_back,
+    WInstance::new(
+        nodes,
+        arcs,
+        view.fans.clone(),
+        view.root,
+        view.schema_root.clone(),
     )
 }
 

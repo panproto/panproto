@@ -305,7 +305,7 @@ pub fn held_as(lens: &Lens, view: &WInstance, again: &WInstance) -> WInstance {
     held
 }
 
-/// The nodes of a tree or a graph and the children of each, as PutGet
+/// The nodes of a tree or a graph and the children of each, as `PutGet`
 /// compares two views ([`put_get_divergence`]).
 pub trait Shown {
     /// The ids of the nodes.
@@ -385,16 +385,19 @@ pub fn put_get_divergence<T: Shown>(
     ids.sort_unstable();
     let mut shadowed = BTreeSet::new();
     for &id in &ids {
-        let (Some(shown), Some(shows)) = (view.shown_node(id), again.shown_node(id)) else {
+        let (Some(put_node), Some(got_node)) = (view.shown_node(id), again.shown_node(id)) else {
             continue;
         };
-        let keys: BTreeSet<&String> = shown
+        let keys: BTreeSet<&String> = put_node
             .extra_fields
             .keys()
-            .chain(shows.extra_fields.keys())
+            .chain(got_node.extra_fields.keys())
             .collect();
         for key in keys {
-            let agrees = match (shown.extra_fields.get(key), shows.extra_fields.get(key)) {
+            let agrees = match (
+                put_node.extra_fields.get(key),
+                got_node.extra_fields.get(key),
+            ) {
                 (Some(a), Some(b)) => asymmetric::value_equiv(a, b),
                 (None, Some(b)) => alone(view, id, key).is_some_and(|child| {
                     shadowed.insert(child);
@@ -538,7 +541,7 @@ fn computes_from_itself(key: &str, expr: &panproto_expr::Expr) -> bool {
 /// The keys the `ApplyExpr` operations of `program` rewrite, in any branch,
 /// and the keys that computations with an inverse compute from themselves
 /// where every other operation that may write the key is one of these.
-pub(crate) fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
+pub fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
     let mut computed = BTreeSet::new();
     let mut written = BTreeSet::new();
     let mut every = false;
@@ -1223,9 +1226,9 @@ impl<'a> Search<'a> {
             );
         let mut reads = ById::default();
         for footprint in footprints {
-            reads.any |= footprint.reads_by_id;
-            reads.below.extend(footprint.fields_below_ids);
-            reads.below_any |= footprint.fields_below_any_id;
+            reads.any |= footprint.by_id.any;
+            reads.below.extend(footprint.by_id.fields_below);
+            reads.below_any |= footprint.by_id.fields_below_any;
         }
         reads
     }
@@ -1440,10 +1443,10 @@ impl<'a> Search<'a> {
         let mut source = baseline.clone();
         let mut traces = HashMap::new();
         let mut error = None;
-        let runs = match world.outside {
-            Some(outside) => TreeRuns::with_outside(&baseline, outside.source, self.plan),
-            None => TreeRuns::new(&baseline, self.plan),
-        };
+        let runs = world.outside.map_or_else(
+            || TreeRuns::new(&baseline, self.plan),
+            |outside| TreeRuns::with_outside(&baseline, outside.source, self.plan),
+        );
         for &id in world.ids.iter() {
             let run = runs.run(id);
             #[cfg(test)]
@@ -1483,10 +1486,10 @@ impl<'a> Search<'a> {
         }
         self.place(part, contents, &mut source);
         let mut outcomes = Vec::with_capacity(part.len());
-        let runs = match world.outside {
-            Some(outside) => TreeRuns::with_outside(&source, outside.restored, self.plan),
-            None => TreeRuns::new(&source, self.plan),
-        };
+        let runs = world.outside.map_or_else(
+            || TreeRuns::new(&source, self.plan),
+            |outside| TreeRuns::with_outside(&source, outside.restored, self.plan),
+        );
         let mut of_parent: Option<(u32, NodeRun<'a>)> = None;
         for (&at, restored) in part.iter().zip(restored) {
             let coordinate = &self.coordinates[at];

@@ -231,7 +231,7 @@ pub use value::{FieldPresence, Value};
 pub use view_ref::{IdFloor, RowId, SynthIndex, SynthKey, ViewRef};
 pub use wtype::{
     CaseBranch, CompiledMigration, FanResolver, FanShape, FieldFootprint, FieldTransform,
-    HyperResolverEntry, HyperResolverTable, TermAssignment, TermBranch, TermScope,
+    HyperResolverEntry, HyperResolverTable, ReadsById, TermAssignment, TermBranch, TermScope,
     TransformContext, WInstance, ancestor_contraction, anchor_surviving,
     apply_field_transforms_traced, apply_term_assignments_to_row, build_env_from_extra_fields,
     build_env_with_children, canonical_label_shape, collect_child_values,

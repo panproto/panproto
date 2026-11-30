@@ -524,17 +524,11 @@ fn every_item_edited_under_a_guard_reading_by_id_is_put_in_runs_linear_in_the_li
     }
 }
 
-/// A list whose records' guards read nodes by id: the list (node 0), the
-/// first record (node 1), which is inside the first record's own subtree,
-/// and a record named by a computed id, its own. The search by parts gives
-/// what the search of every coordinate together on the whole tree gives,
-/// edit by edit, with each item's `n` left, edited to what a source gives,
-/// or edited to what none gives.
-#[test]
-fn a_search_by_parts_reading_by_id_puts_what_the_whole_tree_search_puts() {
-    let items = 12;
-    let (schema, source) = list(items);
-    let reads = [
+/// Guards reading nodes by id: the list's arcs, the first record's, a
+/// record's own by a computed id, and the children of the list and of a
+/// record by a computed id.
+fn by_id_reads() -> [Expr; 5] {
+    [
         op(
             BuiltinOp::Gt,
             vec![op(BuiltinOp::EdgeCount, vec![lit(0)]), lit(0)],
@@ -582,7 +576,20 @@ fn a_search_by_parts_reading_by_id_puts_what_the_whole_tree_search_puts() {
                 lit(2),
             ],
         ),
-    ];
+    ]
+}
+
+/// A list whose records' guards read nodes by id: the list (node 0), the
+/// first record (node 1), which is inside the first record's own subtree,
+/// and a record named by a computed id, its own. The search by parts gives
+/// what the search of every coordinate together on the whole tree gives,
+/// edit by edit, with each item's `n` left, edited to what a source gives,
+/// or edited to what none gives.
+#[test]
+fn a_search_by_parts_reading_by_id_puts_what_the_whole_tree_search_puts() {
+    let items = 12;
+    let (schema, source) = list(items);
+    let reads = by_id_reads();
     let mut compared = 0;
     for read in reads {
         let branch = |test: Expr, count: usize| panproto_inst::CaseBranch {
@@ -731,19 +738,17 @@ fn a_part_below_an_ancestor_whose_fields_are_read_by_id_is_searched_on_the_whole
         .field_transforms
         .insert("g".into(), invertible("k", 1));
     let mut moved = source.clone();
-    for (at, &n) in ns.iter().enumerate() {
-        moved.nodes.get_mut(&n).unwrap().value =
-            Some(FieldPresence::Present(Value::Int(at as i64 + 3)));
+    for (&n, value) in ns.iter().zip(3_i64..) {
+        moved.nodes.get_mut(&n).unwrap().value = Some(FieldPresence::Present(Value::Int(value)));
     }
     let (shown, _) = crate::get(&lens, &moved).unwrap();
     let mut compared = 0;
     for pattern in 0..27_u32 {
-        let edits: Vec<(u32, i64)> = [0, 3, 5]
-            .iter()
-            .enumerate()
-            .filter_map(|(at, &item)| {
+        let edits: Vec<(u32, i64)> = (0_u32..)
+            .zip([0, 3, 5])
+            .filter_map(|(at, item)| {
                 let n = ns[item];
-                match pattern / 3_u32.pow(at as u32) % 3 {
+                match pattern / 3_u32.pow(at) % 3 {
                     0 => None,
                     1 => {
                         let Some(FieldPresence::Present(Value::Int(value))) =
