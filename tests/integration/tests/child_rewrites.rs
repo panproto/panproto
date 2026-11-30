@@ -30,17 +30,6 @@ fn cases() -> Vec<Json> {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Programs and sources with the view, the complement and the put release
-/// 0.78.0 gave, and a source differing in one child that gives the same
-/// view and complement there, where 0.78.0 found one.
-fn complements_0_78_0() -> Vec<Json> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../fixtures/child_rewrites/complements_0_78_0.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
 /// An expression written as source text, or as the expression itself.
 fn expr(source: &Json) -> Expr {
     let Some(text) = source.as_str() else {
@@ -221,27 +210,6 @@ impl Case {
             .collect();
         case.json = json;
         case
-    }
-
-    /// The complement recorded in the case under `key`, bound to this lens.
-    fn stored_complement(&self, key: &str) -> Complement {
-        let mut complement: Complement = serde_json::from_value(self.json[key].clone()).unwrap();
-        complement.identity = Some(
-            self.lens
-                .identity(panproto_core::inst::ComplementShape::WType),
-        );
-        complement
-    }
-
-    /// The complement release 0.78.0 took of the source, bound to this lens.
-    fn recorded_complement(&self) -> Complement {
-        let mut complement: Complement =
-            serde_json::from_value(self.json["complement_0_78_0"].clone()).unwrap();
-        complement.identity = Some(
-            self.lens
-                .identity(panproto_core::inst::ComplementShape::WType),
-        );
-        complement
     }
 }
 
@@ -453,109 +421,6 @@ fn an_edit_undone_restores_the_source() {
         }
     }
     assert!(undone > 0);
-    report(&failures);
-}
-
-/// The complement is the one release 0.78.0 took, byte for byte, except in
-/// the cases that record what put needs and 0.78.0 did not record.
-#[test]
-fn the_complement_is_recorded_as_before_where_it_suffices() {
-    let mut failures = Vec::new();
-    let (mut same, mut more) = (0, 0);
-    for case in Case::all() {
-        let (_, complement) = get(&case.lens, &case.source()).unwrap();
-        let before = case.recorded_complement();
-        let bytes = |complement: &Complement| rmp_serde::to_vec(complement).unwrap();
-        let identical = bytes(&complement) == bytes(&before)
-            && serde_json::to_string(&complement).unwrap()
-                == serde_json::to_string(&before).unwrap();
-        if identical != (case.json["same_complement"] == true) {
-            failures.push(format!(
-                "{}: {} against {}",
-                case.name(),
-                serde_json::to_string(&complement).unwrap(),
-                serde_json::to_string(&before).unwrap()
-            ));
-        }
-        if identical {
-            same += 1;
-        } else {
-            more += 1;
-        }
-        // Nothing recorded before is lost.
-        for (id, value) in &before.original_values {
-            assert_eq!(complement.original_values.get(id), Some(value));
-        }
-        for (id, fields) in &before.original_extra_fields {
-            assert_eq!(complement.original_extra_fields.get(id), Some(fields));
-        }
-    }
-    assert!(same > 0 && more > 0, "{same} the same, {more} with more");
-    report(&failures);
-}
-
-/// A complement release 0.78.0 took, stored as bytes and read back by this
-/// release, puts back what this release's complement does wherever the two
-/// are the same, and otherwise only sources whose view is the one put.
-#[test]
-fn a_complement_taken_by_0_78_0_and_stored_puts_back_through_this_release() {
-    let mut failures = Vec::new();
-    let (mut same, mut other) = (0, 0);
-    for case in Case::all() {
-        let stored = rmp_serde::to_vec(&case.recorded_complement()).unwrap();
-        let earlier: Complement = rmp_serde::from_slice(&stored).unwrap();
-        let source = case.source();
-        let (view, complement) = get(&case.lens, &source).unwrap();
-        let alike = case.json["same_complement"] == true;
-        let unedited = case.json["view"].clone();
-        let back = put(&case.lens, &view, &earlier).map(|restored| case.write(&restored));
-        let back_json = case
-            .put_json(&unedited, &earlier)
-            .map_err(|error| error.to_string());
-        if alike {
-            same += 1;
-            check(
-                &mut failures,
-                &format!("{} unedited", case.name()),
-                &case.json["source"],
-                &back.map_err(|error| error.to_string()),
-            );
-        } else {
-            other += 1;
-        }
-        let mut views: Vec<(Json, Result<Json, String>)> = vec![(unedited, back_json)];
-        for expected in case.json["puts"].as_array().unwrap() {
-            let found = case
-                .put_json(&expected["view"], &earlier)
-                .map_err(|error| error.to_string());
-            if alike {
-                let now = case
-                    .put_json(&expected["view"], &complement)
-                    .map_err(|error| error.to_string());
-                if found.is_ok() != now.is_ok() || found.as_ref().ok() != now.as_ref().ok() {
-                    failures.push(format!(
-                        "{} at {}: {found:?} through the 0.78.0 complement, {now:?} through this one",
-                        case.name(),
-                        expected["view"]
-                    ));
-                }
-            }
-            views.push((expected["view"].clone(), found));
-        }
-        for (shown, found) in views {
-            if let Ok(found) = found {
-                let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
-                if case.write(&again) != shown {
-                    failures.push(format!(
-                        "{} at {shown}: put {found} through the 0.78.0 complement, which shows {}",
-                        case.name(),
-                        case.write(&again)
-                    ));
-                }
-            }
-        }
-    }
-    assert_eq!((same, other), (56, 17));
     report(&failures);
 }
 
@@ -958,74 +823,8 @@ fn an_inverse_reading_another_element_by_id_is_evaluated_in_the_tree() {
     );
 }
 
-/// A complement release 0.78.0 took, stored and read back, puts the
-/// unedited view, in memory and through its serialization, back to the
-/// source or refuses it: a field written over a child of the source whose
-/// content that complement does not record is not put back as the child's.
-/// A case whose declared inverse is not an exact inverse comes back as the
-/// inverse gives it, as the upgrading notes say, and is left out.
-#[test]
-fn a_complement_taken_by_0_78_0_puts_the_unedited_view_back_or_refuses() {
-    let mut failures = Vec::new();
-    for case in Case::all() {
-        if case.json["inexact_inverse"] == true {
-            continue;
-        }
-        let stored = rmp_serde::to_vec(&case.recorded_complement()).unwrap();
-        let earlier: Complement = rmp_serde::from_slice(&stored).unwrap();
-        let (view, _) = get(&case.lens, &case.source()).unwrap();
-        let routes = [
-            put(&case.lens, &view, &earlier).map(|restored| case.write(&restored)),
-            case.put_json(&case.json["view"], &earlier),
-        ];
-        for (route, found) in ["in memory", "serialized"].iter().zip(routes) {
-            if let Ok(found) = found
-                && found != case.json["source"]
-            {
-                failures.push(format!(
-                    "{} {route}: {found} for {}",
-                    case.name(),
-                    case.json["source"]
-                ));
-            }
-        }
-    }
-    report(&failures);
-}
-
-/// The complement release 0.78.0 takes of a source: what this release's
-/// get records but for the records of clauses C2, C3 and C4, that is, the
-/// value of a node only where the view shows another, its fields only where
-/// the view shows others, and the edge of an arc only into a node with
-/// children. Over every program and source below it is the complement the
-/// 0.78.0 release takes, byte for byte.
-fn as_0_78_0_took_it(view: &WInstance, complement: &Complement) -> Complement {
-    let mut earlier = complement.clone();
-    earlier.original_values.retain(|id, held| {
-        view.nodes.get(id).is_some_and(|node| {
-            serde_json::to_value(&node.value).unwrap() != serde_json::to_value(&*held).unwrap()
-        })
-    });
-    earlier.original_extra_fields.retain(|id, held| {
-        view.nodes.get(id).is_some_and(|node| {
-            let canonical = |fields: &std::collections::HashMap<String, Value>| {
-                fields
-                    .iter()
-                    .map(|(key, value)| (key.clone(), serde_json::to_value(value).unwrap()))
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            };
-            canonical(&node.extra_fields) != canonical(held)
-        })
-    });
-    let parents: HashSet<u32> = view.arcs.iter().map(|(parent, _, _)| *parent).collect();
-    earlier
-        .arc_edges
-        .retain(|(_, child), _| parents.contains(child));
-    earlier
-}
-
 /// The operations of the programs below, by name.
-fn earlier_operations() -> Vec<(&'static str, Json)> {
+fn swept_operations() -> Vec<(&'static str, Json)> {
     let compute = |key: &str, to: &str, from: Option<&str>| {
         from.map_or_else(
             || serde_json::json!({"compute": key, "to": to}),
@@ -1123,18 +922,11 @@ fn unedited_and_edited(shown: &Json, item: bool) -> Vec<Json> {
 /// Every program of one to three of the operations above (three only with
 /// at least two computations or guards), at the root and at an item of a
 /// list, over four sources, one without `c`, each view put back unedited
-/// and edited at every integer of the record by 1, 2 and 7, through this
-/// release's complement and through the one 0.78.0 takes. Through either,
-/// put satisfies `PutGet`; through this release's it satisfies `GetPut`;
-/// through 0.78.0's it satisfies `GetPut` or refuses wherever every
-/// operation has an exact inverse, and fails it only for a rewrite without
-/// an inverse that maps several values to one, which the upgrading notes
-/// name, or returns another source with the same view and complement, which
-/// no put can tell from it. Where the program wrote no field anywhere, 0.78.0's complement
-/// determines the source and put gives it back.
+/// and edited at every integer of the record by 1, 2 and 7: put satisfies
+/// `PutGet` and `GetPut`.
 #[test]
-fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_operations() {
-    let operations = earlier_operations();
+fn put_back_or_refuse_over_every_program_of_these_operations() {
+    let operations = swept_operations();
     let records = [
         serde_json::json!({"a": 1, "b": 2, "c": 3}),
         serde_json::json!({"a": -3, "b": 5, "c": 0}),
@@ -1149,10 +941,6 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     for program in &programs {
         let transforms: Vec<Json> = program.iter().map(|at| operations[*at].1.clone()).collect();
-        let exact = program
-            .iter()
-            .all(|at| operations[*at].0 != "cf=b" && operations[*at].0 != "ae%4");
-        let without_inverse = program.iter().any(|at| operations[*at].0 == "ae%4");
         for item in [false, true] {
             for record in &records {
                 let case = if item {
@@ -1176,196 +964,50 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
                 let Ok((view, complement)) = get(&case.lens, &source) else {
                     continue;
                 };
-                let earlier = as_0_78_0_took_it(&view, &complement);
                 let views = unedited_and_edited(&case.write(&view), item);
                 for (index, put_view) in views.iter().enumerate() {
-                    for (through, used) in [("this release", &complement), ("0.78.0", &earlier)] {
-                        *counts.entry("puts").or_default() += 1;
-                        let Ok(found) = case.put_json(put_view, used) else {
-                            if index == 0 && through == "0.78.0" {
-                                *counts.entry("0.78.0 unedited refused").or_default() += 1;
-                                if earlier.original_extra_fields.is_empty() {
-                                    failures.push(format!(
-                                        "unedited refused through 0.78.0, which wrote no field: {:?} over {}",
-                                        program.iter().map(|at| operations[*at].0).collect::<Vec<_>>(),
-                                        case.json["source"]
-                                    ));
-                                }
-                            }
-                            continue;
-                        };
-                        let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
-                        let names: Vec<&str> = program.iter().map(|at| operations[*at].0).collect();
-                        if case.write(&again) != *put_view {
-                            failures.push(format!("PutGet through {through}: {names:?} over {source} at {put_view}: {found}", source = case.json["source"]));
+                    *counts.entry("puts").or_default() += 1;
+                    let names: Vec<&str> = program.iter().map(|at| operations[*at].0).collect();
+                    let Ok(found) = case.put_json(put_view, &complement) else {
+                        if index == 0 {
+                            failures.push(format!(
+                                "GetPut refused: {names:?} over {}",
+                                case.json["source"]
+                            ));
+                        } else {
+                            *counts.entry("edits refused").or_default() += 1;
                         }
-                        if index == 0 && found != case.json["source"] {
-                            let lawful = through == "0.78.0" && !exact && without_inverse;
-                            // Another source with the same view and
-                            // complement: no put gives back both.
-                            let (again, taken) = get(&case.lens, &case.read(&found)).unwrap();
-                            let shares = through == "0.78.0"
-                                && case.write(&again) == *put_view
-                                && lens::gate::gives_back(used, &again, &taken);
-                            if shares && !lawful {
-                                *counts
-                                    .entry(
-                                        "0.78.0 another source with the same view and complement",
-                                    )
-                                    .or_default() += 1;
-                            } else if lawful {
-                                *counts
-                                    .entry("0.78.0 GetPut through a rewrite without an inverse")
-                                    .or_default() += 1;
-                            } else if through == "0.78.0" {
-                                // No digest tells an unedited view from an
-                                // edited one, and put never proposed the
-                                // source: the view is put as an edited one.
-                                *counts
-                                    .entry("0.78.0 unedited view put as edited, its source never proposed")
-                                    .or_default() += 1;
-                            } else {
-                                failures.push(format!(
-                                    "GetPut through {through}: {names:?} over {source}: {found}",
-                                    source = case.json["source"]
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    report(&failures);
-    assert_eq!(
-        counts,
-        std::collections::BTreeMap::from([
-            ("0.78.0 GetPut through a rewrite without an inverse", 346),
-            (
-                "0.78.0 another source with the same view and complement",
-                16
-            ),
-            ("0.78.0 unedited refused", 16_229),
-            (
-                "0.78.0 unedited view put as edited, its source never proposed",
-                28
-            ),
-            ("puts", 432_676),
-        ])
-    );
-}
-
-/// A complement 0.78.0 took, with the fingerprint and identity left out,
-/// which the release that reads it binds anew.
-fn without_binding(complement: &Json) -> Json {
-    let mut complement = complement.clone();
-    let fields = complement.as_object_mut().unwrap();
-    fields.remove("source_fingerprint");
-    fields.remove("identity");
-    complement
-}
-
-/// Through a complement 0.78.0 took, put gives back every source the view
-/// and that complement determine, and refuses every serialized view another
-/// source shares with it, view and complement alike, since no put satisfies
-/// `GetPut` for both. Every edit put back satisfies `PutGet`, and the 0.78.0 complement is the
-/// one this release's complement gives with its records of shadowed children
-/// left out.
-#[test]
-fn complements_0_78_0_took_put_back_every_source_they_determine_and_refuse_the_others() {
-    let mut failures = Vec::new();
-    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-    for json in complements_0_78_0() {
-        let case = Case::new(json.clone());
-        let name = text(&json["name"]);
-        let earlier = case.recorded_complement();
-        let source = case.source();
-        let (view, complement) = get(&case.lens, &source).unwrap();
-        if case.write(&view) != json["view"] {
-            failures.push(format!("{name}: this release shows {}", case.write(&view)));
-        }
-        let emulated = serde_json::to_value(as_0_78_0_took_it(&view, &complement)).unwrap();
-        if without_binding(&emulated) != without_binding(&json["complement_0_78_0"]) {
-            failures.push(format!(
-                "{name}: the complement without its records of shadowed children is {emulated}"
-            ));
-        }
-        let routes = [
-            put(&case.lens, &view, &earlier).map(|restored| case.write(&restored)),
-            case.put_json(&json["view"], &earlier),
-        ];
-        let forced = !json["same_view_and_complement"].is_null();
-        let determined_put_back = json["put_0_78_0"] == json["source"];
-        // In memory this release's view holds the source child under the
-        // field written over it, which determines it; serialized, the view
-        // is 0.78.0's.
-        for (route, found) in ["in memory", "serialized"].into_iter().zip(routes) {
-            let forced = forced && route == "serialized";
-            match (&found, forced) {
-                (Ok(found), true) => failures.push(format!(
-                    "{name} {route}: put {found}, though {} shares the view and complement",
-                    json["same_view_and_complement"]
-                )),
-                (Ok(found), false) if *found != json["source"] => {
-                    failures.push(format!("{name} {route}: put {found}"));
-                }
-                (Err(error), false) if determined_put_back => {
-                    failures.push(format!("{name} {route}: refused as {error}"));
-                }
-                _ => {}
-            }
-        }
-        let label = match (
-            forced,
-            determined_put_back,
-            put(&case.lens, &view, &earlier).is_ok(),
-        ) {
-            (true, _, _) => "another source shares the view and complement",
-            (false, true, _) => "determined and put back by 0.78.0",
-            (false, false, true) => "determined, refused by 0.78.0, put back",
-            (false, false, false) => "determined, refused by 0.78.0 and by this release",
-        };
-        *counts.entry(label).or_default() += 1;
-        for edited in json["edits"].as_array().unwrap() {
-            match case.put_json(edited, &earlier) {
-                Ok(found) => {
+                        continue;
+                    };
                     let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
-                    if case.write(&again) != *edited {
+                    if case.write(&again) != *put_view {
                         failures.push(format!(
-                            "{name} at {edited}: put {found}, which shows {}",
-                            case.write(&again)
+                            "PutGet: {names:?} over {source} at {put_view}: {found}",
+                            source = case.json["source"]
                         ));
                     }
-                    *counts.entry("edits put back").or_default() += 1;
+                    if index == 0 && found != case.json["source"] {
+                        failures.push(format!(
+                            "GetPut: {names:?} over {source}: {found}",
+                            source = case.json["source"]
+                        ));
+                    }
                 }
-                Err(_) => *counts.entry("edits refused").or_default() += 1,
             }
         }
     }
     report(&failures);
     assert_eq!(
         counts,
-        std::collections::BTreeMap::from([
-            ("another source shares the view and complement", 33),
-            ("determined and put back by 0.78.0", 49),
-            ("determined, refused by 0.78.0, put back", 5),
-            ("edits put back", 80),
-            ("edits refused", 93),
-        ])
+        std::collections::BTreeMap::from([("edits refused", 105_931), ("puts", 216_338)])
     );
 }
 
-/// The seventh review's rows: a complement taken by 0.78.0 or by this
-/// release, the unedited view, and a second source the view and complement
-/// share where one exists in a box of values around the source (a key moved
-/// by up to 12 or removed, or two keys moved by up to 6, or, for the string
-/// `n` a computation writes over, another string). Put of the
-/// serialized unedited view gives back the source where no second source
-/// exists; where one does, no put can give back both, and put refuses unless
-/// the second source differs in more than one child, which the gate's probe
-/// does not see. Every edit put back satisfies `PutGet` as read back.
+/// The seventh review's rows: the unedited view of each source, serialized,
+/// put back through the complement `get` takes gives back the source, and
+/// every edit put back satisfies `PutGet` as read back.
 #[test]
-fn the_seventh_reviews_rows_put_back_their_source_or_refuse_where_another_shares_it() {
+fn the_seventh_reviews_rows_put_back_their_source() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../fixtures/child_rewrites/review_seventh.json"
@@ -1376,22 +1018,17 @@ fn the_seventh_reviews_rows_put_back_their_source_or_refuse_where_another_shares
     for row in rows {
         let case = Case::raw(row.clone());
         let name = text(&row["name"]);
-        let complement = case.stored_complement("complement");
-        let found = case.put_json(&row["view"], &complement);
-        let label = match (&found, row["second_source"].is_null()) {
-            (Ok(found), true) if *found == row["source"] => "no second source, source given back",
-            (Ok(found), true) => {
-                failures.push(format!("{name}: put {found}, not the source"));
-                "no second source, another source given"
+        let (view, complement) = get(&case.lens, &case.source()).unwrap();
+        if case.write(&view) != row["view"] {
+            failures.push(format!("{name}: get shows {}", case.write(&view)));
+        }
+        match case.put_json(&row["view"], &complement) {
+            Ok(found) if found == row["source"] => {
+                *counts.entry("source given back").or_default() += 1;
             }
-            (Err(error), true) => {
-                failures.push(format!("{name}: refused as {error}"));
-                "no second source, refused"
-            }
-            (Err(_), false) => "a second source, refused",
-            (Ok(_), false) => "a second source more than one child away, put back",
-        };
-        *counts.entry(label).or_default() += 1;
+            Ok(found) => failures.push(format!("{name}: put {found}, not the source")),
+            Err(error) => failures.push(format!("{name}: refused as {error}")),
+        }
         for edited in row["views"].as_array().unwrap() {
             match case.put_json(edited, &complement) {
                 Ok(found) => {
@@ -1411,30 +1048,18 @@ fn the_seventh_reviews_rows_put_back_their_source_or_refuse_where_another_shares
     report(&failures);
     assert_eq!(
         counts,
-        std::collections::BTreeMap::from([
-            ("a second source more than one child away, put back", 2),
-            ("a second source, refused", 7),
-            ("edits put back", 5),
-            ("edits refused", 4),
-            ("no second source, source given back", 15),
-        ])
+        std::collections::BTreeMap::from([("edits refused", 2), ("source given back", 5)])
     );
 }
 
-/// Every source of the cases, of the 0.78.0 fixture and of the program
-/// sweep, with the view and complement `get` takes of it.
+/// Every source of the cases and of the program sweep.
 fn corpus() -> Vec<(String, Case, WInstance)> {
     let mut corpus = Vec::new();
     for case in Case::all() {
         let source = case.source();
         corpus.push((case.name().to_owned(), case, source));
     }
-    for json in complements_0_78_0() {
-        let case = Case::new(json);
-        let source = case.source();
-        corpus.push((case.name().to_owned(), case, source));
-    }
-    let operations = earlier_operations();
+    let operations = swept_operations();
     let records = [
         serde_json::json!({"a": 1, "b": 2, "c": 3}),
         serde_json::json!({"a": -3, "b": 5, "c": 0}),
@@ -1477,7 +1102,7 @@ fn the_restoration_lemma_holds_for_every_source_of_the_corpus() {
         {
             Ok((restored, (again, taken))) => {
                 if case.write(&again) != case.write(&view)
-                    || !lens::gate::gives_back(&complement, &again, &taken)
+                    || !lens::gate::gives_back(&complement, &taken)
                 {
                     failures.push(format!(
                         "{name}: restored {}, whose get does not give back the view and complement",
@@ -1491,7 +1116,7 @@ fn the_restoration_lemma_holds_for_every_source_of_the_corpus() {
         }
     }
     report(&failures);
-    assert_eq!(held, 11_756);
+    assert_eq!(held, 11_669);
 }
 
 /// `GetPut` through this release's complement, on every route: put of the
@@ -1530,7 +1155,7 @@ fn put_gives_back_every_source_of_the_corpus_on_every_route() {
         }
     }
     report(&failures);
-    assert_eq!(given_back, 23_510);
+    assert_eq!(given_back, 23_336);
     assert_eq!(
         failures_of_the_serialization,
         ["blob", "record with a discriminator"]
@@ -1598,16 +1223,16 @@ fn every_tree_route_ends_with_the_gate_under_injected_faults() {
     assert_eq!(
         counts,
         [
-            ("added field: in memory, refused", 1_680),
-            ("added field: serialized, refused", 1_680),
-            ("dropped child: in memory, put back", 144),
-            ("dropped child: in memory, refused", 1_536),
-            ("dropped child: serialized, put back", 144),
-            ("dropped child: serialized, refused", 1_536),
+            ("added field: in memory, refused", 1_667),
+            ("added field: serialized, refused", 1_667),
+            ("dropped child: in memory, put back", 136),
+            ("dropped child: in memory, refused", 1_531),
+            ("dropped child: serialized, put back", 136),
+            ("dropped child: serialized, refused", 1_531),
             ("moved integer: in memory, put back", 4),
-            ("moved integer: in memory, refused", 1_676),
-            ("moved integer: serialized, put back", 695),
-            ("moved integer: serialized, refused", 985),
+            ("moved integer: in memory, refused", 1_663),
+            ("moved integer: serialized, put back", 686),
+            ("moved integer: serialized, refused", 981),
         ]
         .into_iter()
         .map(|(fault, count)| (fault.to_owned(), count))
@@ -1693,7 +1318,7 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
         {
             Ok((again, taken))
                 if case.write(&again) == case.write(&view)
-                    && lens::gate::gives_back(&complement, &again, &taken) => {}
+                    && lens::gate::gives_back(&complement, &taken) => {}
             _ => failures.push(format!("restoration lemma: {}", what())),
         }
         match put(&case.lens, &view, &complement) {

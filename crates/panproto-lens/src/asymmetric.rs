@@ -644,14 +644,12 @@ pub(crate) fn get_with_identity(
         &mut original_extra_fields,
     );
 
-    let mut arc_edges = undetermined_arc_edges(lens, instance, &view);
+    let arc_edges = undetermined_arc_edges(lens, instance, &view);
     crate::child_fields::record_shadowed(
-        lens,
         instance,
         &view,
         &mut original_values,
         &mut original_extra_fields,
-        &mut arc_edges,
     );
 
     // The source anchor of every surviving node the remap's inverse would
@@ -1172,16 +1170,6 @@ fn holds_only_its_own(
     node.extra_fields
         .keys()
         .all(|key| held.is_some_and(|held| held.contains_key(key)))
-}
-
-/// The keys `transforms` may write a field of at the node they run on by a
-/// computation, a default or a rename, in every case branch and under an
-/// empty path.
-pub(crate) fn written_over_keys(transforms: &[panproto_inst::FieldTransform]) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    derived_cell_keys(transforms, &mut keys);
-    renamed_keys(transforms, &mut keys);
-    keys
 }
 
 /// The fields renames of `transforms` move a field to, in every case branch

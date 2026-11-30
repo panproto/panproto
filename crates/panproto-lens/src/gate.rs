@@ -12,19 +12,14 @@
 //!   JSON, both written by the target schema's writer.
 //!
 //! That is `PutGet` on every route, whatever the generator proposes. A
-//! candidate whose `get` also gives back the complement put was given, or,
-//! for a complement taken without the records of the clauses that record
-//! source children (C2, C3, C4), the same complement with those records
-//! left out, reproduces the view and complement; put returns such a
-//! candidate before any other, unless another source differing from it in
-//! one unrecorded child that a field may be written over reproduces them as
-//! well, in which case no put can give both back and put refuses. Where the
-//! view was taken by `get` of a source that the generator proposes and that
-//! no other source shares view and complement with, put thus returns that
-//! source (`GetPut`); a view whose source the generator never proposes is
-//! put as an edited one.
+//! candidate whose `get` also gives back the complement put was given
+//! reproduces the view and complement, and put returns such a candidate
+//! before any other. Where the view was taken by `get` of a source that the
+//! generator proposes and that no other source shares view and complement
+//! with, put thus returns that source (`GetPut`); a view whose source the
+//! generator never proposes is put as an edited one.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use panproto_inst::value::{FieldPresence, Value};
 use panproto_inst::{PutDomainError, ViewRef, WInstance};
@@ -58,8 +53,8 @@ struct Verdict {
 /// The first candidate of `candidates` the gate admits on `route`, or why
 /// none is.
 ///
-/// A candidate that reproduces the view and complement comes first, unless
-/// a second source does too; then the first whose `get` shows the view.
+/// A candidate that reproduces the view and complement comes first; then
+/// the first whose `get` shows the view.
 /// Where none passes, the refusal is `refused`, why the view as it is held
 /// restores no source, where it does not, and otherwise why the last
 /// candidate, that restoration, fails the gate.
@@ -77,18 +72,7 @@ pub(crate) fn admit(
         let candidate = corrupted(candidate);
         let verdict = verdict(lens, complement, route, &candidate);
         match verdict.put_get {
-            None if verdict.reproduces => {
-                if let Some((child, key)) = second_source(lens, complement, route, &candidate) {
-                    return Err(LensError::ComplementMismatch {
-                        detail: format!(
-                            "another source, whose child {child} under `{key}` holds another \
-                             value, has the same view and complement, so put cannot tell which \
-                             one the view was taken of"
-                        ),
-                    });
-                }
-                return Ok(candidate);
-            }
+            None if verdict.reproduces => return Ok(candidate),
             None => {
                 if shows_view.is_none() {
                     shows_view = Some(candidate);
@@ -140,7 +124,7 @@ fn verdict(
         }
         Route::Json { protocol, view } => json_divergence(lens, protocol, view, candidate),
     };
-    let reproduces = put_get.is_none() && same_complement(complement, &again, &taken);
+    let reproduces = put_get.is_none() && same_complement(complement, &taken);
     Verdict {
         put_get,
         reproduces,
@@ -304,20 +288,14 @@ fn first_difference(
     }
 }
 
-/// Whether the complement `get` took of a candidate, `taken`, with the view
-/// `again`, is `complement`, or is it once the records of the clauses that
-/// record source children are left out of it.
+/// Whether the complement `get` took of a candidate, `taken`, is
+/// `complement`.
 ///
 /// The two are compared as their serializations, every map in a fixed
 /// order, field by field, leaving out the lens's identity envelope, which
 /// put verified, and the legacy fingerprint of the source schema.
-pub(crate) fn same_complement(
-    complement: &Complement,
-    again: &WInstance,
-    taken: &Complement,
-) -> bool {
-    let given = comparable(complement);
-    given == comparable(taken) || given == comparable(&without_child_records(again, taken))
+pub(crate) fn same_complement(complement: &Complement, taken: &Complement) -> bool {
+    comparable(complement) == comparable(taken)
 }
 
 /// `complement` as compared: its serialization without the identity
@@ -329,112 +307,6 @@ fn comparable(complement: &Complement) -> serde_json::Value {
         fields.remove("source_fingerprint");
     }
     value
-}
-
-/// The complement `taken`, of a source whose view is `view`, as a release
-/// that does not record source children took it: a node's value only where
-/// the view shows another, its fields only where the view shows others, and
-/// the edge of an arc only into a node with children.
-#[must_use]
-pub fn without_child_records(view: &WInstance, taken: &Complement) -> Complement {
-    let canonical_value = |value: &Option<FieldPresence>| serde_json::to_value(value).ok();
-    let canonical_fields = |fields: &HashMap<String, Value>| {
-        fields
-            .iter()
-            .map(|(key, value)| (key.clone(), serde_json::to_value(value).ok()))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let mut earlier = taken.clone();
-    earlier.original_values.retain(|id, held| {
-        view.nodes
-            .get(id)
-            .is_some_and(|node| canonical_value(&node.value) != canonical_value(held))
-    });
-    earlier.original_extra_fields.retain(|id, held| {
-        view.nodes
-            .get(id)
-            .is_some_and(|node| canonical_fields(&node.extra_fields) != canonical_fields(held))
-    });
-    let parents: BTreeSet<u32> = view.arcs.iter().map(|(parent, _, _)| *parent).collect();
-    earlier
-        .arc_edges
-        .retain(|(_, child), _| parents.contains(child));
-    earlier
-}
-
-/// A child of `candidate` and its key such that `candidate` with that
-/// child's value moved to another value of its kind also reproduces the
-/// view and `complement` on `route`, or `None`.
-///
-/// The children moved are the childless ones holding a scalar whose content
-/// the complement records nothing of, under a key the program of their
-/// parent may write a field of by a computation, a default or a rename.
-fn second_source(
-    lens: &Lens,
-    complement: &Complement,
-    route: &Route<'_>,
-    candidate: &WInstance,
-) -> Option<(u32, String)> {
-    let parents: BTreeSet<u32> = candidate
-        .arcs
-        .iter()
-        .map(|(parent, _, _)| *parent)
-        .collect();
-    let mut arcs: Vec<&(u32, u32, panproto_schema::Edge)> = candidate.arcs.iter().collect();
-    arcs.sort_by_key(|(parent, child, _)| (*parent, *child));
-    let mut written: HashMap<u32, BTreeSet<String>> = HashMap::new();
-    for (parent, child, edge) in arcs {
-        if parents.contains(child)
-            || complement.original_values.contains_key(child)
-            || complement.original_extra_fields.contains_key(child)
-        {
-            continue;
-        }
-        let Some(node) = candidate.nodes.get(parent) else {
-            continue;
-        };
-        let keys = written.entry(*parent).or_insert_with(|| {
-            crate::asymmetric::written_over_keys(&lens.compiled.value_transforms(&node.anchor))
-        });
-        let key = edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str());
-        if !keys.contains(key) {
-            continue;
-        }
-        let Some(moved) = candidate
-            .nodes
-            .get(child)
-            .and_then(|child| match &child.value {
-                Some(FieldPresence::Present(value)) if child.extra_fields.is_empty() => {
-                    moved_value(value)
-                }
-                _ => None,
-            })
-        else {
-            continue;
-        };
-        let mut other = candidate.clone();
-        if let Some(node) = other.nodes.get_mut(child) {
-            node.value = Some(FieldPresence::Present(moved));
-        }
-        let verdict = verdict(lens, complement, route, &other);
-        if verdict.put_get.is_none() && verdict.reproduces {
-            return Some((*child, key.to_owned()));
-        }
-    }
-    None
-}
-
-/// Another value of the kind of `value`: an integer or a float one more, a
-/// string with one more character, the other boolean. `None` for any other
-/// kind.
-fn moved_value(value: &Value) -> Option<Value> {
-    match value {
-        Value::Int(n) => Some(Value::Int(n.checked_add(1).unwrap_or(n - 1))),
-        Value::Float(x) => Some(Value::Float(x + 1.0)),
-        Value::Str(text) => Some(Value::Str(format!("{text}_"))),
-        Value::Bool(holds) => Some(Value::Bool(!holds)),
-        _ => None,
-    }
 }
 
 /// `candidate`, or, under fault injection, what the injected fault makes
@@ -475,13 +347,12 @@ pub fn restore_as_held(
     })
 }
 
-/// Whether `get`, taking `taken` with the view `again`, gives back
-/// `complement`, as the gate compares them: field by field leaving out the
-/// identity envelope and the legacy schema fingerprint, or once the records
-/// of the clauses that record source children are left out of `taken`.
+/// Whether `get`, taking `taken`, gives back `complement`, as the gate
+/// compares them: field by field leaving out the identity envelope and the
+/// legacy schema fingerprint.
 #[must_use]
-pub fn gives_back(complement: &Complement, again: &WInstance, taken: &Complement) -> bool {
-    same_complement(complement, again, taken)
+pub fn gives_back(complement: &Complement, taken: &Complement) -> bool {
+    same_complement(complement, taken)
 }
 
 /// An error reading or writing a JSON view or source in [`put_serialized`].

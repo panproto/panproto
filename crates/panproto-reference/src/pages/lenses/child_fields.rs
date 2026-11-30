@@ -391,11 +391,6 @@ pub struct ChildComplement {
     /// The source content of the children that put cannot give back without
     /// it.
     pub recorded: BTreeMap<String, Content>,
-    /// The keys of the children that a computation, a default or a rename may
-    /// write a field over and that none shadows: the view shows their own
-    /// content, and the entry says the complement was taken with the clause
-    /// that records the shadowed ones.
-    pub unshadowed: BTreeSet<String>,
 }
 
 /// Definition: get.
@@ -412,9 +407,6 @@ pub struct ChildComplement {
 ///    carried back through the inverses of the operations that made it, is
 ///    another value, or one of the inverses is not defined.
 ///
-/// A child under a key that a computation, a default or a rename may write,
-/// and recorded by none of these, is listed as unshadowed.
-///
 /// `None` outside the domain: the source holds a field of its own, or an
 /// operation does not evaluate.
 ///
@@ -427,8 +419,6 @@ pub fn child_get(program: &[Operation], source: &Record) -> Option<(Record, Chil
     let mut state = State::default();
     execute(program, &source.children, &mut state)?;
     let (view, outcomes) = finish(&source.children, &state, true);
-    let mut over = BTreeSet::new();
-    written_over(program, &mut over);
     let mut complement = ChildComplement::default();
     for (key, content) in &source.children {
         complement.held.insert(key.clone());
@@ -442,8 +432,6 @@ pub fn child_get(program: &[Operation], source: &Record) -> Option<(Record, Chil
                 .is_none_or(|(value, defined)| !defined || Some(value) != view.shown(key));
         if another || shadowed || lost {
             complement.recorded.insert(key.clone(), content.clone());
-        } else if over.contains(key) {
-            complement.unshadowed.insert(key.clone());
         }
     }
     Some((view, complement))
@@ -981,12 +969,9 @@ fn candidates(
 }
 
 /// Definition: the gate put ends with. Of the `candidates`, the first whose
-/// get shows `view` and gives back `complement`, or `complement` without
-/// the records of children whose content the view shows, unless a source
-/// differing from it in one unrecorded child that a field may be written
-/// over does too (then `None`: no put gives both back); otherwise the first
-/// whose get shows `view`, or that holds a field of its own, which get's
-/// model here does not take; otherwise `None`.
+/// get shows `view` and gives back `complement`; otherwise the first whose
+/// get shows `view`, or that holds a field of its own, which get's model
+/// here does not take; otherwise `None`.
 fn gated(
     program: &[Operation],
     view: &Record,
@@ -1007,8 +992,8 @@ fn gated(
         if !shows(&again, view) {
             continue;
         }
-        if reproduces(complement, &again, &taken) {
-            return (!second_source(program, view, complement, &candidate)).then_some(candidate);
+        if taken == *complement {
+            return Some(candidate);
         }
         shows_view.get_or_insert(candidate);
     }
@@ -1050,59 +1035,6 @@ fn shows(again: &Record, view: &Record) -> bool {
                 .is_some_and(|child| child.shown() == *put),
             (None, None) => alike(again.children.get(key)) == alike(view.children.get(key)),
         })
-}
-
-/// Definition: whether get, showing `again` and taking `taken`, gives back
-/// `complement`, or `complement` is `taken` without the records of children
-/// whose content `again` shows and without the unshadowed entries, as a
-/// release that does not record source children takes it.
-fn reproduces(complement: &ChildComplement, again: &Record, taken: &ChildComplement) -> bool {
-    if taken == complement {
-        return true;
-    }
-    let mut earlier = taken.clone();
-    earlier.unshadowed.clear();
-    earlier
-        .recorded
-        .retain(|key, content| again.children.get(key) != Some(content));
-    earlier == *complement
-}
-
-/// Definition: whether a source differing from `source` in one child that
-/// holds a scalar, which `complement` records nothing of, under a key the
-/// program may write a field over, its value moved to another of its kind
-/// (an integer or a float one more, a string with one more character, the
-/// other boolean), has a get that shows `view` and gives back `complement`.
-fn second_source(
-    program: &[Operation],
-    view: &Record,
-    complement: &ChildComplement,
-    source: &Record,
-) -> bool {
-    let mut over = BTreeSet::new();
-    written_over(program, &mut over);
-    source.children.iter().any(|(key, content)| {
-        if !over.contains(key) || complement.recorded.contains_key(key) {
-            return false;
-        }
-        let Content::Value(Presence::Present(value)) = content else {
-            return false;
-        };
-        let moved = match value {
-            Value::Int(n) => Value::Int(n.checked_add(1).unwrap_or(n - 1)),
-            Value::Float(bits) => Value::Float((f64::from_bits(*bits) + 1.0).to_bits()),
-            Value::Str(text) => Value::Str(format!("{text}_")),
-            Value::Bool(holds) => Value::Bool(!holds),
-            _ => return false,
-        };
-        let mut other = source.clone();
-        other
-            .children
-            .insert(key.clone(), Content::Value(Presence::Present(moved)));
-        child_get(program, &other).is_some_and(|(again, taken)| {
-            shows(&again, view) && reproduces(complement, &again, &taken)
-        })
-    })
 }
 
 /// Definition: `view` with each child given back that a field of the

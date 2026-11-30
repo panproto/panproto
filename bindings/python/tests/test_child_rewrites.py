@@ -138,12 +138,3 @@ def test_an_edit_undone_restores_the_source(case: dict[str, Any]) -> None:
         there = lens.put_json(json.dumps(away["view"]), complement)
         _, after = lens.get(_read(schema, json.loads(there)))
         assert json.loads(lens.put_json(json.dumps(case["view"]), after)) == case["source"]
-
-
-def test_the_complement_is_recorded_as_before_where_it_suffices(case: dict[str, Any]) -> None:
-    schema, lens = _lens(case)
-    _, complement = lens.get(_read(schema, case["source"]))
-
-    recorded = json.loads(json.dumps(complement.to_dict()))
-    same = recorded == case["complement_0_78_0"]
-    assert same == case["same_complement"]

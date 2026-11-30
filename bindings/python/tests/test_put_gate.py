@@ -1,8 +1,7 @@
 """Put through the wheel ends with the gate every route of put ends with.
 
 The rows are those of the Rust suite's
-``tests/fixtures/child_rewrites/review_seventh.json`` whose complement this
-release takes: ``put_json`` of the unedited view gives back the source, and
+``tests/fixtures/child_rewrites/review_seventh.json``: ``put_json`` of the unedited view gives back the source, and
 every view ``put_json`` returns a source for, read back and got again, is the
 view it was given; ``put`` of a view aligned from its JSON likewise.
 """
@@ -17,19 +16,15 @@ import panproto
 import pytest
 
 ROOT = "com.example.note:body"
-ROWS: list[dict[str, Any]] = [
-    row
-    for row in json.loads(
-        (
-            Path(__file__).parents[3]
-            / "tests"
-            / "fixtures"
-            / "child_rewrites"
-            / "review_seventh.json"
-        ).read_text()
-    )
-    if row["taken_by"] == "this release"
-]
+ROWS: list[dict[str, Any]] = json.loads(
+    (
+        Path(__file__).parents[3]
+        / "tests"
+        / "fixtures"
+        / "child_rewrites"
+        / "review_seventh.json"
+    ).read_text()
+)
 
 pytestmark = pytest.mark.parametrize("row", ROWS, ids=lambda row: row["name"])
 
