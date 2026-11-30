@@ -1040,9 +1040,9 @@ fn programs_of_two_or_three(operations: &[(&'static str, Json)]) -> Vec<Vec<usiz
 
 /// The view as shown, then edited at every integer of the record (the first
 /// item's, for a list) by 1, 2 and 7.
-fn unedited_and_edited(shown: Json, item: bool) -> Vec<Json> {
+fn unedited_and_edited(shown: &Json, item: bool) -> Vec<Json> {
     let mut views = vec![shown.clone()];
-    let first = if item { &shown["items"][0] } else { &shown };
+    let first = if item { &shown["items"][0] } else { shown };
     for (key, value) in first.as_object().unwrap() {
         let Some(value) = value.as_i64() else {
             continue;
@@ -1114,7 +1114,7 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
                     continue;
                 };
                 let earlier = as_0_78_0_took_it(&view, &complement);
-                let views = unedited_and_edited(case.write(&view), item);
+                let views = unedited_and_edited(&case.write(&view), item);
                 for (index, put_view) in views.iter().enumerate() {
                     for (through, used) in [("this release", &complement), ("0.78.0", &earlier)] {
                         *counts.entry("puts").or_default() += 1;
