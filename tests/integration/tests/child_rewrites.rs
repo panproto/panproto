@@ -944,3 +944,195 @@ fn a_complement_taken_by_0_78_0_puts_the_unedited_view_back_or_refuses() {
     }
     report(&failures);
 }
+
+/// The complement release 0.78.0 takes of a source: what this release's
+/// get records but for the records of clauses C2, C3 and C4, that is, the
+/// value of a node only where the view shows another, its fields only where
+/// the view shows others, and the edge of an arc only into a node with
+/// children. Over every program and source below it is the complement the
+/// 0.78.0 release takes, byte for byte.
+fn as_0_78_0_took_it(view: &WInstance, complement: &Complement) -> Complement {
+    let mut earlier = complement.clone();
+    earlier.original_values.retain(|id, held| {
+        view.nodes.get(id).is_some_and(|node| {
+            serde_json::to_value(&node.value).unwrap() != serde_json::to_value(&*held).unwrap()
+        })
+    });
+    earlier.original_extra_fields.retain(|id, held| {
+        view.nodes.get(id).is_some_and(|node| {
+            let canonical = |fields: &std::collections::HashMap<String, Value>| {
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), serde_json::to_value(value).unwrap()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            canonical(&node.extra_fields) != canonical(held)
+        })
+    });
+    let parents: HashSet<u32> = view.arcs.iter().map(|(parent, _, _)| *parent).collect();
+    earlier
+        .arc_edges
+        .retain(|(_, child), _| parents.contains(child));
+    earlier
+}
+
+/// The operations of the programs below, by name.
+fn earlier_operations() -> Vec<(&'static str, Json)> {
+    let compute = |key: &str, to: &str, from: Option<&str>| match from {
+        Some(from) => serde_json::json!({"compute": key, "to": to, "from": from}),
+        None => serde_json::json!({"compute": key, "to": to}),
+    };
+    let rewrite = |key: &str, to: &str, from: Option<&str>| match from {
+        Some(from) => serde_json::json!({"rewrite": key, "to": to, "from": from}),
+        None => serde_json::json!({"rewrite": key, "to": to}),
+    };
+    vec![
+        ("cf+1", compute("a", "a + 1", Some("a - 1"))),
+        ("cf*2", compute("a", "a * 2", Some("a / 2"))),
+        ("cf*3", compute("a", "a * 3", Some("a / 3"))),
+        ("cf-b", compute("a", "a + b", Some("a - b"))),
+        ("cf=b", compute("a", "b", None)),
+        ("cf=b+1inv", compute("a", "b + 1", Some("a - 1"))),
+        ("ae+5", rewrite("a", "a + 5", Some("a - 5"))),
+        ("ae*2", rewrite("a", "a * 2", Some("a / 2"))),
+        ("ae%4", rewrite("a", "a % 4", None)),
+        ("rn ca", serde_json::json!({"rename": "c", "as": "a"})),
+        ("rn ab", serde_json::json!({"rename": "a", "as": "b"})),
+        (
+            "g b>3 cf+1",
+            serde_json::json!({"case": [["b > 3", [compute("a", "a + 1", Some("a - 1"))]]]}),
+        ),
+        (
+            "g a>3 cf*2",
+            serde_json::json!({"case": [["a > 3", [compute("a", "a * 2", Some("a / 2"))]]]}),
+        ),
+        ("cfb+1", compute("b", "b + 1", Some("b - 1"))),
+    ]
+}
+
+/// Every program of two or three of the operations above, at least two of
+/// them computations or guards, at the root and at an item of a list, over
+/// three sources, each view put back unedited and edited at every integer of
+/// the record by 1, 2 and 7, through this release's complement and through
+/// the one 0.78.0 takes. Through either, put satisfies PutGet; through this
+/// release's it satisfies GetPut; through 0.78.0's it satisfies GetPut or
+/// refuses wherever every operation has an exact inverse, and fails it only
+/// for a rewrite without an inverse that maps several values to one, which
+/// the upgrading notes name.
+#[test]
+fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_operations() {
+    let operations = earlier_operations();
+    let names: Vec<usize> = (0..operations.len()).collect();
+    let records = [
+        serde_json::json!({"a": 1, "b": 2, "c": 3}),
+        serde_json::json!({"a": -3, "b": 5, "c": 0}),
+        serde_json::json!({"a": 4, "b": 4, "c": 7}),
+    ];
+    let three = serde_json::json!({
+        "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
+    });
+    let mut programs: Vec<Vec<usize>> = Vec::new();
+    for first in &names {
+        for second in &names {
+            if second == first {
+                continue;
+            }
+            programs.push(vec![*first, *second]);
+            for third in &names {
+                if third != first && third != second {
+                    programs.push(vec![*first, *second, *third]);
+                }
+            }
+        }
+    }
+    let computed =
+        |at: &usize| operations[*at].0.starts_with("cf") || operations[*at].0.starts_with('g');
+    programs.retain(|program| program.iter().filter(|at| computed(at)).count() >= 2);
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for program in &programs {
+        let transforms: Vec<Json> = program.iter().map(|at| operations[*at].1.clone()).collect();
+        let exact = program
+            .iter()
+            .all(|at| operations[*at].0 != "cf=b" && operations[*at].0 != "ae%4");
+        let without_inverse = program.iter().any(|at| operations[*at].0 == "ae%4");
+        for item in [false, true] {
+            for record in &records {
+                let case = if item {
+                    Case::new(serde_json::json!({
+                        "name": "item",
+                        "properties": {
+                            "t": {"type": "integer"},
+                            "items": {"type": "array", "items": {"type": "ref", "ref": "#it"}},
+                        },
+                        "defs": {"it": {"type": "object", "properties": three}},
+                        "programs": {"com.example.note#it": transforms},
+                        "source": {"t": 1, "items": [record, {"a": 2, "b": 1, "c": 1}]},
+                    }))
+                } else {
+                    Case::new(serde_json::json!({
+                        "name": "root", "at": ROOT, "properties": three,
+                        "transforms": transforms, "source": record,
+                    }))
+                };
+                let source = case.source();
+                let Ok((view, complement)) = get(&case.lens, &source) else {
+                    continue;
+                };
+                let earlier = as_0_78_0_took_it(&view, &complement);
+                let shown = case.write(&view);
+                let mut views = vec![shown.clone()];
+                let first = if item { &shown["items"][0] } else { &shown };
+                for (key, value) in first.as_object().unwrap() {
+                    let Some(value) = value.as_i64() else {
+                        continue;
+                    };
+                    for by in [1, 2, 7] {
+                        let mut edited = shown.clone();
+                        let at = if item {
+                            &mut edited["items"][0]
+                        } else {
+                            &mut edited
+                        };
+                        at[key] = serde_json::json!(value + by);
+                        views.push(edited);
+                    }
+                }
+                for (index, put_view) in views.iter().enumerate() {
+                    for (through, used) in [("this release", &complement), ("0.78.0", &earlier)] {
+                        *counts.entry("puts").or_default() += 1;
+                        let Ok(found) = case.put_json(put_view, used) else {
+                            continue;
+                        };
+                        let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+                        let names: Vec<&str> = program.iter().map(|at| operations[*at].0).collect();
+                        if case.write(&again) != *put_view {
+                            failures.push(format!("PutGet through {through}: {names:?} over {source} at {put_view}: {found}", source = case.json["source"]));
+                        }
+                        if index == 0 && found != case.json["source"] {
+                            let lawful = through == "0.78.0" && !exact && without_inverse;
+                            if lawful {
+                                *counts
+                                    .entry("0.78.0 GetPut through a rewrite without an inverse")
+                                    .or_default() += 1;
+                            } else {
+                                failures.push(format!(
+                                    "GetPut through {through}: {names:?} over {source}: {found}",
+                                    source = case.json["source"]
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report(&failures);
+    assert_eq!(
+        counts,
+        std::collections::BTreeMap::from([
+            ("0.78.0 GetPut through a rewrite without an inverse", 218),
+            ("puts", 198_720),
+        ])
+    );
+}
