@@ -622,6 +622,49 @@ fn edited(view: &Record, edit: &[(&'static str, Option<Content>)]) -> Record {
     edited
 }
 
+/// A source differing from `source` in one child's scalar, moved by one,
+/// whose get shows what `source`'s does (a child a field shadows unseen),
+/// where get of both takes
+/// `complement` or what releases up to 0.78.0 took of it: put can give back
+/// only one of the two.
+fn sharing(
+    operations: &[Operation],
+    source: &Record,
+    complement: &ChildComplement,
+) -> Option<Record> {
+    // Whether get takes `complement`, or what releases up to 0.78.0 took
+    // of it.
+    let fits = |again: &Record, taken: &ChildComplement| {
+        let mut earlier = taken.clone();
+        earlier.unshadowed.clear();
+        earlier
+            .recorded
+            .retain(|key, content| again.children.get(key) != Some(content));
+        *taken == *complement || earlier == *complement
+    };
+    let (view, taken) = child_get(operations, source)?;
+    if !fits(&view, &taken) {
+        return None;
+    }
+    source.children.iter().find_map(|(key, content)| {
+        let Content::Value(Presence::Present(value)) = content else {
+            return None;
+        };
+        let moved = match value {
+            RefValue::Int(n) => RefValue::Int(n.checked_add(1)?),
+            RefValue::Str(text) => RefValue::Str(format!("{text}_")),
+            RefValue::Bool(holds) => RefValue::Bool(!holds),
+            _ => return None,
+        };
+        let mut other = source.clone();
+        other
+            .children
+            .insert(key.clone(), Content::Value(Presence::Present(moved)));
+        let (again, taken) = child_get(operations, &other)?;
+        (again.serialized() == view.serialized() && fits(&again, &taken)).then_some(other)
+    })
+}
+
 /// What put does with the views of some cases.
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Views {
@@ -633,6 +676,9 @@ struct Views {
     refused: u32,
     /// Views put refuses though a combination of candidates is admitted.
     missed: u32,
+    /// Views both refuse, of which a combination is admitted that another
+    /// source, one child's scalar moved, shares view and complement with.
+    shared: u32,
     /// Views on which the reference's search by parts and its search of
     /// every coordinate together give different results.
     apart: u32,
@@ -824,19 +870,17 @@ fn earlier(
     view: &Record,
     ids: &BTreeMap<String, u32>,
 ) -> (Complement, ChildComplement) {
-    let (mut complement, mut reference) = (complement.clone(), reference.clone());
-    for key in std::mem::take(&mut reference.unshadowed) {
-        complement
-            .arc_edges
-            .retain(|(_, child), _| *child != ids[key.as_str()]);
-    }
+    let mut reference = reference.clone();
+    reference.unshadowed.clear();
     for (key, content) in &source.children {
-        if view.children.get(key) == Some(content) && reference.recorded.remove(key).is_some() {
-            complement.original_values.remove(&ids[key]);
-            complement.original_extra_fields.remove(&ids[key]);
+        if view.children.get(key) == Some(content) {
+            reference.recorded.remove(key);
         }
     }
-    (complement, reference)
+    (
+        panproto_lens::gate::without_child_records(&tree(view, ids), complement),
+        reference,
+    )
 }
 
 /// A view to put in both.
@@ -908,10 +952,16 @@ impl Put<'_> {
                 }
                 counts.accepted += 1;
             }
-            (Err(LensError::PutDomain(_)), None) => {
+            (Err(LensError::PutDomain(_) | LensError::ComplementMismatch { .. }), None) => {
                 counts.refused += 1;
                 let sources = child_put_solutions(self.operations, shown, reference_complement);
                 if let Some(solution) = sources.first() {
+                    if let Some(other) = sharing(self.operations, solution, reference_complement) {
+                        counts.shared += 1;
+                        let case = format!("{}, admitted: {solution:?}, and {other:?}", what());
+                        println!("shared: {case}");
+                        return;
+                    }
                     counts.missed += 1;
                     let case = format!("{}, admitted: {solution:?}", what());
                     println!("missed: {case}");
@@ -980,19 +1030,31 @@ fn check_part(part: usize, parts: usize) -> Counts {
 
 /// The counts of a part: the programs outside the reference, the sources get
 /// is and is not defined of, and the views put accepts, accepts with a field
-/// of the record's own, refuses and misses, and those on which the reference's
+/// of the record's own, refuses and misses, refuses where another source
+/// shares view and complement, and those on which the reference's
 /// two searches differ, with either complement.
 const fn counts_of(
     [unmodelled, got, not_got]: [u32; 3],
-    recorded: [u32; 6],
-    earlier: [u32; 6],
+    recorded: [u32; 7],
+    earlier: [u32; 7],
 ) -> Counts {
-    const fn views([accepted, renamed, refused, missed, apart, refused_apart]: [u32; 6]) -> Views {
+    const fn views(
+        [
+            accepted,
+            renamed,
+            refused,
+            missed,
+            shared,
+            apart,
+            refused_apart,
+        ]: [u32; 7],
+    ) -> Views {
         Views {
             accepted,
             renamed,
             refused,
             missed,
+            shared,
             apart,
             refused_apart,
         }
@@ -1012,8 +1074,8 @@ fn put_agrees_with_the_reference_on_fields_of_children_1() {
         check_part(0, 4),
         counts_of(
             [2, 1450, 701],
-            [21_254, 77, 15_681, 0, 0, 0],
-            [19_734, 77, 17_201, 0, 0, 0],
+            [21_254, 77, 15_681, 0, 0, 0, 0],
+            [19_729, 77, 17_206, 0, 5, 0, 0],
         )
     );
 }
@@ -1024,8 +1086,8 @@ fn put_agrees_with_the_reference_on_fields_of_children_2() {
         check_part(1, 4),
         counts_of(
             [15, 1178, 577],
-            [18_281, 87, 11_141, 4, 0, 0],
-            [17_547, 87, 11_875, 4, 0, 0],
+            [18_281, 87, 11_141, 4, 0, 0, 0],
+            [17_514, 87, 11_908, 4, 33, 0, 0],
         )
     );
 }
@@ -1036,8 +1098,8 @@ fn put_agrees_with_the_reference_on_fields_of_children_3() {
         check_part(2, 4),
         counts_of(
             [3, 1384, 479],
-            [23_103, 108, 16_456, 4, 0, 0],
-            [20_828, 108, 18_731, 4, 0, 0],
+            [23_103, 108, 16_456, 4, 0, 0, 0],
+            [20_821, 108, 18_738, 4, 7, 0, 0],
         )
     );
 }
@@ -1048,8 +1110,8 @@ fn put_agrees_with_the_reference_on_fields_of_children_4() {
         check_part(3, 4),
         counts_of(
             [4, 1371, 483],
-            [18_355, 158, 16_466, 0, 0, 0],
-            [17_488, 158, 17_333, 0, 0, 0],
+            [18_355, 158, 16_466, 0, 0, 0, 0],
+            [17_460, 158, 17_361, 0, 28, 0, 0],
         )
     );
 }
@@ -1157,8 +1219,8 @@ fn put_agrees_with_the_reference_where_its_two_searches_differ() {
         counts,
         counts_of(
             [0, 768, 0],
-            [3357, 0, 2723, 0, 59, 0],
-            [3357, 0, 2723, 0, 59, 0]
+            [3357, 0, 2723, 0, 0, 59, 0],
+            [3357, 0, 2723, 0, 0, 59, 0]
         )
     );
 }
