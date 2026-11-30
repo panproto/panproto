@@ -454,24 +454,27 @@ mod tests {
 
     #[test]
     fn a_rename_of_a_key_that_is_only_a_child_writes_nothing() {
-        assert!(over(&[renamed("k", "n")], &[("n", 0)]).is_empty());
-        assert!(
+        assert_eq!(
+            over(&[renamed("k", "n")], &[("n", 0)]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
             over(
                 &[computed("m", "m + 1", Some("m - 1")), renamed("k", "n")],
                 &[("n", 0), ("m", 2)]
-            )
-            .is_empty()
+            ),
+            Vec::<String>::new()
         );
     }
 
     #[test]
     fn a_default_writes_only_over_a_key_not_yet_a_field() {
-        assert!(
+        assert_eq!(
             over(
                 &[computed("n", "n + 1", Some("n - 1")), added("n", 7)],
                 &[("n", 1)]
-            )
-            .is_empty()
+            ),
+            Vec::<String>::new()
         );
         assert_eq!(over(&[added("n", 7)], &[("n", 7)]), ["n"]);
     }
@@ -479,7 +482,7 @@ mod tests {
     #[test]
     fn a_guard_an_unshadowed_child_decides_is_followed_one_way() {
         let program = [guarded("m > 100", vec![computed("n", "m", None)])];
-        assert!(over(&program, &[("n", 3), ("m", 1)]).is_empty());
+        assert_eq!(over(&program, &[("n", 3), ("m", 1)]), Vec::<String>::new());
         assert_eq!(over(&program, &[("n", 200), ("m", 200)]), ["n"]);
     }
 
@@ -492,7 +495,7 @@ mod tests {
             renamed("a", "b"),
             computed("a", "a * 3", Some("a / 3")),
         ];
-        assert!(over(&program, &[("a", 3), ("b", 2)]).is_empty());
+        assert_eq!(over(&program, &[("a", 3), ("b", 2)]), Vec::<String>::new());
     }
 
     #[test]
@@ -503,7 +506,7 @@ mod tests {
             computed("b", "b + 1", Some("b - 1")),
             renamed("a", "b"),
         ];
-        assert!(over(&program, &[("a", 1), ("b", 3)]).is_empty());
+        assert_eq!(over(&program, &[("a", 1), ("b", 3)]), Vec::<String>::new());
     }
 
     #[test]
@@ -513,7 +516,7 @@ mod tests {
             renamed("a", "b"),
             computed("b", "b + 1", Some("b - 1")),
         ];
-        assert!(over(&program, &[("a", 1), ("b", 3)]).is_empty());
+        assert_eq!(over(&program, &[("a", 1), ("b", 3)]), Vec::<String>::new());
     }
 
     #[test]
