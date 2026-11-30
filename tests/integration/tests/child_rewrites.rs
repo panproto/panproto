@@ -978,13 +978,17 @@ fn as_0_78_0_took_it(view: &WInstance, complement: &Complement) -> Complement {
 
 /// The operations of the programs below, by name.
 fn earlier_operations() -> Vec<(&'static str, Json)> {
-    let compute = |key: &str, to: &str, from: Option<&str>| match from {
-        Some(from) => serde_json::json!({"compute": key, "to": to, "from": from}),
-        None => serde_json::json!({"compute": key, "to": to}),
+    let compute = |key: &str, to: &str, from: Option<&str>| {
+        from.map_or_else(
+            || serde_json::json!({"compute": key, "to": to}),
+            |from| serde_json::json!({"compute": key, "to": to, "from": from}),
+        )
     };
-    let rewrite = |key: &str, to: &str, from: Option<&str>| match from {
-        Some(from) => serde_json::json!({"rewrite": key, "to": to, "from": from}),
-        None => serde_json::json!({"rewrite": key, "to": to}),
+    let rewrite = |key: &str, to: &str, from: Option<&str>| {
+        from.map_or_else(
+            || serde_json::json!({"rewrite": key, "to": to}),
+            |from| serde_json::json!({"rewrite": key, "to": to, "from": from}),
+        )
     };
     vec![
         ("cf+1", compute("a", "a + 1", Some("a - 1"))),
@@ -1010,27 +1014,10 @@ fn earlier_operations() -> Vec<(&'static str, Json)> {
     ]
 }
 
-/// Every program of two or three of the operations above, at least two of
-/// them computations or guards, at the root and at an item of a list, over
-/// three sources, each view put back unedited and edited at every integer of
-/// the record by 1, 2 and 7, through this release's complement and through
-/// the one 0.78.0 takes. Through either, put satisfies PutGet; through this
-/// release's it satisfies GetPut; through 0.78.0's it satisfies GetPut or
-/// refuses wherever every operation has an exact inverse, and fails it only
-/// for a rewrite without an inverse that maps several values to one, which
-/// the upgrading notes name.
-#[test]
-fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_operations() {
-    let operations = earlier_operations();
+/// Every sequence of two or three distinct operations, at least two of them
+/// computations or guards.
+fn programs_of_two_or_three(operations: &[(&'static str, Json)]) -> Vec<Vec<usize>> {
     let names: Vec<usize> = (0..operations.len()).collect();
-    let records = [
-        serde_json::json!({"a": 1, "b": 2, "c": 3}),
-        serde_json::json!({"a": -3, "b": 5, "c": 0}),
-        serde_json::json!({"a": 4, "b": 4, "c": 7}),
-    ];
-    let three = serde_json::json!({
-        "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
-    });
     let mut programs: Vec<Vec<usize>> = Vec::new();
     for first in &names {
         for second in &names {
@@ -1048,6 +1035,53 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
     let computed =
         |at: &usize| operations[*at].0.starts_with("cf") || operations[*at].0.starts_with('g');
     programs.retain(|program| program.iter().filter(|at| computed(at)).count() >= 2);
+    programs
+}
+
+/// The view as shown, then edited at every integer of the record (the first
+/// item's, for a list) by 1, 2 and 7.
+fn unedited_and_edited(shown: Json, item: bool) -> Vec<Json> {
+    let mut views = vec![shown.clone()];
+    let first = if item { &shown["items"][0] } else { &shown };
+    for (key, value) in first.as_object().unwrap() {
+        let Some(value) = value.as_i64() else {
+            continue;
+        };
+        for by in [1, 2, 7] {
+            let mut edited = shown.clone();
+            let at = if item {
+                &mut edited["items"][0]
+            } else {
+                &mut edited
+            };
+            at[key] = serde_json::json!(value + by);
+            views.push(edited);
+        }
+    }
+    views
+}
+
+/// Every program of two or three of the operations above, at least two of
+/// them computations or guards, at the root and at an item of a list, over
+/// three sources, each view put back unedited and edited at every integer of
+/// the record by 1, 2 and 7, through this release's complement and through
+/// the one 0.78.0 takes. Through either, put satisfies `PutGet`; through this
+/// release's it satisfies `GetPut`; through 0.78.0's it satisfies `GetPut` or
+/// refuses wherever every operation has an exact inverse, and fails it only
+/// for a rewrite without an inverse that maps several values to one, which
+/// the upgrading notes name.
+#[test]
+fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_operations() {
+    let operations = earlier_operations();
+    let records = [
+        serde_json::json!({"a": 1, "b": 2, "c": 3}),
+        serde_json::json!({"a": -3, "b": 5, "c": 0}),
+        serde_json::json!({"a": 4, "b": 4, "c": 7}),
+    ];
+    let three = serde_json::json!({
+        "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
+    });
+    let programs = programs_of_two_or_three(&operations);
     let mut failures = Vec::new();
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     for program in &programs {
@@ -1080,24 +1114,7 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
                     continue;
                 };
                 let earlier = as_0_78_0_took_it(&view, &complement);
-                let shown = case.write(&view);
-                let mut views = vec![shown.clone()];
-                let first = if item { &shown["items"][0] } else { &shown };
-                for (key, value) in first.as_object().unwrap() {
-                    let Some(value) = value.as_i64() else {
-                        continue;
-                    };
-                    for by in [1, 2, 7] {
-                        let mut edited = shown.clone();
-                        let at = if item {
-                            &mut edited["items"][0]
-                        } else {
-                            &mut edited
-                        };
-                        at[key] = serde_json::json!(value + by);
-                        views.push(edited);
-                    }
-                }
+                let views = unedited_and_edited(case.write(&view), item);
                 for (index, put_view) in views.iter().enumerate() {
                     for (through, used) in [("this release", &complement), ("0.78.0", &earlier)] {
                         *counts.entry("puts").or_default() += 1;
