@@ -391,6 +391,11 @@ pub struct ChildComplement {
     /// The source content of the children that put cannot give back without
     /// it.
     pub recorded: BTreeMap<String, Content>,
+    /// The keys of the children that a computation, a default or a rename may
+    /// write a field over and that none shadows: the view shows their own
+    /// content, and the entry says the complement was taken with the clause
+    /// that records the shadowed ones.
+    pub unshadowed: BTreeSet<String>,
 }
 
 /// Definition: get.
@@ -402,11 +407,13 @@ pub struct ChildComplement {
 ///
 /// 1. the view's child holds another content;
 /// 2. the record's own fields hold the field, which a serialization presents
-///    on the child, or a computation, a default or a rename of the program
-///    may write it; or
+///    on the child; or
 /// 3. a rewrite ran on the field, and the value the view shows there,
 ///    carried back through the inverses of the operations that made it, is
 ///    another value, or one of the inverses is not defined.
+///
+/// A child under a key that a computation, a default or a rename may write,
+/// and recorded by none of these, is listed as unshadowed.
 ///
 /// `None` outside the domain: the source holds a field of its own, or an
 /// operation does not evaluate.
@@ -428,13 +435,15 @@ pub fn child_get(program: &[Operation], source: &Record) -> Option<(Record, Chil
         let outcome = &outcomes[key];
         let another = view.children[key] != *content;
         let ran = state.rewritten.contains(key);
-        let shadowed = outcome.left == Left::OnRecord || over.contains(key);
+        let shadowed = outcome.left == Left::OnRecord;
         let lost = ran
             && outcome.left == Left::OnChild
             && carried_back(&outcome.by, key, &view)
                 .is_none_or(|(value, defined)| !defined || Some(value) != view.shown(key));
         if another || shadowed || lost {
             complement.recorded.insert(key.clone(), content.clone());
+        } else if over.contains(key) {
+            complement.unshadowed.insert(key.clone());
         }
     }
     Some((view, complement))
@@ -972,6 +981,7 @@ fn unrecorded_written_over(
             && !searched.contains(key)
             && !view.own.contains_key(key)
             && !complement.recorded.contains_key(key)
+            && !complement.unshadowed.contains(key)
     })
 }
 

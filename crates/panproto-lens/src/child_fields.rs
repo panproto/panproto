@@ -208,33 +208,39 @@ pub fn record(
     }
 }
 
-/// Record the source content of each child that a field of its parent may
-/// shadow: a childless child, the only one of its column, of a node whose own
-/// fields in `view` hold that column, or whose program may write a field of
-/// that column by a computation, a default or a rename
-/// (`asymmetric::written_over_keys`), columns read off `view`, the child
-/// being the source's child of that node. A serialization presents the parent's field on the child, so
-/// put needs the child's own content from the complement, and where the
-/// program may write the field and did not, the record tells put that the
-/// child shows its own content. A child already recorded, and one with a
-/// discriminator and no value, are left as they are.
+/// Record the source content of each child that a field of its parent in
+/// `view` shadows: a childless child, the only one of its column, of a node
+/// whose own fields hold that column, the child being the source's child of
+/// that node. A serialization presents the parent's field on the child, so
+/// put needs the child's own content from the complement.
+///
+/// A child under a key that the parent's program may write a field of by a
+/// computation, a default or a rename (`asymmetric::written_over_keys`), and
+/// that no field shadows, has the source edge of its arc recorded
+/// (`arc_edges`) and its content left unrecorded: the view shows the child's
+/// own content there, and the entry, which put reads back as the arc's edge
+/// in any case, tells put that the complement was taken with this clause. A
+/// child already recorded, and one with a discriminator and no value, are
+/// left as they are.
 pub fn record_shadowed(
     lens: &Lens,
     source: &WInstance,
     view: &WInstance,
     original_values: &mut HashMap<u32, Option<FieldPresence>>,
     original_extra_fields: &mut HashMap<u32, HashMap<String, Value>>,
+    arc_edges: &mut HashMap<(u32, u32), Edge>,
 ) {
     let arcs = Arcs::new(view);
     let source_arcs = Arcs::new(source);
     for (&parent, node) in &view.nodes {
-        let mut keys: BTreeSet<&str> = node.extra_fields.keys().map(String::as_str).collect();
+        let shadowing: BTreeSet<&str> = node.extra_fields.keys().map(String::as_str).collect();
         let written = source
             .nodes
             .get(&parent)
             .map_or_else(BTreeSet::new, |before| {
                 asymmetric::written_over_keys(&lens.compiled.value_transforms(&before.anchor))
             });
+        let mut keys = shadowing.clone();
         keys.extend(written.iter().map(String::as_str));
         for key in keys {
             let mut named = arcs
@@ -247,15 +253,24 @@ pub fn record_shadowed(
             let sourced = source_arcs
                 .below(parent)
                 .iter()
-                .any(|(below, _)| *below == child);
+                .find(|(below, _)| *below == child)
+                .map(|(_, edge)| *edge);
             let Some(before) = source.nodes.get(&child) else {
                 continue;
             };
-            if !sourced
-                || !arcs.below(child).is_empty()
+            let Some(sourced) = sourced else {
+                continue;
+            };
+            if !arcs.below(child).is_empty()
                 || original_values.contains_key(&child)
                 || (before.value.is_none() && before.discriminator.is_some())
             {
+                continue;
+            }
+            if !shadowing.contains(key) {
+                arc_edges
+                    .entry((parent, child))
+                    .or_insert_with(|| sourced.clone());
                 continue;
             }
             original_values.insert(child, before.value.clone());

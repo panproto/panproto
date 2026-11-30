@@ -643,15 +643,16 @@ pub(crate) fn get_with_identity(
         &mut original_values,
         &mut original_extra_fields,
     );
+
+    let mut arc_edges = undetermined_arc_edges(lens, instance, &view);
     crate::child_fields::record_shadowed(
         lens,
         instance,
         &view,
         &mut original_values,
         &mut original_extra_fields,
+        &mut arc_edges,
     );
-
-    let arc_edges = undetermined_arc_edges(lens, instance, &view);
 
     // The source anchor of every surviving node the remap's inverse would
     // not recover: a node whose view anchor has several preimages, or a
@@ -1176,10 +1177,11 @@ pub(crate) fn written_over_keys(transforms: &[panproto_inst::FieldTransform]) ->
 /// no coordinate's (put searches those), where the view holds the key on the
 /// child alone and `complement` records nothing of the child.
 ///
-/// Get records every such child (`child_fields::record_shadowed`), so a
-/// complement without the record is one taken before that clause: the child
-/// may show the field the program wrote over it, and the view does not give
-/// the child's own content.
+/// Get records such a child (`child_fields::record_shadowed`), its content
+/// where a field shadows it and the edge of its arc where none does, so a
+/// complement with neither is one taken before that clause: the child may
+/// show the field the program wrote over it, and the view does not give the
+/// child's own content.
 fn unrecorded_written_over(
     lens: &Lens,
     view: &WInstance,
@@ -1228,6 +1230,7 @@ fn unrecorded_written_over(
             if children.contains_key(&child)
                 || complement.original_parent.get(&child) != Some(&id)
                 || complement.original_values.contains_key(&child)
+                || complement.arc_edges.contains_key(&(id, child))
                 || (child_node.value.is_none() && child_node.discriminator.is_some())
             {
                 continue;

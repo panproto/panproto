@@ -815,7 +815,8 @@ fn check_program(
 }
 
 /// The complement of the same source without the records of children whose
-/// content the view holds, as releases up to 0.78.0 took it.
+/// content the view holds, nor the entries of unshadowed children, as
+/// releases up to 0.78.0 took it.
 fn earlier(
     complement: &Complement,
     reference: &ChildComplement,
@@ -824,6 +825,11 @@ fn earlier(
     ids: &BTreeMap<String, u32>,
 ) -> (Complement, ChildComplement) {
     let (mut complement, mut reference) = (complement.clone(), reference.clone());
+    for key in std::mem::take(&mut reference.unshadowed) {
+        complement
+            .arc_edges
+            .retain(|(_, child), _| *child != ids[key.as_str()]);
+    }
     for (key, content) in &source.children {
         if view.children.get(key) == Some(content) && reference.recorded.remove(key).is_some() {
             complement.original_values.remove(&ids[key]);
@@ -1006,7 +1012,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_1() {
         check_part(0, 4),
         counts_of(
             [2, 1450, 701],
-            [21_257, 77, 15_678, 0, 0, 0],
+            [21_254, 77, 15_681, 0, 0, 0],
             [19_200, 77, 17_735, 534, 0, 0],
         )
     );
@@ -1018,7 +1024,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_2() {
         check_part(1, 4),
         counts_of(
             [15, 1178, 577],
-            [18_286, 87, 11_136, 4, 0, 0],
+            [18_281, 87, 11_141, 4, 0, 0],
             [17_504, 87, 11_918, 47, 0, 0],
         )
     );
@@ -1030,7 +1036,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_3() {
         check_part(2, 4),
         counts_of(
             [3, 1384, 479],
-            [23_097, 108, 16_462, 4, 0, 0],
+            [23_103, 108, 16_456, 4, 0, 0],
             [20_307, 108, 19_252, 525, 0, 0],
         )
     );
@@ -1042,7 +1048,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_4() {
         check_part(3, 4),
         counts_of(
             [4, 1371, 483],
-            [18_359, 158, 16_462, 0, 0, 0],
+            [18_355, 158, 16_466, 0, 0, 0],
             [17_419, 158, 17_402, 69, 0, 0],
         )
     );
