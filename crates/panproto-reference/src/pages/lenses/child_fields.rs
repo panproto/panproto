@@ -938,6 +938,68 @@ pub fn child_put(
     view: &Record,
     complement: &ChildComplement,
 ) -> Option<Record> {
+    given_back(program, view, complement)
+        .and_then(|view| child_put_as_held(program, &view, complement))
+        .or_else(|| child_put_as_held(program, view, complement))
+}
+
+/// Definition: `view` with each child given back that a field of the
+/// record shadows in a serialization: a child the complement records, under
+/// a key the program writes by a computation, a default or a rename and
+/// does not rewrite, which the record does not hold itself. The record
+/// takes the value the child shows and the child its recorded content.
+/// `None` where there is none.
+fn given_back(
+    program: &[Operation],
+    view: &Record,
+    complement: &ChildComplement,
+) -> Option<Record> {
+    let searched = rewritable(program);
+    let mut over = BTreeSet::new();
+    written_over(program, &mut over);
+    let mut back = view.clone();
+    let mut any = false;
+    for (key, content) in &view.children {
+        let Some(recorded) = complement.recorded.get(key) else {
+            continue;
+        };
+        if view.own.contains_key(key) || searched.contains(key) || !over.contains(key) {
+            continue;
+        }
+        back.own.insert(key.clone(), content.shown());
+        back.children.insert(key.clone(), recorded.clone());
+        any = true;
+    }
+    any.then_some(back)
+}
+
+/// The keys a computation, a default or a rename of `program` writes, in
+/// any branch.
+fn written_over(program: &[Operation], keys: &mut BTreeSet<String>) {
+    for operation in program {
+        match operation {
+            Operation::Compute { key, .. } | Operation::Add(key, _) => {
+                keys.insert(key.clone());
+            }
+            Operation::Rename { to, .. } => {
+                keys.insert(to.clone());
+            }
+            Operation::Case(branches) => {
+                for (_, _, operations) in branches {
+                    written_over(operations, keys);
+                }
+            }
+            Operation::Rewrite { .. } | Operation::Drop(_) | Operation::Keep(_) => {}
+        }
+    }
+}
+
+/// Put of `view` as it holds its fields: [`child_put`] after giving back.
+fn child_put_as_held(
+    program: &[Operation],
+    view: &Record,
+    complement: &ChildComplement,
+) -> Option<Record> {
     let put = Put::new(program, view, complement);
     let base = put.base();
     let tried = put.attempt(&base);
@@ -966,7 +1028,7 @@ pub fn child_put(
             return Some(tried.source);
         }
     }
-    child_put_together(program, view, complement)
+    together_as_held(program, view, complement)
 }
 
 /// Definition: put of a view searching every coordinate together: the
@@ -978,6 +1040,17 @@ pub fn child_put(
 /// Book anchors: `L-lenses-5`.
 #[must_use]
 pub fn child_put_together(
+    program: &[Operation],
+    view: &Record,
+    complement: &ChildComplement,
+) -> Option<Record> {
+    given_back(program, view, complement)
+        .and_then(|view| together_as_held(program, &view, complement))
+        .or_else(|| together_as_held(program, view, complement))
+}
+
+/// [`child_put_together`] of `view` as it holds its fields.
+fn together_as_held(
     program: &[Operation],
     view: &Record,
     complement: &ChildComplement,

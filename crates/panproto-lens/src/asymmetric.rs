@@ -787,6 +787,16 @@ pub(crate) fn put_with_identity(
     if matches!(status, IdentityStatus::Unbound) {
         unbound_provenance(view, complement)?;
     }
+    // A serialized view shows a field written over a source child on the
+    // child: read with the child's recorded content and the field on its
+    // parent first, as get shows it in memory, then as the view holds it.
+    let (given_back, any) = fold_children(lens, view, complement, true);
+    if any
+        && let Ok(source) = restored_source(lens, &given_back, complement)
+        && check_put_get_of(lens, &given_back, complement, &source).is_ok()
+    {
+        return Ok((source, status));
+    }
     match restored_source(lens, view, complement) {
         Ok(source) => {
             check_put_get_of(lens, view, complement, &source)?;
@@ -886,8 +896,23 @@ pub fn fold_computed_children_into_fields(
     view: &WInstance,
     complement: &Complement,
 ) -> WInstance {
+    fold_children(lens, view, complement, false).0
+}
+
+/// [`fold_computed_children_into_fields`], and, where `shadows` says so,
+/// with each source child that the complement records and that holds a
+/// field its parent's program writes over it (a computation, a default or a
+/// rename, not a field put searches) given back: the value it shows becomes
+/// the parent's field and the child takes its recorded content. The view,
+/// and whether a shadowed child was given back.
+fn fold_children(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    shadows: bool,
+) -> (WInstance, bool) {
     if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
-        return view.clone();
+        return (view.clone(), false);
     }
     let reverse_anchors = ReverseAnchors::new(&lens.compiled.vertex_remap);
     let source_arcs: HashSet<(u32, u32)> = complement.arc_order.iter().copied().collect();
@@ -947,7 +972,9 @@ pub fn fold_computed_children_into_fields(
                 if derived.contains(&key) {
                     folds.push((id, key, child, value));
                 }
-            } else if !searched.contains(&key)
+            } else if shadows
+                && !searched.contains(&key)
+                && runs_nothing(lens, &reverse_anchors, complement, child, child_node)
                 && complement.original_parent.get(&child) == Some(&id)
                 && let Some(held) = complement.original_values.get(&child)
             {
@@ -961,8 +988,9 @@ pub fn fold_computed_children_into_fields(
         }
     }
     if folds.is_empty() && shadowed.is_empty() {
-        return view.clone();
+        return (view.clone(), false);
     }
+    let gave_back = !shadowed.is_empty();
 
     let mut nodes = view.nodes.clone();
     for (parent, key, child, value, held, fields) in shadowed {
@@ -988,13 +1016,36 @@ pub fn fold_computed_children_into_fields(
         .filter(|(_, child, _)| !folded.contains(child))
         .cloned()
         .collect();
-    WInstance::new(
-        nodes,
-        arcs,
-        view.fans.clone(),
-        view.root,
-        view.schema_root.clone(),
+    (
+        WInstance::new(
+            nodes,
+            arcs,
+            view.fans.clone(),
+            view.root,
+            view.schema_root.clone(),
+        ),
+        gave_back,
     )
+}
+
+/// Whether no value transform runs at `child` itself, so that get leaves its
+/// own content as the source holds it and a record of it is one get took of
+/// a child a field shadows.
+fn runs_nothing(
+    lens: &Lens,
+    reverse_anchors: &ReverseAnchors,
+    complement: &Complement,
+    child: u32,
+    node: &Node,
+) -> bool {
+    let anchor = match complement.original_anchors.get(&child) {
+        Some(anchor) => anchor,
+        None => match reverse_anchors.source_anchor(&node.anchor) {
+            Ok(anchor) => anchor,
+            Err(_) => return false,
+        },
+    };
+    lens.compiled.value_transforms(anchor).is_empty()
 }
 
 /// A field a serialized view presents on the source child it shadows: the
@@ -5004,9 +5055,11 @@ mod tests {
                 .f
                 .map_or_else(|| view.nodes[&0].extra_fields["f"].clone(), Value::Int);
             // A serialized view shows the output on `f`'s child, shadowing that
-            // child's own value, so the child takes the shown output; in memory
-            // the child keeps its source value.
-            let expected_f_child = |source_child: &Node| {
+            // child's own value. Tree get records the child, so tree put gives
+            // it back in both shapes; the graph engine keeps the output on the
+            // node, and a serialized graph view's child takes the shown output.
+            let expected_f_child = |source_child: &Node| source_child.value.clone();
+            let expected_graph_f_child = |source_child: &Node| {
                 if edit.serialized {
                     Some(FieldPresence::Present(shown.clone()))
                 } else {
@@ -5068,7 +5121,7 @@ mod tests {
                 ));
                 assert_eq!(
                     restored.node(1).unwrap().value,
-                    expected_f_child(source.node(1).unwrap())
+                    expected_graph_f_child(source.node(1).unwrap())
                 );
                 let (again, _) = crate::graph_lens::get(lens, &restored).unwrap();
                 assert_eq!(again.node(0).unwrap().extra_fields.get("f"), Some(&shown));
