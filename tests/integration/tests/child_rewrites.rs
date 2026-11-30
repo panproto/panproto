@@ -16,10 +16,7 @@ use panproto_core::inst::{
     CaseBranch, CompiledMigration, FieldTransform, PutDomainError, Value, WInstance, parse_json,
     to_json,
 };
-use panproto_core::lens::{
-    self, Complement, Lens, align_view_to_complement, check_get_put, check_put_get,
-    fold_computed_children_into_fields, get, put,
-};
+use panproto_core::lens::{self, Complement, Lens, check_get_put, check_put_get, get, put};
 use panproto_core::schema::{Protocol, Schema};
 use serde_json::Value as Json;
 
@@ -191,11 +188,49 @@ impl Case {
         self.read(&self.json["source"])
     }
 
-    /// Put a JSON view, as every serialized entry point does.
+    /// Put a JSON view, as every serialized entry point does: through
+    /// [`lens::gate::put_serialized`], which each of them calls.
     fn put_json(&self, view: &Json, complement: &Complement) -> Result<Json, lens::LensError> {
-        let aligned = align_view_to_complement(&self.lens, &self.read(view), complement)?;
-        let folded = fold_computed_children_into_fields(&self.lens, &aligned, complement);
-        Ok(self.write(&put(&self.lens, &folded, complement)?))
+        lens::gate::put_serialized(&self.lens, &self.protocol, view, complement).map_err(|error| {
+            match error {
+                lens::gate::SerializedPutError::Lens(error) => error,
+                other => lens::LensError::ComplementMismatch {
+                    detail: other.to_string(),
+                },
+            }
+        })
+    }
+
+    /// A case of the seventh review's fixture: its programs are the
+    /// operations themselves, as `serde` writes them.
+    fn raw(json: Json) -> Self {
+        let mut case = Self::new(serde_json::json!({
+            "name": json["name"], "properties": json["properties"], "defs": json["defs"],
+            "programs": {}, "source": json["source"], "view": json["view"],
+        }));
+        case.lens.compiled.field_transforms = json["programs"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(anchor, transforms)| {
+                (
+                    Name::from(anchor.as_str()),
+                    serde_json::from_value::<Vec<FieldTransform>>(transforms.clone()).unwrap(),
+                )
+            })
+            .collect();
+        case.json = json;
+        case
+    }
+
+    /// The complement recorded in the case under `key`, bound to this lens.
+    fn stored_complement(&self, key: &str) -> Complement {
+        let mut complement: Complement = serde_json::from_value(self.json[key].clone()).unwrap();
+        complement.identity = Some(
+            self.lens
+                .identity(panproto_core::inst::ComplementShape::WType),
+        );
+        complement
     }
 
     /// The complement release 0.78.0 took of the source, bound to this lens.
@@ -1299,4 +1334,350 @@ fn complements_0_78_0_took_put_back_every_source_they_determine_and_refuse_the_o
             ("edits refused", 93),
         ])
     );
+}
+
+/// The seventh review's rows: a complement taken by 0.78.0 or by this
+/// release, the unedited view, and a second source the view and complement
+/// share where one exists in a box of values around the source (a key moved
+/// by up to 12 or removed, or two keys moved by up to 6). Put of the
+/// serialized unedited view gives back the source where no second source
+/// exists; where one does, no put can give back both, and put refuses unless
+/// the second source differs in more than one child, which the gate's probe
+/// does not see. Every edit put back satisfies `PutGet` as read back.
+#[test]
+fn the_seventh_reviews_rows_put_back_their_source_or_refuse_where_another_shares_it() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/child_rewrites/review_seventh.json"
+    );
+    let rows: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for row in rows {
+        let case = Case::raw(row.clone());
+        let name = text(&row["name"]);
+        let complement = case.stored_complement("complement");
+        let found = case.put_json(&row["view"], &complement);
+        let label = match (&found, row["second_source"].is_null()) {
+            (Ok(found), true) if *found == row["source"] => "no second source, source given back",
+            (Ok(found), true) => {
+                failures.push(format!("{name}: put {found}, not the source"));
+                "no second source, another source given"
+            }
+            (Err(error), true) => {
+                failures.push(format!("{name}: refused as {error}"));
+                "no second source, refused"
+            }
+            (Err(_), false) => "a second source, refused",
+            (Ok(_), false) => "a second source more than one child away, put back",
+        };
+        *counts.entry(label).or_default() += 1;
+        for edited in row["views"].as_array().unwrap() {
+            match case.put_json(edited, &complement) {
+                Ok(found) => {
+                    let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+                    if case.write(&again) != *edited {
+                        failures.push(format!(
+                            "{name} at {edited}: put {found}, which shows {}",
+                            case.write(&again)
+                        ));
+                    }
+                    *counts.entry("edits put back").or_default() += 1;
+                }
+                Err(_) => *counts.entry("edits refused").or_default() += 1,
+            }
+        }
+    }
+    report(&failures);
+    assert_eq!(counts, std::collections::BTreeMap::new());
+}
+
+/// Every source of the cases, of the 0.78.0 fixture and of the program
+/// sweep, with the view and complement `get` takes of it.
+fn corpus() -> Vec<(String, Case, WInstance)> {
+    let mut corpus = Vec::new();
+    for case in Case::all() {
+        let source = case.source();
+        corpus.push((case.name().to_owned(), case, source));
+    }
+    for json in complements_0_78_0() {
+        let case = Case::new(json);
+        let source = case.source();
+        corpus.push((case.name().to_owned(), case, source));
+    }
+    let operations = earlier_operations();
+    let records = [
+        serde_json::json!({"a": 1, "b": 2, "c": 3}),
+        serde_json::json!({"a": -3, "b": 5, "c": 0}),
+        serde_json::json!({"a": 4, "b": 4, "c": 7}),
+        serde_json::json!({"a": 2, "b": 9}),
+    ];
+    let three = serde_json::json!({
+        "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
+    });
+    for program in programs_of_one_to_three(&operations) {
+        let transforms: Vec<Json> = program.iter().map(|at| operations[*at].1.clone()).collect();
+        let names: Vec<&str> = program.iter().map(|at| operations[*at].0).collect();
+        for record in &records {
+            let case = Case::new(serde_json::json!({
+                "name": format!("{names:?} over {record}"), "at": ROOT, "properties": three,
+                "transforms": transforms, "source": record,
+            }));
+            let source = case.source();
+            corpus.push((case.name().to_owned(), case, source));
+        }
+    }
+    corpus
+}
+
+/// The restoration lemma, the one proof obligation on `get`: for every
+/// source `get` takes a view and complement of, the source put restores
+/// from them reading the view as it holds it has a `get` that gives back
+/// both. With the gate, this is what makes put give back every source no
+/// other shares its view and complement with.
+#[test]
+fn the_restoration_lemma_holds_for_every_source_of_the_corpus() {
+    let mut failures = Vec::new();
+    let mut held = 0;
+    for (name, case, source) in corpus() {
+        let Ok((view, complement)) = get(&case.lens, &source) else {
+            continue;
+        };
+        match lens::gate::restore_as_held(&case.lens, &view, &complement)
+            .and_then(|restored| get(&case.lens, &restored).map(|got| (restored, got)))
+        {
+            Ok((restored, (again, taken))) => {
+                if case.write(&again) != case.write(&view)
+                    || !lens::gate::gives_back(&complement, &again, &taken)
+                {
+                    failures.push(format!(
+                        "{name}: restored {}, whose get does not give back the view and complement",
+                        case.write(&restored)
+                    ));
+                } else {
+                    held += 1;
+                }
+            }
+            Err(error) => failures.push(format!("{name}: no source restored: {error}")),
+        }
+    }
+    report(&failures);
+    assert_eq!(held, 0);
+}
+
+/// `GetPut` through this release's complement, on every route: put of the
+/// unedited view of every source of the corpus, in memory and serialized,
+/// gives back the source. A source put does not give back is one whose view
+/// the gate treats as edited because the generator never proposed the
+/// source; there are none.
+#[test]
+fn put_gives_back_every_source_of_the_corpus_on_every_route() {
+    let mut failures = Vec::new();
+    let mut given_back = 0;
+    for (name, case, source) in corpus() {
+        let Ok((view, complement)) = get(&case.lens, &source) else {
+            continue;
+        };
+        let expected = case.write(&source);
+        let routes = [
+            (
+                "in memory",
+                put(&case.lens, &view, &complement).map(|found| case.write(&found)),
+            ),
+            ("serialized", case.put_json(&case.write(&view), &complement)),
+        ];
+        for (route, found) in routes {
+            match found {
+                Ok(found) if found == expected => given_back += 1,
+                Ok(found) => failures.push(format!("{name} {route}: put {found}")),
+                Err(error) => failures.push(format!("{name} {route}: refused as {error}")),
+            }
+        }
+    }
+    report(&failures);
+    assert_eq!(given_back, 0);
+}
+
+/// Faults injected into every candidate put proposes, on every tree route:
+/// a route returns a source only where `get` of it, as the route hands it
+/// back, shows the view the route was given.
+#[test]
+fn every_tree_route_ends_with_the_gate_under_injected_faults() {
+    use lens::fault::{Fault, faults, with_fault};
+    let injected: [(&str, Fault); 3] = [
+        ("moved integer", faults::moved_integer),
+        ("added field", faults::added_field),
+        ("dropped child", faults::dropped_child),
+    ];
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for (name, case, source) in corpus().into_iter().step_by(7) {
+        let Ok((view, complement)) = get(&case.lens, &source) else {
+            continue;
+        };
+        let shown = case.write(&view);
+        for (fault, corrupt) in injected {
+            let in_memory = with_fault(corrupt, || put(&case.lens, &view, &complement));
+            match in_memory {
+                Ok(found) => {
+                    let (again, _) = get(&case.lens, &found).unwrap();
+                    if case.write(&again) != shown {
+                        failures.push(format!(
+                            "{name}, {fault}, in memory: put {}",
+                            case.write(&found)
+                        ));
+                    }
+                    *counts
+                        .entry(format!("{fault}: in memory, put back"))
+                        .or_default() += 1;
+                }
+                Err(_) => {
+                    *counts
+                        .entry(format!("{fault}: in memory, refused"))
+                        .or_default() += 1
+                }
+            }
+            match with_fault(corrupt, || case.put_json(&shown, &complement)) {
+                Ok(found) => {
+                    let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+                    if case.write(&again) != shown {
+                        failures.push(format!("{name}, {fault}, serialized: put {found}"));
+                    }
+                    *counts
+                        .entry(format!("{fault}: serialized, put back"))
+                        .or_default() += 1;
+                }
+                Err(_) => {
+                    *counts
+                        .entry(format!("{fault}: serialized, refused"))
+                        .or_default() += 1
+                }
+            }
+        }
+    }
+    report(&failures);
+    assert_eq!(counts, std::collections::BTreeMap::new());
+}
+
+/// Programs and sources drawn at random from a fixed seed: up to four
+/// operations over the keys `a`, `b`, `c` and `k` (computations of a key
+/// from itself with an inverse or from another key, rewrites with and
+/// without an inverse, renames, defaults, drops and guards), over sources
+/// holding each key as a child, as a field of the record, as both, or not
+/// at all. For each, the restoration lemma, `GetPut` in memory and, where
+/// the record holds no field of its own, serialized, and `PutGet` of an edit
+/// of every integer the view shows, in memory and serialized.
+#[test]
+fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    const DRAWS: usize = 3000;
+    let keys = ["a", "b", "c", "k"];
+    let key = proptest::sample::select(keys.to_vec());
+    let operation = (0_u8..9, key.clone(), key.clone(), -3_i64..4, key.clone()).prop_map(
+        |(kind, at, other, by, guard)| {
+            let compute = |to: String, from: Option<String>| match from {
+                Some(from) => serde_json::json!({"compute": at, "to": to, "from": from}),
+                None => serde_json::json!({"compute": at, "to": to}),
+            };
+            match kind {
+                0 => compute(format!("{at} + {by}"), Some(format!("{at} - {by}"))),
+                1 => compute(format!("{other} + {by}"), None),
+                2 => compute(format!("{other} + 1"), Some(format!("{at} - 1"))),
+                3 => serde_json::json!({"rewrite": at, "to": format!("{at} * 2"), "from": format!("{at} / 2")}),
+                4 => serde_json::json!({"rewrite": at, "to": format!("{at} % 4")}),
+                5 => serde_json::json!({"rename": at, "as": other}),
+                6 => serde_json::json!({"add": at, "value": by}),
+                7 => serde_json::json!({"drop": at}),
+                _ => serde_json::json!({"case": [[format!("{guard} > {by}"), [compute(format!("{at} + 1"), Some(format!("{at} - 1")))]]]}),
+            }
+        },
+    );
+    // Each key: 0 absent, 1 a child, 2 a field of the record, 3 both.
+    let holding = proptest::collection::vec((0_u8..4, -5_i64..6), 4);
+    let draw = (proptest::collection::vec(operation, 1..5), holding);
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+    );
+    let four = serde_json::json!({
+        "a": {"type": "integer"}, "b": {"type": "integer"},
+        "c": {"type": "integer"}, "k": {"type": "integer"},
+    });
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for _ in 0..DRAWS {
+        let (transforms, holding) = draw.new_tree(&mut runner).unwrap().current();
+        let mut children = serde_json::Map::new();
+        let mut fields = std::collections::HashMap::new();
+        for (key, (how, value)) in keys.iter().zip(&holding) {
+            if how % 2 == 1 {
+                children.insert((*key).to_owned(), serde_json::json!(value));
+            }
+            if *how >= 2 {
+                fields.insert((*key).to_owned(), Value::Int(value + 10));
+            }
+        }
+        let case = Case::new(serde_json::json!({
+            "name": "drawn", "at": ROOT, "properties": four,
+            "transforms": transforms, "source": Json::Object(children),
+        }));
+        let mut source = case.source();
+        let root = source.root;
+        source.nodes.get_mut(&root).unwrap().extra_fields = fields.clone();
+        let what = || format!("{transforms:?} over {holding:?}");
+        let Ok((view, complement)) = get(&case.lens, &source) else {
+            *counts.entry("get refused").or_default() += 1;
+            continue;
+        };
+        *counts.entry("drawn").or_default() += 1;
+        match lens::gate::restore_as_held(&case.lens, &view, &complement)
+            .and_then(|restored| get(&case.lens, &restored))
+        {
+            Ok((again, taken))
+                if case.write(&again) == case.write(&view)
+                    && lens::gate::gives_back(&complement, &again, &taken) => {}
+            _ => failures.push(format!("restoration lemma: {}", what())),
+        }
+        match put(&case.lens, &view, &complement) {
+            Ok(found)
+                if found.nodes.len() == source.nodes.len()
+                    && case.write(&found) == case.write(&source)
+                    && found.nodes[&found.root].extra_fields == fields => {}
+            found => failures.push(format!(
+                "GetPut in memory: {}: {:?}",
+                what(),
+                found.map(|found| case.write(&found))
+            )),
+        }
+        if fields.is_empty() {
+            match case.put_json(&case.write(&view), &complement) {
+                Ok(found) if found == case.write(&source) => {}
+                found => failures.push(format!("GetPut serialized: {}: {found:?}", what())),
+            }
+        }
+        let shown = case.write(&view);
+        for (key, value) in shown.as_object().unwrap() {
+            let Some(value) = value.as_i64() else {
+                continue;
+            };
+            let mut edited = shown.clone();
+            edited[key] = serde_json::json!(value + 1);
+            if let Ok(found) = case.put_json(&edited, &complement) {
+                *counts.entry("serialized edits put back").or_default() += 1;
+                let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+                if case.write(&again) != edited {
+                    failures.push(format!(
+                        "PutGet serialized: {} at {edited}: {found}",
+                        what()
+                    ));
+                }
+            } else {
+                *counts.entry("serialized edits refused").or_default() += 1;
+            }
+        }
+    }
+    report(&failures);
+    assert_eq!(counts, std::collections::BTreeMap::new());
 }
