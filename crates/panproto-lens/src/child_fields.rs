@@ -1872,6 +1872,7 @@ impl<'a> Search<'a> {
         let mut worlds: HashMap<u32, World<'_>> = HashMap::new();
         let mut contents = base.contents.clone();
         let accepts = |_: &Tried<'a>| true;
+        let missed = self.missed(&all, base);
         for part in parts {
             let edited_here: BTreeSet<usize> = part
                 .iter()
@@ -1879,6 +1880,18 @@ impl<'a> Search<'a> {
                 .filter(|at| edited.contains(at))
                 .collect();
             if edited_here.is_empty() {
+                continue;
+            }
+            // A part whose coordinates the first source reproduces, each
+            // edited one at its first candidate, is accepted by the first
+            // round of its search, which tries that source.
+            let unmoved = part.iter().all(|at| !missed.contains(at))
+                && self
+                    .first_candidates(part, base, &edited_here)
+                    .iter()
+                    .zip(part)
+                    .all(|(first, &at)| first.same(&base.contents[at]));
+            if unmoved {
                 continue;
             }
             let parent = self.coordinates[part[0]].parent;

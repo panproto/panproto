@@ -935,7 +935,7 @@ fn a_guard_reading_children_by_a_computed_id_leaves_value_parts_in_their_subtree
     for (edits, admitted) in [(unedited, true), (reachable, true), (unreachable, false)] {
         let (restored, runs) = put_edits(&lens, &source, &edits);
         assert_eq!(restored.is_some(), admitted);
-        // 6,401, 23,202 and 12,822 node runs at 1600 items.
+        // 6,401, 19,202 and 12,818 node runs at 1600 items.
         assert!(runs <= 15 * items as usize, "{runs} node runs");
     }
 }
@@ -944,7 +944,7 @@ fn a_guard_reading_children_by_a_computed_id_leaves_value_parts_in_their_subtree
 /// group's fields through the list by id: the group is an ancestor whose run
 /// may depend on every record, so with every `n` reachably edited each
 /// record's part is searched on the whole tree, in runs quadratic in the
-/// number of records.
+/// number of records; with one edited, in runs linear in them.
 #[test]
 fn parts_below_an_ancestor_read_by_id_are_searched_in_runs_quadratic_in_the_records() {
     let mut runs_at = Vec::new();
@@ -989,18 +989,25 @@ fn parts_below_an_ancestor_read_by_id_are_searched_in_runs_quadratic_in_the_reco
             .collect();
         let (restored, runs) = put_edits(&lens, &source, &edits);
         assert!(restored.is_some());
-        // 61,608, 243,208 and 966,408 node runs at 100, 200 and 400 records.
+        // 31,208, 122,408 and 484,808 node runs at 100, 200 and 400 records.
         assert!(
-            runs <= 7 * (items as usize).pow(2),
+            runs <= 4 * (items as usize).pow(2),
             "{items} items: {runs} node runs"
         );
         runs_at.push(runs);
-        // The unedited view is the first source tried, admitted at once.
+        // The unedited view is the first source tried, admitted at once,
+        // and with one record edited only that record's part is searched.
         let (restored, runs) = put_edits(&lens, &source, &[]);
         assert!(restored.is_some());
         assert!(
             runs <= 8 * items as usize,
             "{items} items unedited: {runs} node runs"
+        );
+        let (restored, runs) = put_edits(&lens, &source, &edits[..1]);
+        assert!(restored.is_some());
+        assert!(
+            runs <= 16 * items as usize,
+            "{items} items, one edited: {runs} node runs"
         );
     }
     // Quadratic, not cubic: doubling the records at most quadruples the
