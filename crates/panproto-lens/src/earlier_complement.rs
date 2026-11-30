@@ -56,7 +56,7 @@ struct Way {
 /// fields `original`, may end with as a field not computed from that child
 /// alone. `None` where the program holds an operation this does not follow
 /// or its guards go more than [`MOST_WAYS`] ways.
-pub(crate) fn written_over_from_elsewhere(
+pub fn written_over_from_elsewhere(
     program: &[FieldTransform],
     original: &BTreeSet<String>,
     shown: &BTreeMap<String, Literal>,
@@ -446,10 +446,10 @@ mod tests {
     }
 
     fn over(program: &[FieldTransform], values: &[(&str, i64)]) -> Vec<String> {
-        written_over_from_elsewhere(program, &BTreeSet::new(), &shown(values))
-            .unwrap()
-            .into_iter()
-            .collect()
+        written_over_from_elsewhere(program, &BTreeSet::new(), &shown(values)).map_or_else(
+            || vec!["not followed".to_owned()],
+            |over| over.into_iter().collect(),
+        )
     }
 
     #[test]

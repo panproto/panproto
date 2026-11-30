@@ -954,10 +954,12 @@ pub fn child_put(
 }
 
 /// Definition: put of `view` through a complement an earlier release may
-/// have taken, which records the record's fields before its program ran
+/// have taken.
+///
+/// Such a complement records the record's fields before its program ran
 /// where `written` says so, as it does exactly where the program wrote a
-/// field: [`child_put`], refusing where a field the program may have written
-/// over a child from elsewhere hides that child's own content.
+/// field. This is [`child_put`], refusing where a field the program may have
+/// written over a child from elsewhere hides that child's own content.
 ///
 /// `None` when put refuses the view.
 ///
