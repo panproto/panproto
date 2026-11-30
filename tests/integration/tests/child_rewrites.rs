@@ -284,7 +284,7 @@ fn a_view_through_json_puts_back_the_expected_source() {
             puts += 1;
         }
     }
-    assert_eq!(puts, 258);
+    assert_eq!(puts, 259);
     report(&failures);
 }
 
@@ -335,7 +335,7 @@ fn a_view_edited_in_memory_puts_back_the_expected_source() {
             );
         }
     }
-    assert_eq!((edited_in_memory, other), (196, 62));
+    assert_eq!((edited_in_memory, other), (197, 62));
     report(&failures);
 }
 
@@ -507,7 +507,7 @@ fn a_complement_taken_by_0_78_0_and_stored_puts_back_through_this_release() {
             }
         }
     }
-    assert_eq!((same, other), (56, 16));
+    assert_eq!((same, other), (56, 17));
     report(&failures);
 }
 
@@ -908,4 +908,39 @@ fn an_inverse_reading_another_element_by_id_is_evaluated_in_the_tree() {
             serde_json::json!({"t": 1, "items": [{"a": 6, "b": 2}, {"a": 3, "b": 4}]}),
         )],
     );
+}
+
+/// A complement release 0.78.0 took, stored and read back, puts the
+/// unedited view, in memory and through its serialization, back to the
+/// source or refuses it: a field written over a child of the source whose
+/// content that complement does not record is not put back as the child's.
+/// A case whose declared inverse is not an exact inverse comes back as the
+/// inverse gives it, as the upgrading notes say, and is left out.
+#[test]
+fn a_complement_taken_by_0_78_0_puts_the_unedited_view_back_or_refuses() {
+    let mut failures = Vec::new();
+    for case in Case::all() {
+        if case.json["inexact_inverse"] == true {
+            continue;
+        }
+        let stored = rmp_serde::to_vec(&case.recorded_complement()).unwrap();
+        let earlier: Complement = rmp_serde::from_slice(&stored).unwrap();
+        let (view, _) = get(&case.lens, &case.source()).unwrap();
+        let routes = [
+            put(&case.lens, &view, &earlier).map(|restored| case.write(&restored)),
+            case.put_json(&case.json["view"], &earlier),
+        ];
+        for (route, found) in ["in memory", "serialized"].iter().zip(routes) {
+            if let Ok(found) = found
+                && found != case.json["source"]
+            {
+                failures.push(format!(
+                    "{} {route}: {found} for {}",
+                    case.name(),
+                    case.json["source"]
+                ));
+            }
+        }
+    }
+    report(&failures);
 }
