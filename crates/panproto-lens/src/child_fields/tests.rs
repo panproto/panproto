@@ -798,3 +798,214 @@ fn equal_contents_digest_alike_whatever_order_their_records_were_built_in() {
     assert!(forward.same(&backward));
     assert_eq!(super::digest(&[forward]), super::digest(&[backward]));
 }
+
+/// The guard of the reviewer's exposed shape: the children of a node named
+/// by a computed id, more than 100 of them.
+fn many_children_of_a_computed_id() -> Expr {
+    let children = op(
+        BuiltinOp::Children,
+        vec![op(
+            BuiltinOp::Sub,
+            vec![op(BuiltinOp::EdgeCount, vec![lit(0)]), lit(1)],
+        )],
+    );
+    op(
+        BuiltinOp::Gt,
+        vec![op(BuiltinOp::Length, vec![children]), lit(100)],
+    )
+}
+
+/// The program of the reviewer's exposed shape on `n` and `m`.
+fn exposed_program() -> Vec<FieldTransform> {
+    vec![
+        FieldTransform::Case {
+            branches: vec![panproto_inst::CaseBranch {
+                predicate: many_children_of_a_computed_id(),
+                transforms: invertible("n", 1),
+            }],
+        },
+        doubled("n"),
+        thousandths("m"),
+    ]
+}
+
+/// `list(items)` with every other record, from the first, holding a field
+/// of its own, which a graph builtin reaching the record returns.
+fn list_half_holding_fields(items: u32) -> (Schema, WInstance) {
+    let (schema, mut source) = list(items);
+    for item in (0..items).step_by(2) {
+        source
+            .nodes
+            .get_mut(&(3 * item + 1))
+            .unwrap()
+            .extra_fields
+            .insert("f".into(), Value::Int(i64::from(item)));
+    }
+    (schema, source)
+}
+
+/// Records half of which hold fields of their own, which a builtin sees,
+/// under guards reading by a literal id, by a computed id, the children of
+/// a computed id and the children of the list: the search by parts puts
+/// what the search of every coordinate together on the whole tree puts,
+/// edit by edit.
+#[test]
+fn parts_seen_and_unseen_by_builtins_put_what_the_whole_tree_search_puts() {
+    let items = 10;
+    let (schema, source) = list_half_holding_fields(items);
+    let mut compared = 0;
+    for read in by_id_reads() {
+        let branch = |test: Expr, count: usize| panproto_inst::CaseBranch {
+            predicate: op(BuiltinOp::And, vec![test, read.clone()]),
+            transforms: invertible("n", count),
+        };
+        let guarded = FieldTransform::Case {
+            branches: vec![
+                branch(
+                    op(
+                        BuiltinOp::Eq,
+                        vec![op(BuiltinOp::Mod, vec![var("m"), lit(2)]), lit(0)],
+                    ),
+                    2,
+                ),
+                branch(Expr::Lit(Literal::Bool(true)), 1),
+            ],
+        };
+        let lens = lens(schema.clone(), "r", vec![guarded, thousandths("m")]);
+        let mut moved = source.clone();
+        for item in 0..items {
+            moved.nodes.get_mut(&(3 * item + 2)).unwrap().value =
+                Some(FieldPresence::Present(Value::Int(i64::from(item) + 2)));
+        }
+        let (shown, _) = crate::get(&lens, &moved).unwrap();
+        for pattern in 0..27_u32 {
+            let edits: Vec<(u32, i64)> = (0_u32..)
+                .zip([0, 3, 4])
+                .filter_map(|(at, item)| {
+                    let n = 3 * item + 2;
+                    match pattern / 3_u32.pow(at) % 3 {
+                        0 => None,
+                        1 => match &shown.nodes[&n].value {
+                            Some(FieldPresence::Present(Value::Int(value))) => Some((n, *value)),
+                            _ => panic!("an integer n"),
+                        },
+                        _ => Some((n, 5001)),
+                    }
+                })
+                .collect();
+            let (apart, together) = put_both_ways(&lens, &source, &edits);
+            assert_eq!(
+                apart.as_ref().map(canonical),
+                together.as_ref().map(canonical),
+                "{edits:?}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 135);
+}
+
+/// Every record's guard reads the children of a node named by a computed
+/// id, the records' values only: no builtin sees a coordinate, so each part
+/// is searched in its record's subtree, and put of the unedited view, of
+/// every `n` reachably edited, and of every `n` edited out of reach takes
+/// runs linear in the list.
+#[test]
+fn a_guard_reading_children_by_a_computed_id_leaves_value_parts_in_their_subtrees() {
+    let items = 1600;
+    let (schema, source) = list(items);
+    let lens = lens(schema, "r", exposed_program());
+    let (shown, _) = crate::get(&lens, &source).unwrap();
+    let mut moved = source.clone();
+    for item in 0..items {
+        moved.nodes.get_mut(&(3 * item + 2)).unwrap().value =
+            Some(FieldPresence::Present(Value::Int(i64::from(item % 20) + 1)));
+    }
+    let (reached, _) = crate::get(&lens, &moved).unwrap();
+    let value_of = |tree: &WInstance, id: u32| match &tree.nodes[&id].value {
+        Some(FieldPresence::Present(Value::Int(value))) => *value,
+        _ => panic!("an integer n"),
+    };
+    let unedited: Vec<(u32, i64)> = Vec::new();
+    let reachable: Vec<(u32, i64)> = (0..items)
+        .map(|item| (3 * item + 2, value_of(&reached, 3 * item + 2)))
+        .collect();
+    let unreachable: Vec<(u32, i64)> = (0..items).map(|item| (3 * item + 2, 3)).collect();
+    let _ = value_of(&shown, 2);
+    for (edits, admitted) in [(unedited, true), (reachable, true), (unreachable, false)] {
+        let (restored, runs) = put_edits(&lens, &source, &edits);
+        assert_eq!(restored.is_some(), admitted);
+        // 6,401, 23,202 and 12,822 node runs at 1600 items.
+        assert!(runs <= 15 * items as usize, "{runs} node runs");
+    }
+}
+
+/// One group that rewrites its own `k`, of records whose guards read the
+/// group's fields through the list by id: the group is an ancestor whose run
+/// may depend on every record, so with every `n` reachably edited each
+/// record's part is searched on the whole tree, in runs quadratic in the
+/// number of records.
+#[test]
+fn parts_below_an_ancestor_read_by_id_are_searched_in_runs_quadratic_in_the_records() {
+    let mut runs_at = Vec::new();
+    for items in [100, 200, 400] {
+        let (schema, source, ns) = grouped(1, items);
+        let read = op(
+            BuiltinOp::Gt,
+            vec![
+                op(
+                    BuiltinOp::Length,
+                    vec![op(BuiltinOp::Children, vec![lit(0)])],
+                ),
+                lit(0),
+            ],
+        );
+        let guarded = FieldTransform::Case {
+            branches: vec![panproto_inst::CaseBranch {
+                predicate: read,
+                transforms: invertible("n", 1),
+            }],
+        };
+        let mut lens = lens(schema, "r", vec![guarded, thousandths("m")]);
+        lens.compiled
+            .field_transforms
+            .insert("g".into(), invertible("k", 1));
+        let mut moved = source.clone();
+        for &n in &ns {
+            let FieldPresence::Present(Value::Int(value)) = moved.nodes[&n].value.clone().unwrap()
+            else {
+                panic!("an integer n");
+            };
+            moved.nodes.get_mut(&n).unwrap().value =
+                Some(FieldPresence::Present(Value::Int(value + 3)));
+        }
+        let (reached, _) = crate::get(&lens, &moved).unwrap();
+        let edits: Vec<(u32, i64)> = ns
+            .iter()
+            .map(|&n| match &reached.nodes[&n].value {
+                Some(FieldPresence::Present(Value::Int(value))) => (n, *value),
+                _ => panic!("an integer n"),
+            })
+            .collect();
+        let (restored, runs) = put_edits(&lens, &source, &edits);
+        assert!(restored.is_some());
+        // 61,608, 243,208 and 966,408 node runs at 100, 200 and 400 records.
+        assert!(
+            runs <= 7 * (items as usize).pow(2),
+            "{items} items: {runs} node runs"
+        );
+        runs_at.push(runs);
+        // The unedited view is the first source tried, admitted at once.
+        let (restored, runs) = put_edits(&lens, &source, &[]);
+        assert!(restored.is_some());
+        assert!(
+            runs <= 8 * items as usize,
+            "{items} items unedited: {runs} node runs"
+        );
+    }
+    // Quadratic, not cubic: doubling the records at most quadruples the
+    // runs, with a margin.
+    for pair in runs_at.windows(2) {
+        assert!(pair[1] * 2 <= pair[0] * 9, "{runs_at:?}");
+    }
+}
