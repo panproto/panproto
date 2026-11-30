@@ -205,6 +205,52 @@ pub fn record(
     }
 }
 
+/// Record the source content of each child that a field of its parent in
+/// `view` shadows: a childless child, the only one of its column, of a node
+/// whose own fields hold that column, the child being the source's child of
+/// that node. A serialization presents the parent's field on the child, so
+/// put needs the child's own content from the complement. A child already
+/// recorded, and one with a discriminator and no value, are left as they
+/// are.
+pub fn record_shadowed(
+    source: &WInstance,
+    view: &WInstance,
+    original_values: &mut HashMap<u32, Option<FieldPresence>>,
+    original_extra_fields: &mut HashMap<u32, HashMap<String, Value>>,
+) {
+    let arcs = Arcs::new(view);
+    let source_arcs = Arcs::new(source);
+    for (&parent, node) in &view.nodes {
+        for key in node.extra_fields.keys() {
+            let mut named = arcs
+                .below(parent)
+                .iter()
+                .filter(|(child, edge)| *child != parent && column(edge) == key);
+            let (Some(&(child, _)), None) = (named.next(), named.next()) else {
+                continue;
+            };
+            let sourced = source_arcs
+                .below(parent)
+                .iter()
+                .any(|(below, edge)| *below == child && column(edge) == key);
+            let Some(before) = source.nodes.get(&child) else {
+                continue;
+            };
+            if !sourced
+                || !arcs.below(child).is_empty()
+                || original_values.contains_key(&child)
+                || (before.value.is_none() && before.discriminator.is_some())
+            {
+                continue;
+            }
+            original_values.insert(child, before.value.clone());
+            if before.value.is_none() {
+                original_extra_fields.insert(child, before.extra_fields.clone());
+            }
+        }
+    }
+}
+
 /// `view` with each field that a rewrite of `lens` may change and that the
 /// view holds on a child alone held where `again` holds it, when both show
 /// the same value there.
@@ -489,7 +535,7 @@ fn computes_from_itself(key: &str, expr: &panproto_expr::Expr) -> bool {
 /// The keys the `ApplyExpr` operations of `program` rewrite, in any branch,
 /// and the keys that computations with an inverse compute from themselves
 /// where every other operation that may write the key is one of these.
-fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
+pub(crate) fn rewritable_keys(program: &[FieldTransform], keys: &mut BTreeSet<String>) {
     let mut computed = BTreeSet::new();
     let mut written = BTreeSet::new();
     let mut every = false;

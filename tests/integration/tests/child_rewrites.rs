@@ -843,3 +843,42 @@ fn a_computation_after_one_without_an_inverse_is_carried_back_on_the_view() {
     }));
     check_puts(&case, &[]);
 }
+
+/// A field a computation or a rename writes over a child of the source holds
+/// the child's source value in the complement: the serialized view, which
+/// shows the field on the child, puts back the source.
+#[test]
+fn a_child_a_field_shadows_is_put_back_through_its_serialization() {
+    let three = serde_json::json!({
+        "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
+    });
+    let next = |key: &str| serde_json::json!({"compute": key, "to": format!("{key} + 1"), "from": format!("{key} - 1")});
+    for (name, transforms) in [
+        ("a from b", serde_json::json!([{"compute": "a", "to": "b"}])),
+        (
+            "a from b, inverted as if from a",
+            serde_json::json!([{"compute": "a", "to": "b + 1", "from": "a - 1"}]),
+        ),
+        (
+            "a from a and b",
+            serde_json::json!([{"compute": "a", "to": "a + b", "from": "a - b"}]),
+        ),
+        (
+            "a successor, then a from b",
+            serde_json::json!([next("a"), {"compute": "a", "to": "b + 1", "from": "a - 1"}]),
+        ),
+        (
+            "a successor, a renamed to b, b successor",
+            serde_json::json!([next("a"), {"rename": "a", "as": "b"}, next("b")]),
+        ),
+    ] {
+        let case = Case::new(serde_json::json!({
+            "name": name,
+            "at": ROOT,
+            "properties": three,
+            "transforms": transforms,
+            "source": {"a": 1, "b": 2, "c": 3},
+        }));
+        check_puts(&case, &[]);
+    }
+}

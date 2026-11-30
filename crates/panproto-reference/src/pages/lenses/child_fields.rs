@@ -401,8 +401,8 @@ pub struct ChildComplement {
 /// is recorded when
 ///
 /// 1. the view's child holds another content;
-/// 2. a rewrite, or a computation with an inverse from the field alone, ran
-///    on the field and its result is left among the record's own fields; or
+/// 2. the record's own fields hold the field, which a serialization presents
+///    on the child; or
 /// 3. a rewrite ran on the field, and the value the view shows there,
 ///    carried back through the inverses of the operations that made it, is
 ///    another value, or one of the inverses is not defined.
@@ -425,7 +425,7 @@ pub fn child_get(program: &[Operation], source: &Record) -> Option<(Record, Chil
         let outcome = &outcomes[key];
         let another = view.children[key] != *content;
         let ran = state.rewritten.contains(key);
-        let shadowed = ran && outcome.left == Left::OnRecord;
+        let shadowed = outcome.left == Left::OnRecord;
         let lost = ran
             && outcome.left == Left::OnChild
             && carried_back(&outcome.by, key, &view)

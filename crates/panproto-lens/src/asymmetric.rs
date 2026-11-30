@@ -643,6 +643,12 @@ pub(crate) fn get_with_identity(
         &mut original_values,
         &mut original_extra_fields,
     );
+    crate::child_fields::record_shadowed(
+        instance,
+        &view,
+        &mut original_values,
+        &mut original_extra_fields,
+    );
 
     let arc_edges = undetermined_arc_edges(lens, instance, &view);
 
@@ -898,6 +904,7 @@ pub fn fold_computed_children_into_fields(
     let mut ids: Vec<u32> = view.nodes.keys().copied().collect();
     ids.sort_unstable();
     let mut folds: Vec<(u32, String, u32, panproto_inst::value::Value)> = Vec::new();
+    let mut shadowed: Vec<Shadowed> = Vec::new();
     for id in ids {
         if complement.synthesized_nodes.contains(&id) {
             continue;
@@ -910,8 +917,13 @@ pub fn fold_computed_children_into_fields(
                 Err(_) => continue,
             },
         };
-        let mut keys = BTreeSet::new();
-        derived_cell_keys(&lens.compiled.value_transforms(anchor), &mut keys);
+        let program = lens.compiled.value_transforms(anchor);
+        let mut derived = BTreeSet::new();
+        derived_cell_keys(&program, &mut derived);
+        let mut keys = derived.clone();
+        renamed_keys(&program, &mut keys);
+        let mut searched = BTreeSet::new();
+        crate::child_fields::rewritable_keys(&program, &mut searched);
         for key in keys {
             if node.extra_fields.contains_key(&key) {
                 continue;
@@ -925,20 +937,43 @@ pub fn fold_computed_children_into_fields(
             let Some(child_node) = view.nodes.get(&child) else {
                 continue;
             };
-            let folds_here = !children.contains_key(&child)
+            let leaf = !children.contains_key(&child)
                 && !fanned.contains(&child)
-                && !source_arcs.contains(&(id, child))
                 && !complement.synthesized_nodes.contains(&child);
-            if folds_here && let Some(value) = presented_cell(child_node) {
-                folds.push((id, key, child, value));
+            let Some(value) = presented_cell(child_node).filter(|_| leaf) else {
+                continue;
+            };
+            if !source_arcs.contains(&(id, child)) {
+                if derived.contains(&key) {
+                    folds.push((id, key, child, value));
+                }
+            } else if !searched.contains(&key)
+                && complement.original_parent.get(&child) == Some(&id)
+                && let Some(held) = complement.original_values.get(&child)
+            {
+                let fields = complement
+                    .original_extra_fields
+                    .get(&child)
+                    .cloned()
+                    .unwrap_or_default();
+                shadowed.push((id, key, child, value, held.clone(), fields));
             }
         }
     }
-    if folds.is_empty() {
+    if folds.is_empty() && shadowed.is_empty() {
         return view.clone();
     }
 
     let mut nodes = view.nodes.clone();
+    for (parent, key, child, value, held, fields) in shadowed {
+        if let Some(node) = nodes.get_mut(&child) {
+            node.value = held;
+            node.extra_fields = fields;
+        }
+        if let Some(parent) = nodes.get_mut(&parent) {
+            parent.extra_fields.insert(key, value);
+        }
+    }
     let mut folded = HashSet::new();
     for (parent, key, child, value) in folds {
         nodes.remove(&child);
@@ -962,6 +997,18 @@ pub fn fold_computed_children_into_fields(
     )
 }
 
+/// A field a serialized view presents on the source child it shadows: the
+/// parent, the key, the child, the value shown, and the child's recorded
+/// value and fields.
+type Shadowed = (
+    u32,
+    String,
+    u32,
+    panproto_inst::value::Value,
+    Option<panproto_inst::value::FieldPresence>,
+    HashMap<String, panproto_inst::value::Value>,
+);
+
 /// The cell value a leaf child presents: its own scalar, or null, when it
 /// holds no fields; the record of its fields when it holds no value of its
 /// own. A serialized record read back at a vertex whose protocol classifies
@@ -975,6 +1022,35 @@ fn presented_cell(child: &Node) -> Option<panproto_inst::value::Value> {
         Some(FieldPresence::Null) if child.extra_fields.is_empty() => Some(Value::Null),
         None if !child.extra_fields.is_empty() => Some(Value::Unknown(child.extra_fields.clone())),
         _ => None,
+    }
+}
+
+/// The fields renames of `transforms` move a field to, in every case branch
+/// and under an empty path.
+fn renamed_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BTreeSet<String>) {
+    use panproto_inst::FieldTransform;
+
+    for transform in transforms {
+        match transform {
+            FieldTransform::RenameField { new_key, .. } => {
+                keys.insert(new_key.clone());
+            }
+            FieldTransform::PathTransform { path, inner } if path.is_empty() => {
+                renamed_keys(std::slice::from_ref(inner), keys);
+            }
+            FieldTransform::Case { branches } => {
+                for branch in branches {
+                    renamed_keys(&branch.transforms, keys);
+                }
+            }
+            FieldTransform::ComputeField { .. }
+            | FieldTransform::AddField { .. }
+            | FieldTransform::ApplyExpr { .. }
+            | FieldTransform::PathTransform { .. }
+            | FieldTransform::DropField { .. }
+            | FieldTransform::KeepFields { .. }
+            | FieldTransform::MapReferences { .. } => {}
+        }
     }
 }
 

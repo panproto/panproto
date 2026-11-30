@@ -750,7 +750,13 @@ fn check_program(
         let determined = reference_view.own.keys().all(|key| {
             !source.children.contains_key(key) || reference_complement.recorded.contains_key(key)
         });
-        let restored = put(&lens, &tree(&serialized, &ids), &complement);
+        // Folded as the serialized entry points fold a view they read.
+        let folded = panproto_lens::fold_computed_children_into_fields(
+            &lens,
+            &tree(&serialized, &ids),
+            &complement,
+        );
+        let restored = put(&lens, &folded, &complement);
         assert!(
             restored.is_ok() || !determined,
             "serialized GetPut: {}",
@@ -993,7 +999,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_1() {
         check_part(0, 4),
         counts_of(
             [2, 1450, 701],
-            [20_704, 77, 16_231, 0, 0, 0],
+            [20_819, 77, 16_116, 0, 0, 0],
             [19_734, 77, 17_201, 0, 0, 0],
         )
     );
@@ -1005,7 +1011,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_2() {
         check_part(1, 4),
         counts_of(
             [15, 1178, 577],
-            [18_025, 87, 11_397, 4, 0, 0],
+            [18_038, 87, 11_384, 4, 0, 0],
             [17_547, 87, 11_875, 4, 0, 0],
         )
     );
@@ -1017,7 +1023,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_3() {
         check_part(2, 4),
         counts_of(
             [3, 1384, 479],
-            [22_295, 108, 17_264, 4, 0, 0],
+            [22_372, 108, 17_187, 4, 0, 0],
             [20_828, 108, 18_731, 4, 0, 0],
         )
     );
