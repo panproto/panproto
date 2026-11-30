@@ -126,13 +126,17 @@ fn verdict(
     };
     let put_get = match route {
         Route::Tree(view) => {
-            let synthesized: BTreeSet<u32> = complement.synthesized_nodes.iter().copied().collect();
-            tree_divergence(view, &again, &synthesized).map(|(id, field)| {
-                crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Node(id),
-                    field,
-                })
-            })
+            let synthesized = |complement: &Complement| -> BTreeSet<u32> {
+                complement.synthesized_nodes.iter().copied().collect()
+            };
+            tree_divergence(view, &again, &synthesized(complement), &synthesized(&taken)).map(
+                |(id, field)| {
+                    crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+                        elem: ViewRef::Node(id),
+                        field,
+                    })
+                },
+            )
         }
         Route::Json { protocol, view } => json_divergence(lens, protocol, view, candidate),
     };
@@ -149,14 +153,17 @@ fn verdict(
 /// column, and the same arcs between them, and
 /// [`crate::child_fields::put_get_divergence`] finds no field or value that
 /// differs, a null value held as null and as the null value alike. The
-/// nodes `get` synthesized are left out.
+/// nodes `get` synthesized, in the view (`synthesized`) and in the view it
+/// shows again (`resynthesized`), are left out.
 fn tree_divergence(
     view: &WInstance,
     again: &WInstance,
     synthesized: &BTreeSet<u32>,
+    resynthesized: &BTreeSet<u32>,
 ) -> Option<(u32, String)> {
     let (view, again) = (null_values_alike(view), null_values_alike(again));
-    if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, synthesized) {
+    let either: BTreeSet<u32> = synthesized.union(resynthesized).copied().collect();
+    if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, &either) {
         return Some(found);
     }
     let folded = |tree: &WInstance, other: &WInstance, id: u32| -> bool {
@@ -177,10 +184,10 @@ fn tree_divergence(
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    for id in ids.iter().copied().filter(|id| !synthesized.contains(id)) {
+    for id in ids {
         let missing = match (view.nodes.contains_key(&id), again.nodes.contains_key(&id)) {
-            (true, false) => !folded(&view, &again, id),
-            (false, true) => !folded(&again, &view, id),
+            (true, false) => !synthesized.contains(&id) && !folded(&view, &again, id),
+            (false, true) => !resynthesized.contains(&id) && !folded(&again, &view, id),
             _ => false,
         };
         if missing {
@@ -193,7 +200,7 @@ fn tree_divergence(
             .filter(|(parent, child, _)| {
                 other.nodes.contains_key(parent)
                     && other.nodes.contains_key(child)
-                    && !synthesized.contains(child)
+                    && !either.contains(child)
             })
             .map(|(parent, child, edge)| {
                 (
