@@ -785,25 +785,51 @@ pub(crate) fn put_with_identity(
     envelope: &IdentityEnvelope,
     policy: IdentityPolicy,
 ) -> Result<(WInstance, IdentityStatus), LensError> {
+    put_with_identity_on(
+        lens,
+        view,
+        complement,
+        envelope,
+        policy,
+        &crate::gate::Route::Tree(view),
+    )
+}
+
+/// [`put_with_identity`] ending with the gate of `route`.
+pub(crate) fn put_with_identity_on(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    envelope: &IdentityEnvelope,
+    policy: IdentityPolicy,
+    route: &crate::gate::Route<'_>,
+) -> Result<(WInstance, IdentityStatus), LensError> {
     let status = crate::identity::verify_with_identity(complement, lens, envelope, policy)?;
     if matches!(status, IdentityStatus::Unbound) {
         unbound_provenance(view, complement)?;
     }
-    // The arc into a source child whose content the complement does not
-    // record, and that a field computed from other values may have written
-    // over, has no representation in the source put could write back.
-    if let Some((parent, child)) = unrecorded_written_over(lens, view, complement) {
-        return Err(put_domain(PutDomainError::UnrepresentableViewEdge {
-            elem: ViewRef::Arc { parent, child },
-        }));
-    }
-    // A serialized view shows a field written over a source child on the
-    // child: read with the child's recorded content and the field on its
-    // parent first, as get shows it in memory, then as the view holds it.
-    // Every recorded child is given back first, then only those that show
-    // other than their record; a source that holds, at a node given back to,
-    // a field of its own the source did not hold is not one get shows that
-    // way.
+    let source = put_on_route(lens, view, complement, route)?;
+    Ok((source, status))
+}
+
+/// Put `view` through `complement`, returning the source the gate admits on
+/// `route` among the candidates put proposes.
+///
+/// The candidates, in order: where a serialized view shows a field written
+/// over a source child on the child, the view read with every child the
+/// complement records given back (its recorded content on the child, the
+/// shown value as its parent's field), then with only those showing other
+/// than their record given back, each kept only where the source restored
+/// holds, at the nodes given back to, fields of its own the source held;
+/// then the view as it holds it. Which one put returns is the gate's
+/// ([`crate::gate::admit`]): none of these choices bears on the laws.
+pub(crate) fn put_on_route(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    route: &crate::gate::Route<'_>,
+) -> Result<WInstance, LensError> {
+    let mut candidates = Vec::new();
     let mut tried: Vec<Vec<(u32, String)>> = Vec::new();
     for mode in [GiveBack::Recorded, GiveBack::Differing] {
         let (given_back, pairs, changed) = fold_children(lens, view, complement, mode);
@@ -814,61 +840,29 @@ pub(crate) fn put_with_identity(
             && pairs
                 .iter()
                 .all(|(parent, _)| holds_only_its_own(&source, view, complement, *parent))
-            && check_put_get_of(lens, &given_back, complement, &source).is_ok()
         {
-            return Ok((source, status));
+            candidates.push(source);
         }
         tried.push(pairs);
     }
-    match restored_source(lens, view, complement) {
+    let refused = match restored_source(lens, view, complement) {
         Ok(source) => {
-            check_put_get_of(lens, view, complement, &source)?;
-            Ok((source, status))
+            candidates.push(source);
+            None
         }
-        Err(found) => Err(found.into_iter().next().map_or_else(
+        Err(found) => Some(found.into_iter().next().map_or_else(
             || LensError::ComplementMismatch {
                 detail: "the put domain refuses the view and names no violation".to_owned(),
             },
             put_domain,
         )),
-    }
-}
-
-/// Refuse `source`, restored from `view`, unless get of it shows `view`,
-/// naming the first node and field at which it does not: put returns only
-/// sources whose view is the one put, on every entry point.
-///
-/// The two views are compared node by node (`child_fields::put_get_divergence`),
-/// and where they differ there, by their serializations under the target
-/// schema, which present alike what a serialized reader cannot tell apart (a
-/// field shown on a node or on its child, a null and an absent value). A lens
-/// with no value-level transforms restores only structure, which the
-/// put-domain clauses check.
-fn check_put_get_of(
-    lens: &Lens,
-    view: &WInstance,
-    complement: &Complement,
-    source: &WInstance,
-) -> Result<(), LensError> {
-    if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
-        return Ok(());
-    }
-    let (again, _) = get(lens, source)?;
-    let synthesized: BTreeSet<u32> = complement.synthesized_nodes.iter().copied().collect();
-    let Some((id, field)) = crate::child_fields::put_get_divergence(view, &again, &synthesized)
-    else {
-        return Ok(());
     };
-    match (
-        panproto_inst::to_json(&lens.tgt_schema, view),
-        panproto_inst::to_json(&lens.tgt_schema, &again),
-    ) {
-        (Ok(put_json), Ok(got_json)) if put_json == got_json => Ok(()),
-        _ => Err(put_domain(PutDomainError::TransformNotInvertible {
-            elem: ViewRef::Node(id),
-            field,
-        })),
+    if candidates.is_empty() {
+        return Err(refused.unwrap_or_else(|| LensError::ComplementMismatch {
+            detail: "put proposed no source for the view".to_owned(),
+        }));
     }
+    crate::gate::admit(lens, complement, route, candidates, refused)
 }
 
 /// `view` with every computed field that it presents as a child of its node
@@ -1174,120 +1168,6 @@ pub(crate) fn written_over_keys(transforms: &[panproto_inst::FieldTransform]) ->
     keys
 }
 
-/// The first node of `view`, and key, whose program may write a field over a
-/// childless source child of that column, the only one, under a key that is
-/// no coordinate's (put searches those), where the view holds the key on the
-/// child alone and `complement` records nothing of the child.
-///
-/// Get records such a child (`child_fields::record_shadowed`), its content
-/// where a field shadows it and the edge of its arc where none does, so a
-/// complement with neither is one taken before that clause: the child may
-/// show the field the program wrote over it, and the view does not give the
-/// child's own content.
-fn unrecorded_written_over(
-    lens: &Lens,
-    view: &WInstance,
-    complement: &Complement,
-) -> Option<(u32, u32)> {
-    if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
-        return None;
-    }
-    let reverse_anchors = ReverseAnchors::new(&lens.compiled.vertex_remap);
-    let mut children: HashMap<u32, Vec<(u32, &Edge)>> = HashMap::new();
-    for (parent, child, edge) in &view.arcs {
-        if parent != child {
-            children.entry(*parent).or_default().push((*child, edge));
-        }
-    }
-    let mut ids: Vec<u32> = view.nodes.keys().copied().collect();
-    ids.sort_unstable();
-    let mut written_over: HashMap<u32, Option<BTreeSet<String>>> = HashMap::new();
-    for id in ids {
-        if complement.synthesized_nodes.contains(&id) {
-            continue;
-        }
-        let node = &view.nodes[&id];
-        let anchor = match complement.original_anchors.get(&id) {
-            Some(anchor) => anchor,
-            None => match reverse_anchors.source_anchor(&node.anchor) {
-                Ok(anchor) => anchor,
-                Err(_) => continue,
-            },
-        };
-        let program = lens.compiled.value_transforms(anchor);
-        let mut searched = BTreeSet::new();
-        crate::child_fields::rewritable_keys(&program, &mut searched);
-        for key in written_over_keys(&program) {
-            if searched.contains(&key) || node.extra_fields.contains_key(&key) {
-                continue;
-            }
-            let mut named = children.get(&id).into_iter().flatten().filter(|(_, edge)| {
-                edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str()) == key
-            });
-            let (Some(&(child, _)), None) = (named.next(), named.next()) else {
-                continue;
-            };
-            let Some(child_node) = view.nodes.get(&child) else {
-                continue;
-            };
-            if children.contains_key(&child)
-                || complement.original_parent.get(&child) != Some(&id)
-                || complement.original_values.contains_key(&child)
-                || complement.arc_edges.contains_key(&(id, child))
-                || (child_node.value.is_none() && child_node.discriminator.is_some())
-            {
-                continue;
-            }
-            // A complement taken without these records records the fields
-            // of a node exactly where its program wrote one: where it wrote
-            // none, the child shows its own content.
-            let Some(original) = complement.original_extra_fields.get(&id) else {
-                continue;
-            };
-            let over = written_over.entry(id).or_insert_with(|| {
-                let shown =
-                    shown_values(view, id, children.get(&id).map_or(&[][..], Vec::as_slice));
-                crate::earlier_complement::written_over_from_elsewhere(
-                    &program,
-                    &original.keys().cloned().collect(),
-                    &shown,
-                )
-            });
-            if over.as_ref().is_none_or(|over| over.contains(&key)) {
-                return Some((id, child));
-            }
-        }
-    }
-    None
-}
-
-/// The values node `id` of `view` shows under each key: a field it holds,
-/// or else the value of the one child under that key.
-fn shown_values(
-    view: &WInstance,
-    id: u32,
-    children: &[(u32, &Edge)],
-) -> BTreeMap<String, panproto_expr::Literal> {
-    let mut shown = BTreeMap::new();
-    for (child, edge) in children {
-        let key = edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str());
-        if let Some(panproto_inst::value::FieldPresence::Present(value)) =
-            view.nodes.get(child).and_then(|node| node.value.as_ref())
-            && let Ok(literal) = panproto_inst::value_to_expr_literal(value)
-        {
-            shown.insert(key.to_owned(), literal);
-        }
-    }
-    if let Some(node) = view.nodes.get(&id) {
-        for (key, value) in &node.extra_fields {
-            if let Ok(literal) = panproto_inst::value_to_expr_literal(value) {
-                shown.insert(key.clone(), literal);
-            }
-        }
-    }
-    shown
-}
-
 /// The fields renames of `transforms` move a field to, in every case branch
 /// and under an empty path.
 fn renamed_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BTreeSet<String>) {
@@ -1428,7 +1308,7 @@ pub fn check_put_domain(
 
 /// The source that put restores from `view` and `complement`, or every
 /// reason the view is outside the domain of put, in report order.
-fn restored_source(
+pub(crate) fn restored_source(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
@@ -2589,7 +2469,7 @@ fn restored_anchor<'a>(
     )
 }
 
-fn put_domain(error: PutDomainError) -> LensError {
+pub(crate) fn put_domain(error: PutDomainError) -> LensError {
     LensError::PutDomain(Box::new(error))
 }
 

@@ -39,7 +39,6 @@ mod default_synthesis;
 pub mod derived;
 pub mod diff_to_protolens;
 pub mod dispatch;
-mod earlier_complement;
 pub mod edit_error;
 pub mod edit_laws;
 pub mod edit_lens;
@@ -47,7 +46,10 @@ pub mod edit_pipeline;
 pub mod edit_provenance;
 pub mod enrichment_registry;
 pub mod error;
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod fault;
 pub mod fibration;
+pub mod gate;
 pub mod graph_lens;
 pub mod graph_protolens;
 pub mod graph_symmetric;

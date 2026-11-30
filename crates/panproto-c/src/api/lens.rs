@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use ciborium::value::Value as CborValue;
 use panproto_core::{
-    inst::{ViewPosition, WInstance},
+    inst::WInstance,
     lens::{self, Stringency},
 };
 use safer_ffi::prelude::*;
@@ -467,18 +467,6 @@ pub fn pp_lens_put_record(
     })
 }
 
-/// The vertex the view `get` returned is rooted at, as `complement`
-/// records it.
-fn recorded_view_root(complement: &lens::Complement) -> Option<&panproto_core::gat::Name> {
-    complement
-        .view_positions
-        .values()
-        .find_map(|position| match position {
-            ViewPosition::Root { anchor } => Some(anchor),
-            ViewPosition::Child { .. } => None,
-        })
-}
-
 /// `view` aligned to `complement` and with its computed fields folded:
 /// the view a reader that keeps no node ids returns, made the view
 /// `lens::put` reads.
@@ -526,24 +514,13 @@ pub fn pp_lens_put_json(
             .map_err(|e| FfiError::Serialization(e.to_string()))?;
         let comp = decode_complement_from_host(complement.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let root = recorded_view_root(&comp).ok_or_else(|| {
-            FfiError::Operation(format!(
-                "put_json: {}",
-                lens::ViewAlignmentError::PositionsNotRecorded
-            ))
-        })?;
-        let parsed = panproto_core::inst::parse_json(
-            &lens_obj.tgt_schema,
+        let restored_json = lens::gate::put_serialized(
+            &lens_obj,
             &protocol_for_schema(&lens_obj.tgt_schema),
-            root,
             &json,
+            &comp,
         )
-        .map_err(|e| FfiError::Operation(format!("parse_json: {e}")))?;
-        let view = align_and_fold(&lens_obj, &parsed, &comp)?;
-        let restored = lens::put(&lens_obj, &view, &comp)
-            .map_err(|e| FfiError::Operation(format!("put: {e}")))?;
-        let restored_json = panproto_core::inst::to_json(&lens_obj.src_schema, &restored)
-            .map_err(|e| FfiError::Operation(format!("to_json: {e}")))?;
+        .map_err(|e| FfiError::Operation(format!("put: {e}")))?;
         *out = serde_json::to_vec(&restored_json)
             .map_err(|e| FfiError::Serialization(e.to_string()))?
             .into();
@@ -1736,6 +1713,43 @@ mod tests {
             assert_eq!(restored, expected, "put_json of {shown}");
         }
 
+        for h in [lens_h, src_h, tgt_h] {
+            assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
+        }
+    }
+
+    /// `pp_lens_put_json` ends with put's gate: with every candidate
+    /// source put proposes corrupted, it returns only a source whose JSON,
+    /// read back and got, shows the view it was given, or refuses.
+    #[test]
+    fn put_json_ends_with_the_gate_under_injected_faults() {
+        use panproto_core::lens::fault::{Fault, faults, with_fault};
+        let (lens_h, src_h, tgt_h) = nested_drop_lens();
+        let source = serde_json::json!({ "text": "hello", "obj": { "k": "1", "d": "2" } });
+        let (view, complement) = get_nested(lens_h, src_h, tgt_h, &source);
+        let shown = view.to_string();
+        let injected: [Fault; 3] = [
+            faults::moved_integer,
+            faults::added_field,
+            faults::dropped_child,
+        ];
+        for fault in injected {
+            let found = with_fault(fault, || {
+                out_bytes(|out| {
+                    pp_lens_put_json(
+                        lens_h,
+                        slice(shown.as_bytes()).as_ref(),
+                        slice(&complement).as_ref(),
+                        out,
+                    )
+                })
+            });
+            if let Ok(found) = found {
+                let found: serde_json::Value = serde_json::from_slice(&found).unwrap();
+                let (again, _) = get_nested(lens_h, src_h, tgt_h, &found);
+                assert_eq!(again, view, "put_json returned {found}");
+            }
+        }
         for h in [lens_h, src_h, tgt_h] {
             assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
         }

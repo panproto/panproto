@@ -264,22 +264,23 @@ pub fn put_checked(
         return Err(LensError::PutDomain(Box::new(found[0].clone())));
     }
     let source = restore(lens, view, complement).map_err(first_put_error)?;
+    #[cfg(any(test, feature = "fault-injection"))]
+    let source = crate::fault::apply_graph(source);
     check_put_get_of(lens, view, complement, &source)?;
     Ok((source, status))
 }
 
 /// Refuse `source`, restored from `view`, unless get of it shows `view`,
 /// naming the first node and field at which it does not
-/// (`child_fields::put_get_divergence`), as tree put does.
+/// (`child_fields::put_get_divergence`), as tree put does. This is the last
+/// step of graph put, so every source it returns is one whose get shows
+/// the view.
 fn check_put_get_of(
     lens: &Lens,
     view: &GInstance,
     complement: &GraphComplement,
     source: &GInstance,
 ) -> Result<(), LensError> {
-    if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
-        return Ok(());
-    }
     let (again, _) = get(lens, source)?;
     let synthesized: BTreeSet<u32> = complement.synthesized_nodes.keys().copied().collect();
     match crate::child_fields::put_get_divergence(view, &again, &synthesized) {
@@ -2513,9 +2514,35 @@ mod tests {
     use panproto_inst::identity::{ComplementShape, IdentityCarrier};
     use panproto_inst::{GInstance, GraphComplement, PutDomainError};
 
-    use super::{check_put_domain, put};
+    use super::{check_put_domain, get, put};
     use crate::LensError;
     use crate::tests::{identity_lens, three_node_schema};
+
+    /// Graph put with every candidate corrupted, its first integer moved:
+    /// the check graph put ends with refuses the source, since get of it
+    /// shows another value; unedited and uncorrupted, the source comes
+    /// back.
+    #[test]
+    fn graph_put_ends_with_its_check_under_an_injected_fault() {
+        let schema = three_node_schema();
+        let lens = identity_lens(&schema);
+        let source = GInstance::new()
+            .with_node(panproto_inst::Node::new(0, "post:body"))
+            .with_node(panproto_inst::Node::new(1, "post:body.text"))
+            .with_value(1, panproto_inst::Value::Int(3));
+        let (view, complement) = get(&lens, &source).unwrap_or_else(|error| panic!("{error}"));
+        let back = put(&lens, &view, &complement).unwrap_or_else(|error| panic!("{error}"));
+        assert!(GInstance::identical(&back, &source));
+        let corrupted =
+            crate::fault::with_graph_fault(crate::fault::faults::moved_graph_integer, || {
+                put(&lens, &view, &complement)
+            });
+        assert!(
+            matches!(&corrupted, Err(LensError::PutDomain(violation))
+                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
+            "{corrupted:?}"
+        );
+    }
 
     #[test]
     fn a_plan_compilation_failure_is_outside_the_graph_put_domain() {

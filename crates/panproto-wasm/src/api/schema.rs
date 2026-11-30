@@ -759,43 +759,21 @@ pub(super) fn put_json_engine(
 
     let result = slab::try_get(migration, |r| {
         let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-
-        let tgt_root = find_root(root_vertex, &tgt_schema)?;
-        let view_instance = inst::parse_json(
-            &tgt_schema,
-            &super::helpers::protocol_of(&tgt_schema),
-            &tgt_root,
-            &view_json,
-        )
-        .map_err(|e| WasmError::ParseFailed {
-            reason: e.to_string(),
-        })?;
-
+        find_root(root_vertex, &tgt_schema)?;
+        let protocol = super::helpers::protocol_of(&tgt_schema);
         let lens_obj = lens::Lens {
             compiled,
-            src_schema: src_schema.clone(),
+            src_schema,
             tgt_schema,
         };
-
-        // `parse_json` numbers the view's nodes afresh; give each the id
-        // `get` gave the node at its position, which the complement's
-        // residue is keyed by.
-        let view_instance = lens::align_view_to_complement(&lens_obj, &view_instance, &comp)
-            .map_err(|e| WasmError::PutFailed {
-                reason: e.to_string(),
-            })?;
-        // `parse_json` reads a computed field `to_json` wrote as a child on
-        // the edge it names; move it back among its node's fields, where
-        // `get` wrote it and where `put` reads it.
-        let view_instance =
-            lens::fold_computed_children_into_fields(&lens_obj, &view_instance, &comp);
-        let restored =
-            lens::put(&lens_obj, &view_instance, &comp).map_err(|e| WasmError::PutFailed {
-                reason: e.to_string(),
-            })?;
-
-        inst::to_json(&src_schema, &restored).map_err(|e| WasmError::SerializationFailed {
-            reason: e.to_string(),
+        lens::gate::put_serialized(&lens_obj, &protocol, &view_json, &comp).map_err(|e| match e {
+            lens::gate::SerializedPutError::Read(reason) => WasmError::ParseFailed { reason },
+            lens::gate::SerializedPutError::Write(reason) => {
+                WasmError::SerializationFailed { reason }
+            }
+            other => WasmError::PutFailed {
+                reason: other.to_string(),
+            },
         })
     })?;
 
@@ -836,31 +814,22 @@ pub fn put_json_without_complement(
         let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
 
         let tgt_root = find_root(root_vertex, &tgt_schema)?;
-        let view_instance = inst::parse_json(
-            &tgt_schema,
-            &super::helpers::protocol_of(&tgt_schema),
-            &tgt_root,
-            &view_json,
-        )
-        .map_err(|e| WasmError::ParseFailed {
-            reason: e.to_string(),
-        })?;
-
+        let protocol = super::helpers::protocol_of(&tgt_schema);
         let lens_obj = lens::Lens {
             compiled,
-            src_schema: src_schema.clone(),
+            src_schema,
             tgt_schema,
         };
-
-        let restored = lens::put_without_complement(&lens_obj, &view_instance).map_err(|e| {
-            WasmError::PutFailed {
-                reason: e.to_string(),
-            }
-        })?;
-
-        inst::to_json(&src_schema, &restored).map_err(|e| WasmError::SerializationFailed {
-            reason: e.to_string(),
-        })
+        lens::gate::put_serialized_without_complement(&lens_obj, &protocol, &tgt_root, &view_json)
+            .map_err(|e| match e {
+                lens::gate::SerializedPutError::Read(reason) => WasmError::ParseFailed { reason },
+                lens::gate::SerializedPutError::Write(reason) => {
+                    WasmError::SerializationFailed { reason }
+                }
+                other => WasmError::PutFailed {
+                    reason: other.to_string(),
+                },
+            })
     })?;
 
     serde_json::to_vec(&result).map_err(|e| -> JsError {

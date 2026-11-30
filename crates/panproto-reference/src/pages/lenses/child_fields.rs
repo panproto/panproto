@@ -950,363 +950,122 @@ pub fn child_put(
     view: &Record,
     complement: &ChildComplement,
 ) -> Option<Record> {
-    child_put_earlier(program, view, complement, true)
+    gated(
+        program,
+        view,
+        complement,
+        candidates(program, view, complement, child_put_as_held),
+    )
 }
 
-/// Definition: put of `view` through a complement an earlier release may
-/// have taken.
-///
-/// Such a complement records the record's fields before its program ran
-/// where `written` says so, as it does exactly where the program wrote a
-/// field. This is [`child_put`], refusing where a field the program may have
-/// written over a child from elsewhere hides that child's own content.
-///
-/// `None` when put refuses the view.
-///
-/// Book anchors: `L-lenses-5`.
-#[must_use]
-pub fn child_put_earlier(
+/// Definition: the sources put proposes for `view`: the view read with
+/// every child the complement records given back, then with only those
+/// showing other than their record given back, each kept where the source
+/// holds no field of its own, then the view as it holds its fields, each
+/// put by `as_held`.
+fn candidates(
     program: &[Operation],
     view: &Record,
     complement: &ChildComplement,
-    written: bool,
-) -> Option<Record> {
-    if unrecorded_written_over(program, view, complement, written) {
-        return None;
-    }
-    [true, false]
+    as_held: fn(&[Operation], &Record, &ChildComplement) -> Option<Record>,
+) -> Vec<Record> {
+    let mut found: Vec<Record> = [true, false]
         .into_iter()
         .filter_map(|every| given_back(program, view, complement, every))
-        .find_map(|view| {
-            child_put_as_held(program, &view, complement).filter(|source| source.own.is_empty())
+        .filter_map(|given| {
+            as_held(program, &given, complement).filter(|source| source.own.is_empty())
         })
-        .or_else(|| child_put_as_held(program, view, complement))
+        .collect();
+    found.extend(as_held(program, view, complement));
+    found
 }
 
-/// Definition: whether `view` shows on a child alone a key that a
-/// computation, a default or a rename of the program may write over it and
-/// put does not search, of a child the complement records nothing of, where
-/// the record's fields were `written` and the program, run on the fields
-/// alone as the release that took the complement ran it, may end with that
-/// key a field not made from the child alone. Get records every child a
-/// computation, a default or a rename may write over, so the complement was
-/// taken without that record, and the view does not give the child's own
-/// content.
-fn unrecorded_written_over(
+/// Definition: the gate put ends with. Of the `candidates`, the first whose
+/// get shows `view` and gives back `complement`, or `complement` without
+/// the records of children whose content the view shows, unless a source
+/// differing from it in one unrecorded child that a field may be written
+/// over does too (then `None`: no put gives both back); otherwise the first
+/// whose get shows `view`, or that holds a field of its own, which get's
+/// model here does not take; otherwise `None`.
+fn gated(
     program: &[Operation],
     view: &Record,
     complement: &ChildComplement,
-    written: bool,
+    candidates: Vec<Record>,
+) -> Option<Record> {
+    let mut shows_view = None;
+    for candidate in candidates {
+        // A source holding a field of its own is outside get's model here:
+        // it is the one put gives where nothing else shows the view.
+        if !candidate.own.is_empty() {
+            shows_view.get_or_insert(candidate);
+            continue;
+        }
+        let Some((again, taken)) = child_get(program, &candidate) else {
+            continue;
+        };
+        if !again.presents(view) {
+            continue;
+        }
+        if reproduces(complement, &again, &taken) {
+            return (!second_source(program, view, complement, &candidate)).then_some(candidate);
+        }
+        shows_view.get_or_insert(candidate);
+    }
+    shows_view
+}
+
+/// Definition: whether get, showing `again` and taking `taken`, gives back
+/// `complement`, or `complement` is `taken` without the records of children
+/// whose content `again` shows and without the unshadowed entries, as a
+/// release that does not record source children takes it.
+fn reproduces(complement: &ChildComplement, again: &Record, taken: &ChildComplement) -> bool {
+    if taken == complement {
+        return true;
+    }
+    let mut earlier = taken.clone();
+    earlier.unshadowed.clear();
+    earlier
+        .recorded
+        .retain(|key, content| again.children.get(key) != Some(content));
+    earlier == *complement
+}
+
+/// Definition: whether a source differing from `source` in one child that
+/// holds a scalar, which `complement` records nothing of, under a key the
+/// program may write a field over, its value moved to another of its kind
+/// (an integer or a float one more, a string with one more character, the
+/// other boolean), has a get that shows `view` and gives back `complement`.
+fn second_source(
+    program: &[Operation],
+    view: &Record,
+    complement: &ChildComplement,
+    source: &Record,
 ) -> bool {
-    let searched = rewritable(program);
     let mut over = BTreeSet::new();
     written_over(program, &mut over);
-    let unrecorded = view.children.keys().any(|key| {
-        over.contains(key)
-            && complement.held.contains(key)
-            && !searched.contains(key)
-            && !view.own.contains_key(key)
-            && !complement.recorded.contains_key(key)
-            && !complement.unshadowed.contains(key)
-    });
-    unrecorded && written && {
-        let elsewhere = written_over_from_elsewhere(program, view);
-        view.children.keys().any(|key| {
-            elsewhere.contains(key)
-                && over.contains(key)
-                && complement.held.contains(key)
-                && !searched.contains(key)
-                && !view.own.contains_key(key)
-                && !complement.recorded.contains_key(key)
-                && !complement.unshadowed.contains(key)
+    source.children.iter().any(|(key, content)| {
+        if !over.contains(key) || complement.recorded.contains_key(key) {
+            return false;
+        }
+        let Content::Value(Presence::Present(value)) = content else {
+            return false;
+        };
+        let moved = match value {
+            Value::Int(n) => Value::Int(n.checked_add(1).unwrap_or(n - 1)),
+            Value::Float(bits) => Value::Float((f64::from_bits(*bits) + 1.0).to_bits()),
+            Value::Str(text) => Value::Str(format!("{text}_")),
+            Value::Bool(holds) => Value::Bool(!holds),
+            _ => return false,
+        };
+        let mut other = source.clone();
+        other
+            .children
+            .insert(key.clone(), Content::Value(Presence::Present(moved)));
+        child_get(program, &other).is_some_and(|(again, taken)| {
+            again.presents(view) && reproduces(complement, &again, &taken)
         })
-    }
-}
-
-/// Definition: what a field of the record is computed from, run as an
-/// earlier release ran the program, on the fields alone.
-#[derive(Clone)]
-enum MadeOf {
-    /// The child of this key alone, with the inverses of the computations on
-    /// the way where each declares one.
-    From(String, Option<Vec<Function>>),
-    /// Anything else.
-    Elsewhere,
-}
-
-/// Definition: the keys of the children `view` shows that `program`, run
-/// on the record's fields alone from none, may end with as a field not made
-/// from that child alone, over every way its guards go that the values the
-/// way determines leave possible.
-///
-/// A way's values: a child that ends unshadowed and that no rewrite names
-/// holds the value the view shows; a child whose field ends made from it
-/// through computations that each declare an inverse holds the value those
-/// inverses carry the view's back to, last first; a field computed from
-/// known values holds the computed value. A way is impossible where these
-/// decide a guard against it, or give a field another value than the view
-/// shows.
-fn written_over_from_elsewhere(program: &[Operation], view: &Record) -> BTreeSet<String> {
-    let mut rewritten = BTreeSet::new();
-    rewritten_keys(program, &mut rewritten);
-    let shown: Bindings = view
-        .children
-        .keys()
-        .filter_map(|key| Some((key.clone(), view.shown(key)?)))
-        .collect();
-    let mut over = BTreeSet::new();
-    for (fields, taken) in ways(program, vec![(BTreeMap::new(), Vec::new())]) {
-        let mut known = Bindings::new();
-        for (key, value) in &shown {
-            if rewritten.contains(key) {
-                continue;
-            }
-            match fields.get(key) {
-                None => {
-                    known.insert(key.clone(), value.clone());
-                }
-                Some(MadeOf::From(from, Some(inverses))) if from == key => {
-                    let carried = inverses
-                        .iter()
-                        .rev()
-                        .try_fold(value.clone(), |value, inverse| {
-                            inverse(&BTreeMap::from([(key.clone(), value)]))
-                        });
-                    if let Some(carried) = carried {
-                        known.insert(key.clone(), carried);
-                    }
-                }
-                Some(_) => {}
-            }
-        }
-        let mut replay = Replayed {
-            fields: BTreeSet::new(),
-            values: Bindings::new(),
-            known: &known,
-            taken: taken.iter(),
-        };
-        let possible = replay.run(program)
-            && replay.values.iter().all(|(key, value)| {
-                !replay.fields.contains(key) || shown.get(key).is_none_or(|shown| shown == value)
-            });
-        if possible {
-            over.extend(
-                fields
-                    .iter()
-                    .filter(|(key, made)| !matches!(made, MadeOf::From(from, _) if from == *key))
-                    .map(|(key, _)| key.clone()),
-            );
-        }
-    }
-    over.retain(|key| shown.contains_key(key));
-    over
-}
-
-/// The keys the rewrites of `program` name, in any branch.
-fn rewritten_keys(program: &[Operation], keys: &mut BTreeSet<String>) {
-    for operation in program {
-        match operation {
-            Operation::Rewrite { key, .. } => {
-                keys.insert(key.clone());
-            }
-            Operation::Case(branches) => {
-                for (_, _, operations) in branches {
-                    rewritten_keys(operations, keys);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// A way the guards go: the fields it ends with and the branch taken at each
-/// guard, `None` where none is.
-type Way = (BTreeMap<String, MadeOf>, Vec<Option<usize>>);
-
-/// Every way `program` may go from each of `ways`.
-fn ways(program: &[Operation], mut ways_so_far: Vec<Way>) -> Vec<Way> {
-    for operation in program {
-        let mut next = Vec::new();
-        for (mut fields, mut taken) in ways_so_far {
-            match operation {
-                Operation::Compute {
-                    key, reads, from, ..
-                } => {
-                    made(&mut fields, key, reads, from.as_ref());
-                    next.push((fields, taken));
-                }
-                Operation::Rewrite { key, from, .. } => {
-                    if fields.contains_key(key) {
-                        made(
-                            &mut fields,
-                            key,
-                            &BTreeSet::from([key.clone()]),
-                            from.as_ref(),
-                        );
-                    }
-                    next.push((fields, taken));
-                }
-                Operation::Add(key, _) => {
-                    fields.entry(key.clone()).or_insert(MadeOf::Elsewhere);
-                    next.push((fields, taken));
-                }
-                Operation::Rename { from, to } => {
-                    if let Some(field) = fields.remove(from) {
-                        fields.insert(to.clone(), field);
-                    }
-                    next.push((fields, taken));
-                }
-                Operation::Drop(key) => {
-                    fields.remove(key);
-                    next.push((fields, taken));
-                }
-                Operation::Keep(keys) => {
-                    fields.retain(|key, _| keys.contains(key));
-                    next.push((fields, taken));
-                }
-                Operation::Case(branches) => {
-                    for (index, (_, _, operations)) in branches.iter().enumerate() {
-                        let mut along = taken.clone();
-                        along.push(Some(index));
-                        next.extend(ways(operations, vec![(fields.clone(), along)]));
-                    }
-                    taken.push(None);
-                    next.push((fields, taken));
-                }
-            }
-        }
-        ways_so_far = next;
-    }
-    ways_so_far
-}
-
-/// Write the field `key` computed from `reads`, with the inverse `from`.
-fn made(
-    fields: &mut BTreeMap<String, MadeOf>,
-    key: &str,
-    reads: &BTreeSet<String>,
-    from: Option<&Function>,
-) {
-    let mut names = reads.iter();
-    let field = match (names.next(), names.next()) {
-        (Some(only), None) if only == key => match fields.get(key) {
-            Some(MadeOf::Elsewhere) => MadeOf::Elsewhere,
-            Some(MadeOf::From(origin, inverses)) => MadeOf::From(
-                origin.clone(),
-                inverses.as_ref().zip(from).map(|(inverses, from)| {
-                    let mut inverses = inverses.clone();
-                    inverses.push(from.clone());
-                    inverses
-                }),
-            ),
-            None => MadeOf::From(key.to_owned(), from.map(|from| vec![from.clone()])),
-        },
-        (Some(only), None) if !fields.contains_key(only) => MadeOf::From(only.clone(), None),
-        _ => MadeOf::Elsewhere,
-    };
-    fields.insert(key.to_owned(), field);
-}
-
-/// A run of a program along chosen branches with the values it determines.
-struct Replayed<'a, I> {
-    fields: BTreeSet<String>,
-    values: Bindings,
-    known: &'a Bindings,
-    taken: I,
-}
-
-impl<'a, I: Iterator<Item = &'a Option<usize>>> Replayed<'a, I> {
-    /// The values an operation reads: a field's computed value, a child's
-    /// source value.
-    fn values(&self) -> Bindings {
-        let mut values: Bindings = self
-            .known
-            .iter()
-            .filter(|(key, _)| !self.fields.contains(*key))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        values.extend(
-            self.values
-                .iter()
-                .filter(|(key, _)| self.fields.contains(*key))
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-        values
-    }
-
-    fn write(&mut self, key: &str, value: Option<Value>) {
-        self.fields.insert(key.to_owned());
-        match value {
-            Some(value) => self.values.insert(key.to_owned(), value),
-            None => self.values.remove(key),
-        };
-    }
-
-    /// Run `program`; false where a guard is decided against its branch.
-    fn run(&mut self, program: &[Operation]) -> bool {
-        for operation in program {
-            match operation {
-                Operation::Compute { key, reads, to, .. } => {
-                    let values = self.values();
-                    let value = reads
-                        .iter()
-                        .all(|read| values.contains_key(read))
-                        .then(|| to(&values))
-                        .flatten();
-                    self.write(key, value);
-                }
-                Operation::Rewrite { key, to, .. } => {
-                    if self.fields.contains(key) {
-                        let values = self.values();
-                        let value = values.contains_key(key).then(|| to(&values)).flatten();
-                        self.write(key, value);
-                    }
-                }
-                Operation::Add(key, value) => {
-                    if !self.fields.contains(key) {
-                        self.write(key, Some(value.clone()));
-                    }
-                }
-                Operation::Rename { from, to } => {
-                    if self.fields.remove(from) {
-                        let value = self.values.remove(from);
-                        self.write(to, value);
-                    }
-                }
-                Operation::Drop(key) => {
-                    self.fields.remove(key);
-                }
-                Operation::Keep(keys) => {
-                    self.fields.retain(|key| keys.contains(key));
-                }
-                Operation::Case(branches) => {
-                    let Some(taken) = self.taken.next() else {
-                        return false;
-                    };
-                    let values = self.values();
-                    let mut ran = true;
-                    for (index, (reads, predicate, operations)) in branches.iter().enumerate() {
-                        let holds = reads
-                            .iter()
-                            .all(|read| values.contains_key(read))
-                            .then(|| predicate(&values))
-                            .flatten();
-                        if Some(index) == *taken {
-                            ran = holds != Some(false) && self.run(operations);
-                            break;
-                        }
-                        if holds == Some(true) {
-                            return false;
-                        }
-                    }
-                    if !ran {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
+    })
 }
 
 /// Definition: `view` with each child given back that a field of the
@@ -1427,32 +1186,12 @@ pub fn child_put_together(
     view: &Record,
     complement: &ChildComplement,
 ) -> Option<Record> {
-    child_put_together_earlier(program, view, complement, true)
-}
-
-/// Definition: [`child_put_together`] through a complement an earlier
-/// release may have taken, as in [`child_put_earlier`].
-///
-/// `None` when put refuses the view.
-///
-/// Book anchors: `L-lenses-5`.
-#[must_use]
-pub fn child_put_together_earlier(
-    program: &[Operation],
-    view: &Record,
-    complement: &ChildComplement,
-    written: bool,
-) -> Option<Record> {
-    if unrecorded_written_over(program, view, complement, written) {
-        return None;
-    }
-    [true, false]
-        .into_iter()
-        .filter_map(|every| given_back(program, view, complement, every))
-        .find_map(|view| {
-            together_as_held(program, &view, complement).filter(|source| source.own.is_empty())
-        })
-        .or_else(|| together_as_held(program, view, complement))
+    gated(
+        program,
+        view,
+        complement,
+        candidates(program, view, complement, together_as_held),
+    )
 }
 
 /// [`child_put_together`] of `view` as it holds its fields.

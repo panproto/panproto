@@ -49,18 +49,6 @@ pub enum SerializedPutError {
     Lens(String),
 }
 
-/// The vertex the view `get` returned is rooted at, as `complement`
-/// records it.
-fn recorded_view_root(complement: &Complement) -> Option<&Name> {
-    complement
-        .view_positions
-        .values()
-        .find_map(|position| match position {
-            panproto_core::inst::ViewPosition::Root { anchor } => Some(anchor),
-            panproto_core::inst::ViewPosition::Child { .. } => None,
-        })
-}
-
 /// `view` with each node given the id `get` gave the node at its position,
 /// then with every computed field `to_json` wrote as a child moved back
 /// among its node's fields: the view a serialized reader returns, made the
@@ -78,11 +66,8 @@ fn align_and_fold(
 }
 
 /// Put a JSON view back through `the_lens`, returning the restored source
-/// as JSON.
-///
-/// The view is read under the lens's target schema, rooted at the vertex
-/// `complement` records for the root of the view `get` returned; aligned
-/// to `complement`; its computed fields folded; and put.
+/// as JSON: [`put_serialized`](lens::gate::put_serialized), under the
+/// protocol of the lens's target schema.
 pub fn put_json_view(
     the_lens: &Lens,
     view_json: &str,
@@ -90,25 +75,17 @@ pub fn put_json_view(
 ) -> Result<String, SerializedPutError> {
     let json: serde_json::Value = serde_json::from_str(view_json)
         .map_err(|e| SerializedPutError::Read(format!("invalid JSON: {e}")))?;
-    let root = recorded_view_root(complement).ok_or_else(|| {
-        SerializedPutError::Lens(format!(
-            "put_json failed: {}",
-            lens::ViewAlignmentError::PositionsNotRecorded
-        ))
-    })?;
-    let parsed = panproto_core::inst::parse_json(
-        &the_lens.tgt_schema,
-        &crate::protocols::protocol_for_schema(&the_lens.tgt_schema),
-        root,
-        &json,
-    )
-    .map_err(|e| SerializedPutError::Read(format!("parse failed: {e}")))?;
-    let view = align_and_fold(the_lens, &parsed, complement)?;
-    let restored = lens::put(the_lens, &view, complement)
-        .map_err(|e| SerializedPutError::Lens(format!("put failed: {e}")))?;
-    let restored_json = panproto_core::inst::to_json(&the_lens.src_schema, &restored)
-        .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))?;
-    serde_json::to_string(&restored_json)
+    let protocol = crate::protocols::protocol_for_schema(&the_lens.tgt_schema);
+    let restored = lens::gate::put_serialized(the_lens, &protocol, &json, complement).map_err(
+        |e| match e {
+            lens::gate::SerializedPutError::Read(detail) => SerializedPutError::Read(detail),
+            lens::gate::SerializedPutError::Lens(error) => {
+                SerializedPutError::Lens(format!("put failed: {error}"))
+            }
+            other => SerializedPutError::Read(other.to_string()),
+        },
+    )?;
+    serde_json::to_string(&restored)
         .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))
 }
 
