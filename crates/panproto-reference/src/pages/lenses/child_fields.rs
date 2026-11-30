@@ -402,7 +402,8 @@ pub struct ChildComplement {
 ///
 /// 1. the view's child holds another content;
 /// 2. the record's own fields hold the field, which a serialization presents
-///    on the child; or
+///    on the child, or a computation, a default or a rename of the program
+///    may write it; or
 /// 3. a rewrite ran on the field, and the value the view shows there,
 ///    carried back through the inverses of the operations that made it, is
 ///    another value, or one of the inverses is not defined.
@@ -419,13 +420,15 @@ pub fn child_get(program: &[Operation], source: &Record) -> Option<(Record, Chil
     let mut state = State::default();
     execute(program, &source.children, &mut state)?;
     let (view, outcomes) = finish(&source.children, &state, true);
+    let mut over = BTreeSet::new();
+    written_over(program, &mut over);
     let mut complement = ChildComplement::default();
     for (key, content) in &source.children {
         complement.held.insert(key.clone());
         let outcome = &outcomes[key];
         let another = view.children[key] != *content;
         let ran = state.rewritten.contains(key);
-        let shadowed = outcome.left == Left::OnRecord;
+        let shadowed = outcome.left == Left::OnRecord || over.contains(key);
         let lost = ran
             && outcome.left == Left::OnChild
             && carried_back(&outcome.by, key, &view)
@@ -938,21 +941,54 @@ pub fn child_put(
     view: &Record,
     complement: &ChildComplement,
 ) -> Option<Record> {
-    given_back(program, view, complement)
-        .and_then(|view| child_put_as_held(program, &view, complement))
+    if unrecorded_written_over(program, view, complement) {
+        return None;
+    }
+    [true, false]
+        .into_iter()
+        .filter_map(|every| given_back(program, view, complement, every))
+        .find_map(|view| {
+            child_put_as_held(program, &view, complement).filter(|source| source.own.is_empty())
+        })
         .or_else(|| child_put_as_held(program, view, complement))
+}
+
+/// Definition: whether `view` shows on a child alone a key that a
+/// computation, a default or a rename of the program may write over it and
+/// put does not search, of a child the complement records nothing of. Get
+/// records every such child, so the complement was taken without that
+/// record, and the view does not give the child's own content.
+fn unrecorded_written_over(
+    program: &[Operation],
+    view: &Record,
+    complement: &ChildComplement,
+) -> bool {
+    let searched = rewritable(program);
+    let mut over = BTreeSet::new();
+    written_over(program, &mut over);
+    view.children.keys().any(|key| {
+        over.contains(key)
+            && complement.held.contains(key)
+            && !searched.contains(key)
+            && !view.own.contains_key(key)
+            && !complement.recorded.contains_key(key)
+    })
 }
 
 /// Definition: `view` with each child given back that a field of the
 /// record shadows in a serialization: a child the complement records, under
 /// a key the program writes by a computation, a default or a rename and
-/// does not rewrite, which the record does not hold itself. The record
-/// takes the value the child shows and the child its recorded content.
-/// `None` where there is none.
+/// does not rewrite, which the record does not hold itself: every such
+/// child where `every` says so, and otherwise those showing other than their
+/// recorded content, a child shown as a serialization shows its record (an
+/// absent value as null) taking its record alone. The record takes the value
+/// the child shows and the child its recorded content. `None` where there is
+/// none.
 fn given_back(
     program: &[Operation],
     view: &Record,
     complement: &ChildComplement,
+    every: bool,
 ) -> Option<Record> {
     let searched = rewritable(program);
     let mut over = BTreeSet::new();
@@ -963,7 +999,20 @@ fn given_back(
         let Some(recorded) = complement.recorded.get(key) else {
             continue;
         };
-        if view.own.contains_key(key) || searched.contains(key) || !over.contains(key) {
+        if view.own.contains_key(key)
+            || searched.contains(key)
+            || !over.contains(key)
+            || (!every && recorded == content)
+        {
+            continue;
+        }
+        // A child a serialization shows as its record does (an absent value
+        // as null) takes its record without giving it back.
+        let alike = *content == Content::Value(Presence::Null)
+            && *recorded == Content::Value(Presence::Absent);
+        if !every && alike {
+            back.children.insert(key.clone(), recorded.clone());
+            any = true;
             continue;
         }
         back.own.insert(key.clone(), content.shown());
@@ -1044,8 +1093,15 @@ pub fn child_put_together(
     view: &Record,
     complement: &ChildComplement,
 ) -> Option<Record> {
-    given_back(program, view, complement)
-        .and_then(|view| together_as_held(program, &view, complement))
+    if unrecorded_written_over(program, view, complement) {
+        return None;
+    }
+    [true, false]
+        .into_iter()
+        .filter_map(|every| given_back(program, view, complement, every))
+        .find_map(|view| {
+            together_as_held(program, &view, complement).filter(|source| source.own.is_empty())
+        })
         .or_else(|| together_as_held(program, view, complement))
 }
 

@@ -644,6 +644,7 @@ pub(crate) fn get_with_identity(
         &mut original_extra_fields,
     );
     crate::child_fields::record_shadowed(
+        lens,
         instance,
         &view,
         &mut original_values,
@@ -787,15 +788,34 @@ pub(crate) fn put_with_identity(
     if matches!(status, IdentityStatus::Unbound) {
         unbound_provenance(view, complement)?;
     }
+    if let Some((id, field)) = unrecorded_written_over(lens, view, complement) {
+        return Err(put_domain(PutDomainError::TransformNotInvertible {
+            elem: ViewRef::Node(id),
+            field,
+        }));
+    }
     // A serialized view shows a field written over a source child on the
     // child: read with the child's recorded content and the field on its
     // parent first, as get shows it in memory, then as the view holds it.
-    let (given_back, any) = fold_children(lens, view, complement, true);
-    if any
-        && let Ok(source) = restored_source(lens, &given_back, complement)
-        && check_put_get_of(lens, &given_back, complement, &source).is_ok()
-    {
-        return Ok((source, status));
+    // Every recorded child is given back first, then only those that show
+    // other than their record; a source that holds, at a node given back to,
+    // a field of its own the source did not hold is not one get shows that
+    // way.
+    let mut tried: Vec<Vec<(u32, String)>> = Vec::new();
+    for mode in [GiveBack::Recorded, GiveBack::Differing] {
+        let (given_back, pairs, changed) = fold_children(lens, view, complement, mode);
+        if !changed || (mode == GiveBack::Differing && tried.contains(&pairs)) {
+            continue;
+        }
+        if let Ok(source) = restored_source(lens, &given_back, complement)
+            && pairs
+                .iter()
+                .all(|(parent, _)| holds_only_its_own(&source, view, complement, *parent))
+            && check_put_get_of(lens, &given_back, complement, &source).is_ok()
+        {
+            return Ok((source, status));
+        }
+        tried.push(pairs);
     }
     match restored_source(lens, view, complement) {
         Ok(source) => {
@@ -896,23 +916,37 @@ pub fn fold_computed_children_into_fields(
     view: &WInstance,
     complement: &Complement,
 ) -> WInstance {
-    fold_children(lens, view, complement, false).0
+    fold_children(lens, view, complement, GiveBack::None).0
+}
+
+/// Which source children a field shadows [`fold_children`] gives back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GiveBack {
+    /// None.
+    None,
+    /// Every one the complement records.
+    Recorded,
+    /// Those the complement records that show other than their record.
+    Differing,
 }
 
 /// [`fold_computed_children_into_fields`], and, where `shadows` says so,
-/// with each source child that the complement records and that holds a
-/// field its parent's program writes over it (a computation, a default or a
-/// rename, not a field put searches) given back: the value it shows becomes
-/// the parent's field and the child takes its recorded content. The view,
-/// and whether a shadowed child was given back.
+/// with each source child that the complement records, under a key its
+/// parent's program may write a field of by a computation, a default or a
+/// rename and put does not search, given back: the value it shows becomes
+/// the parent's field and the child takes its recorded content. With
+/// [`GiveBack::Differing`], a child showing its record is left as it is, and
+/// one showing it as a serialization does (an absent value as null) takes its
+/// record without giving it back. The view, the parents and keys given back,
+/// and whether any child changed.
 fn fold_children(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
-    shadows: bool,
-) -> (WInstance, bool) {
+    shadows: GiveBack,
+) -> (WInstance, Vec<(u32, String)>, bool) {
     if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
-        return (view.clone(), false);
+        return (view.clone(), Vec::new(), false);
     }
     let reverse_anchors = ReverseAnchors::new(&lens.compiled.vertex_remap);
     let source_arcs: HashSet<(u32, u32)> = complement.arc_order.iter().copied().collect();
@@ -972,7 +1006,7 @@ fn fold_children(
                 if derived.contains(&key) {
                     folds.push((id, key, child, value));
                 }
-            } else if shadows
+            } else if shadows != GiveBack::None
                 && !searched.contains(&key)
                 && runs_nothing(lens, &reverse_anchors, complement, child, child_node)
                 && complement.original_parent.get(&child) == Some(&id)
@@ -983,16 +1017,39 @@ fn fold_children(
                     .get(&child)
                     .cloned()
                     .unwrap_or_default();
-                shadowed.push((id, key, child, value, held.clone(), fields));
+                // A child showing its recorded content gives it either way,
+                // and one a serialization shows alike (an absent value read
+                // back as null) takes its record without giving it back.
+                let recorded = same_canonical_presence(child_node.value.as_ref(), held.as_ref())
+                    && same_canonical_fields(&child_node.extra_fields, &fields);
+                let alike = fields.is_empty()
+                    && child_node.extra_fields.is_empty()
+                    && matches!(
+                        (&child_node.value, held),
+                        (
+                            Some(panproto_inst::value::FieldPresence::Null),
+                            Some(panproto_inst::value::FieldPresence::Absent)
+                        )
+                    );
+                if shadows == GiveBack::Recorded || !(recorded || alike) {
+                    shadowed.push((id, key, child, Some(value), held.clone(), fields));
+                } else if alike {
+                    shadowed.push((id, key, child, None, held.clone(), fields));
+                }
             }
         }
     }
     if folds.is_empty() && shadowed.is_empty() {
-        return (view.clone(), false);
+        return (view.clone(), Vec::new(), false);
     }
-    let gave_back = !shadowed.is_empty();
+    let changed = !shadowed.is_empty();
+    let gave_back: Vec<(u32, String)> = shadowed
+        .iter()
+        .filter(|(_, _, _, value, ..)| value.is_some())
+        .map(|(parent, key, ..)| (*parent, key.clone()))
+        .collect();
 
-    (folded_view(view, folds, shadowed), gave_back)
+    (folded_view(view, folds, shadowed), gave_back, changed)
 }
 
 /// `view` with the children of `folds` folded into their parents' fields and
@@ -1008,7 +1065,7 @@ fn folded_view(
             node.value = held;
             node.extra_fields = fields;
         }
-        if let Some(parent) = nodes.get_mut(&parent) {
+        if let (Some(value), Some(parent)) = (value, nodes.get_mut(&parent)) {
             parent.extra_fields.insert(key, value);
         }
     }
@@ -1062,7 +1119,7 @@ type Shadowed = (
     u32,
     String,
     u32,
-    panproto_inst::value::Value,
+    Option<panproto_inst::value::Value>,
     Option<panproto_inst::value::FieldPresence>,
     HashMap<String, panproto_inst::value::Value>,
 );
@@ -1081,6 +1138,104 @@ fn presented_cell(child: &Node) -> Option<panproto_inst::value::Value> {
         None if !child.extra_fields.is_empty() => Some(Value::Unknown(child.extra_fields.clone())),
         _ => None,
     }
+}
+
+/// Whether node `id` of the restored `source` holds only fields of its own
+/// the source held: those the complement records of it, or, where it
+/// records none, those `view` shows on it.
+fn holds_only_its_own(
+    source: &WInstance,
+    view: &WInstance,
+    complement: &Complement,
+    id: u32,
+) -> bool {
+    let Some(node) = source.nodes.get(&id) else {
+        return true;
+    };
+    let held = complement
+        .original_extra_fields
+        .get(&id)
+        .or_else(|| view.nodes.get(&id).map(|node| &node.extra_fields));
+    node.extra_fields
+        .keys()
+        .all(|key| held.is_some_and(|held| held.contains_key(key)))
+}
+
+/// The keys `transforms` may write a field of at the node they run on by a
+/// computation, a default or a rename, in every case branch and under an
+/// empty path.
+pub(crate) fn written_over_keys(transforms: &[panproto_inst::FieldTransform]) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    derived_cell_keys(transforms, &mut keys);
+    renamed_keys(transforms, &mut keys);
+    keys
+}
+
+/// The first node of `view`, and key, whose program may write a field over a
+/// childless source child of that column, the only one, under a key that is
+/// no coordinate's (put searches those), where the view holds the key on the
+/// child alone and `complement` records nothing of the child.
+///
+/// Get records every such child (`child_fields::record_shadowed`), so a
+/// complement without the record is one taken before that clause: the child
+/// may show the field the program wrote over it, and the view does not give
+/// the child's own content.
+fn unrecorded_written_over(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+) -> Option<(u32, String)> {
+    if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
+        return None;
+    }
+    let reverse_anchors = ReverseAnchors::new(&lens.compiled.vertex_remap);
+    let mut children: HashMap<u32, Vec<(u32, &Edge)>> = HashMap::new();
+    for (parent, child, edge) in &view.arcs {
+        if parent != child {
+            children.entry(*parent).or_default().push((*child, edge));
+        }
+    }
+    let mut ids: Vec<u32> = view.nodes.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        if complement.synthesized_nodes.contains(&id) {
+            continue;
+        }
+        let node = &view.nodes[&id];
+        let anchor = match complement.original_anchors.get(&id) {
+            Some(anchor) => anchor,
+            None => match reverse_anchors.source_anchor(&node.anchor) {
+                Ok(anchor) => anchor,
+                Err(_) => continue,
+            },
+        };
+        let program = lens.compiled.value_transforms(anchor);
+        let mut searched = BTreeSet::new();
+        crate::child_fields::rewritable_keys(&program, &mut searched);
+        for key in written_over_keys(&program) {
+            if searched.contains(&key) || node.extra_fields.contains_key(&key) {
+                continue;
+            }
+            let mut named = children.get(&id).into_iter().flatten().filter(|(_, edge)| {
+                edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str()) == key
+            });
+            let (Some(&(child, _)), None) = (named.next(), named.next()) else {
+                continue;
+            };
+            let Some(child_node) = view.nodes.get(&child) else {
+                continue;
+            };
+            if children.contains_key(&child)
+                || complement.original_parent.get(&child) != Some(&id)
+                || complement.original_values.contains_key(&child)
+                || (child_node.value.is_none() && child_node.discriminator.is_some())
+            {
+                continue;
+            }
+            return Some((id, key));
+        }
+    }
+    None
 }
 
 /// The fields renames of `transforms` move a field to, in every case branch
