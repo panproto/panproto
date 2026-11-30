@@ -789,10 +789,12 @@ pub(crate) fn put_with_identity(
     if matches!(status, IdentityStatus::Unbound) {
         unbound_provenance(view, complement)?;
     }
-    if let Some((id, field)) = unrecorded_written_over(lens, view, complement) {
-        return Err(put_domain(PutDomainError::TransformNotInvertible {
-            elem: ViewRef::Node(id),
-            field,
+    // The arc into a source child whose content the complement does not
+    // record, and that a field computed from other values may have written
+    // over, has no representation in the source put could write back.
+    if let Some((parent, child)) = unrecorded_written_over(lens, view, complement) {
+        return Err(put_domain(PutDomainError::UnrepresentableViewEdge {
+            elem: ViewRef::Arc { parent, child },
         }));
     }
     // A serialized view shows a field written over a source child on the
@@ -1186,7 +1188,7 @@ fn unrecorded_written_over(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
-) -> Option<(u32, String)> {
+) -> Option<(u32, u32)> {
     if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
         return None;
     }
@@ -1199,6 +1201,7 @@ fn unrecorded_written_over(
     }
     let mut ids: Vec<u32> = view.nodes.keys().copied().collect();
     ids.sort_unstable();
+    let mut written_over: HashMap<u32, Option<BTreeSet<String>>> = HashMap::new();
     for id in ids {
         if complement.synthesized_nodes.contains(&id) {
             continue;
@@ -1235,10 +1238,54 @@ fn unrecorded_written_over(
             {
                 continue;
             }
-            return Some((id, key));
+            // A complement taken without these records records the fields
+            // of a node exactly where its program wrote one: where it wrote
+            // none, the child shows its own content.
+            let Some(original) = complement.original_extra_fields.get(&id) else {
+                continue;
+            };
+            let over = written_over.entry(id).or_insert_with(|| {
+                let shown =
+                    shown_values(view, id, children.get(&id).map_or(&[][..], Vec::as_slice));
+                crate::earlier_complement::written_over_from_elsewhere(
+                    &program,
+                    &original.keys().cloned().collect(),
+                    &shown,
+                )
+            });
+            if over.as_ref().is_none_or(|over| over.contains(&key)) {
+                return Some((id, child));
+            }
         }
     }
     None
+}
+
+/// The values node `id` of `view` shows under each key: a field it holds,
+/// or else the value of the one child under that key.
+fn shown_values(
+    view: &WInstance,
+    id: u32,
+    children: &[(u32, &Edge)],
+) -> BTreeMap<String, panproto_expr::Literal> {
+    let mut shown = BTreeMap::new();
+    for (child, edge) in children {
+        let key = edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str());
+        if let Some(panproto_inst::value::FieldPresence::Present(value)) =
+            view.nodes.get(child).and_then(|node| node.value.as_ref())
+            && let Ok(literal) = panproto_inst::value_to_expr_literal(value)
+        {
+            shown.insert(key.to_owned(), literal);
+        }
+    }
+    if let Some(node) = view.nodes.get(&id) {
+        for (key, value) in &node.extra_fields {
+            if let Ok(literal) = panproto_inst::value_to_expr_literal(value) {
+                shown.insert(key.clone(), literal);
+            }
+        }
+    }
+    shown
 }
 
 /// The fields renames of `transforms` move a field to, in every case branch

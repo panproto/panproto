@@ -1182,7 +1182,14 @@ fn complements_0_78_0_takes_put_back_or_refuse_over_every_program_of_these_opera
         }
     }
     report(&failures);
-    assert_eq!(counts, std::collections::BTreeMap::new());
+    assert_eq!(
+        counts,
+        std::collections::BTreeMap::from([
+            ("0.78.0 GetPut through a rewrite without an inverse", 346),
+            ("0.78.0 unedited refused", 16_289),
+            ("puts", 432_676),
+        ])
+    );
 }
 
 /// A complement 0.78.0 took, with the fingerprint and identity left out,
@@ -1196,8 +1203,8 @@ fn without_binding(complement: &Json) -> Json {
 }
 
 /// Through a complement 0.78.0 took, put gives back every source the view
-/// and that complement determine, and refuses every view another source
-/// shares with it, view and complement alike, since no put satisfies
+/// and that complement determine, and refuses every serialized view another
+/// source shares with it, view and complement alike, since no put satisfies
 /// `GetPut` for both. A refusal does not call the unedited view edited.
 /// Every edit put back satisfies `PutGet`, and the 0.78.0 complement is the
 /// one this release's complement gives with its records of shadowed children
@@ -1227,7 +1234,11 @@ fn complements_0_78_0_took_put_back_every_source_they_determine_and_refuse_the_o
         ];
         let forced = !json["same_view_and_complement"].is_null();
         let determined_put_back = json["put_0_78_0"] == json["source"];
+        // In memory this release's view holds the source child under the
+        // field written over it, which determines it; serialized, the view
+        // is 0.78.0's.
         for (route, found) in ["in memory", "serialized"].into_iter().zip(routes) {
+            let forced = forced && route == "serialized";
             match (&found, forced) {
                 (Err(error), _)
                     if error.to_string().contains("edited")
@@ -1278,5 +1289,14 @@ fn complements_0_78_0_took_put_back_every_source_they_determine_and_refuse_the_o
         }
     }
     report(&failures);
-    assert_eq!(counts, std::collections::BTreeMap::new());
+    assert_eq!(
+        counts,
+        std::collections::BTreeMap::from([
+            ("another source shares the view and complement", 33),
+            ("determined and put back by 0.78.0", 49),
+            ("determined, refused by 0.78.0, put back", 5),
+            ("edits put back", 80),
+            ("edits refused", 93),
+        ])
+    );
 }

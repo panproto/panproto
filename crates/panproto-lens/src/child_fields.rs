@@ -1286,19 +1286,23 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Whether a graph builtin can see the contents coordinate `at` takes: its
-    /// child holds a record as fields, which a builtin reaching the child
-    /// returns, or its parent holds fields of its own, which restoration may
-    /// make of them. A builtin returns ids, anchors and fields, never a
-    /// value, so a coordinate whose contents are values is seen by none.
+    /// Whether a graph builtin can see a content coordinate `at` may take:
+    /// one of its candidates, its recorded content, its content in the view
+    /// and its child's in the source structure, holds a record as fields,
+    /// which a builtin reaching the child returns, or its parent holds fields
+    /// of its own, which restoration may make of them. A builtin returns
+    /// ids, anchors and fields, never a value, so a coordinate whose every
+    /// content is a value is seen by none.
     fn visible(&self, at: usize) -> bool {
         let coordinate = &self.coordinates[at];
+        let in_structure = self.structure.nodes.get(&coordinate.child);
         let fielded = coordinate
             .recorded
-            .as_ref()
-            .unwrap_or(&coordinate.on_child)
-            .value
-            .is_none();
+            .iter()
+            .chain(std::iter::once(&coordinate.on_child))
+            .any(|content| content.value.is_none())
+            || in_structure
+                .is_some_and(|node| node.value.is_none() || !node.extra_fields.is_empty());
         let holding = |tree: &WInstance| {
             tree.nodes
                 .get(&coordinate.parent)

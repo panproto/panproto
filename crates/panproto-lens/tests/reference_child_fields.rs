@@ -19,7 +19,7 @@ use panproto_inst::{CaseBranch, CompiledMigration, FieldTransform, Node, Value, 
 use panproto_lens::{Complement, Lens, LensError, get, put};
 use panproto_reference::lens::{
     Bindings, ChildComplement, Content, Function, Operation, Predicate, Record, child_get,
-    child_put, child_put_solutions, child_put_together,
+    child_put_earlier, child_put_solutions, child_put_together_earlier,
 };
 use panproto_reference::value::{Presence, Value as RefValue};
 use panproto_schema::{Edge, Protocol, Schema, SchemaBuilder};
@@ -877,8 +877,12 @@ impl Put<'_> {
             counts.renamed += 1;
             return;
         }
-        let by_parts = child_put(self.operations, shown, reference_complement);
-        let together = child_put_together(self.operations, shown, reference_complement);
+        // The complement records the record's fields before its program ran
+        // exactly where the program wrote one.
+        let written = complement.original_extra_fields.contains_key(&0);
+        let by_parts = child_put_earlier(self.operations, shown, reference_complement, written);
+        let together =
+            child_put_together_earlier(self.operations, shown, reference_complement, written);
         if by_parts.is_some() != together.is_some() {
             counts.refused_apart += 1;
         }
@@ -1013,7 +1017,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_1() {
         counts_of(
             [2, 1450, 701],
             [21_254, 77, 15_681, 0, 0, 0],
-            [19_200, 77, 17_735, 534, 0, 0],
+            [19_734, 77, 17_201, 0, 0, 0],
         )
     );
 }
@@ -1025,7 +1029,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_2() {
         counts_of(
             [15, 1178, 577],
             [18_281, 87, 11_141, 4, 0, 0],
-            [17_504, 87, 11_918, 47, 0, 0],
+            [17_547, 87, 11_875, 4, 0, 0],
         )
     );
 }
@@ -1037,7 +1041,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_3() {
         counts_of(
             [3, 1384, 479],
             [23_103, 108, 16_456, 4, 0, 0],
-            [20_307, 108, 19_252, 525, 0, 0],
+            [20_828, 108, 18_731, 4, 0, 0],
         )
     );
 }
@@ -1049,7 +1053,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_4() {
         counts_of(
             [4, 1371, 483],
             [18_355, 158, 16_466, 0, 0, 0],
-            [17_419, 158, 17_402, 69, 0, 0],
+            [17_488, 158, 17_333, 0, 0, 0],
         )
     );
 }

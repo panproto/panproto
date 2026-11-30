@@ -5092,6 +5092,8 @@
             "panproto_reference::lens::child_get",
             "panproto_reference::lens::child_put",
             "panproto_reference::lens::child_put_together",
+            "panproto_reference::lens::child_put_earlier",
+            "panproto_reference::lens::child_put_together_earlier",
             "panproto_reference::lens::child_put_solutions"
           ],
           "consumers": [

@@ -39,6 +39,7 @@ mod default_synthesis;
 pub mod derived;
 pub mod diff_to_protolens;
 pub mod dispatch;
+mod earlier_complement;
 pub mod edit_error;
 pub mod edit_laws;
 pub mod edit_lens;
