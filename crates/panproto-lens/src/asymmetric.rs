@@ -832,7 +832,7 @@ pub(crate) fn put_on_route(
     let mut candidates = Vec::new();
     let mut tried: Vec<Vec<(u32, String)>> = Vec::new();
     for mode in [GiveBack::Recorded, GiveBack::Differing] {
-        let (given_back, pairs, changed) = fold_children(lens, view, complement, mode);
+        let (given_back, pairs, changed) = fold_children(lens, view, complement, mode, false);
         if !changed || (mode == GiveBack::Differing && tried.contains(&pairs)) {
             continue;
         }
@@ -844,6 +844,19 @@ pub(crate) fn put_on_route(
             candidates.push(source);
         }
         tried.push(pairs);
+    }
+    // A field a rename moves over a key the source has no child at is shown
+    // by a serialization as a child: read it as the field, keeping the source
+    // only where it holds no field of its own the source did not.
+    let (folded, _, _) = fold_children(lens, view, complement, GiveBack::None, true);
+    if folded.nodes.len() != view.nodes.len()
+        && let Ok(source) = restored_source(lens, &folded, complement)
+        && source
+            .nodes
+            .keys()
+            .all(|id| holds_only_its_own(&source, view, complement, *id))
+    {
+        candidates.push(source);
     }
     let refused = match restored_source(lens, view, complement) {
         Ok(source) => {
@@ -913,7 +926,7 @@ pub fn fold_computed_children_into_fields(
     view: &WInstance,
     complement: &Complement,
 ) -> WInstance {
-    fold_children(lens, view, complement, GiveBack::None).0
+    fold_children(lens, view, complement, GiveBack::None, false).0
 }
 
 /// Which source children a field shadows [`fold_children`] gives back.
@@ -934,13 +947,16 @@ enum GiveBack {
 /// the parent's field and the child takes its recorded content. With
 /// [`GiveBack::Differing`], a child showing its record is left as it is, and
 /// one showing it as a serialization does (an absent value as null) takes its
-/// record without giving it back. The view, the parents and keys given back,
-/// and whether any child changed.
+/// record without giving it back. Where `renamed` says so, a child under a
+/// key a rename may move a field to, with no source arc, is folded too, as
+/// a computed one is. The view, the parents and keys given back, and whether
+/// any child changed.
 fn fold_children(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
     shadows: GiveBack,
+    renamed: bool,
 ) -> (WInstance, Vec<(u32, String)>, bool) {
     if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
         return (view.clone(), Vec::new(), false);
@@ -1000,7 +1016,7 @@ fn fold_children(
                 continue;
             };
             if !source_arcs.contains(&(id, child)) {
-                if derived.contains(&key) {
+                if derived.contains(&key) || renamed {
                     folds.push((id, key, child, value));
                 }
             } else if shadows != GiveBack::None

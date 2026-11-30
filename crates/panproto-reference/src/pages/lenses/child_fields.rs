@@ -1004,7 +1004,7 @@ fn gated(
         let Some((again, taken)) = child_get(program, &candidate) else {
             continue;
         };
-        if !again.presents(view) {
+        if !shows(&again, view) {
             continue;
         }
         if reproduces(complement, &again, &taken) {
@@ -1013,6 +1013,43 @@ fn gated(
         shows_view.get_or_insert(candidate);
     }
     shows_view
+}
+
+/// Definition: whether a record get shows, `again`, shows `view` as a tree
+/// put compares them: under each key, a field both hold is the same and so
+/// is the child under it; a field one holds and the other holds on its child
+/// alone is the same value, the child it shadows not compared; a child both
+/// hold alone is the same content. A null value held as null and as the null
+/// value are alike.
+fn shows(again: &Record, view: &Record) -> bool {
+    let alike = |content: Option<&Content>| -> Option<Content> {
+        content.map(|content| match content {
+            Content::Value(Presence::Present(Value::Null)) => Content::Value(Presence::Null),
+            other => other.clone(),
+        })
+    };
+    let keys: BTreeSet<&String> = again
+        .own
+        .keys()
+        .chain(again.children.keys())
+        .chain(view.own.keys())
+        .chain(view.children.keys())
+        .collect();
+    keys.into_iter()
+        .all(|key| match (again.own.get(key), view.own.get(key)) {
+            (Some(got), Some(put)) => {
+                got == put && alike(again.children.get(key)) == alike(view.children.get(key))
+            }
+            (Some(got), None) => view
+                .children
+                .get(key)
+                .is_some_and(|child| child.shown() == *got),
+            (None, Some(put)) => again
+                .children
+                .get(key)
+                .is_some_and(|child| child.shown() == *put),
+            (None, None) => alike(again.children.get(key)) == alike(view.children.get(key)),
+        })
 }
 
 /// Definition: whether get, showing `again` and taking `taken`, gives back
@@ -1063,7 +1100,7 @@ fn second_source(
             .children
             .insert(key.clone(), Content::Value(Presence::Present(moved)));
         child_get(program, &other).is_some_and(|(again, taken)| {
-            again.presents(view) && reproduces(complement, &again, &taken)
+            shows(&again, view) && reproduces(complement, &again, &taken)
         })
     })
 }

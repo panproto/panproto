@@ -26,7 +26,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use panproto_inst::identity::IdentityCarrier;
 use panproto_inst::value::{FieldPresence, Value};
 use panproto_inst::{PutDomainError, ViewRef, WInstance};
 use panproto_schema::Protocol;
@@ -128,14 +127,12 @@ fn verdict(
     let put_get = match route {
         Route::Tree(view) => {
             let synthesized: BTreeSet<u32> = complement.synthesized_nodes.iter().copied().collect();
-            crate::child_fields::put_get_divergence(*view, &again, &synthesized).map(
-                |(id, field)| {
-                    crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
-                        elem: ViewRef::Node(id),
-                        field,
-                    })
-                },
-            )
+            tree_divergence(view, &again, &synthesized).map(|(id, field)| {
+                crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+                    elem: ViewRef::Node(id),
+                    field,
+                })
+            })
         }
         Route::Json { protocol, view } => json_divergence(lens, protocol, view, candidate),
     };
@@ -144,6 +141,87 @@ fn verdict(
         put_get,
         reproduces,
     }
+}
+
+/// The first node of `view`, and field of it, at which `again` shows
+/// something else, or `None`: the two hold the same nodes, but for a child
+/// one holds where the other holds a field of its parent under the child's
+/// column, and the same arcs between them, and
+/// [`crate::child_fields::put_get_divergence`] finds no field or value that
+/// differs, a null value held as null and as the null value alike. The
+/// nodes `get` synthesized are left out.
+fn tree_divergence(
+    view: &WInstance,
+    again: &WInstance,
+    synthesized: &BTreeSet<u32>,
+) -> Option<(u32, String)> {
+    let (view, again) = (null_values_alike(view), null_values_alike(again));
+    if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, synthesized) {
+        return Some(found);
+    }
+    let folded = |tree: &WInstance, other: &WInstance, id: u32| -> bool {
+        let leaf = !tree.arcs.iter().any(|(parent, _, _)| *parent == id);
+        leaf && tree.arcs.iter().any(|(parent, child, edge)| {
+            *child == id
+                && other.nodes.get(parent).is_some_and(|node| {
+                    node.extra_fields
+                        .contains_key(edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str()))
+                })
+        })
+    };
+    let mut ids: Vec<u32> = view
+        .nodes
+        .keys()
+        .chain(again.nodes.keys())
+        .copied()
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in ids.iter().copied().filter(|id| !synthesized.contains(id)) {
+        let missing = match (view.nodes.contains_key(&id), again.nodes.contains_key(&id)) {
+            (true, false) => !folded(&view, &again, id),
+            (false, true) => !folded(&again, &view, id),
+            _ => false,
+        };
+        if missing {
+            return Some((id, "__node__".to_owned()));
+        }
+    }
+    let arcs = |tree: &WInstance, other: &WInstance| -> BTreeSet<(u32, u32, String)> {
+        tree.arcs
+            .iter()
+            .filter(|(parent, child, _)| {
+                other.nodes.contains_key(parent)
+                    && other.nodes.contains_key(child)
+                    && !synthesized.contains(child)
+            })
+            .map(|(parent, child, edge)| {
+                (
+                    *parent,
+                    *child,
+                    edge.name
+                        .as_deref()
+                        .unwrap_or_else(|| edge.tgt.as_str())
+                        .to_owned(),
+                )
+            })
+            .collect()
+    };
+    arcs(&view, &again)
+        .symmetric_difference(&arcs(&again, &view))
+        .next()
+        .map(|(_, child, _)| (*child, "__arc__".to_owned()))
+}
+
+/// `tree` with every value present as the null value held as null.
+fn null_values_alike(tree: &WInstance) -> WInstance {
+    let mut tree = tree.clone();
+    for node in tree.nodes.values_mut() {
+        if matches!(node.value, Some(FieldPresence::Present(Value::Null))) {
+            node.value = Some(FieldPresence::Null);
+        }
+    }
+    tree
 }
 
 /// Why `candidate`, written as JSON and read back under `protocol`, is not
@@ -250,7 +328,8 @@ fn comparable(complement: &Complement) -> serde_json::Value {
 /// that does not record source children took it: a node's value only where
 /// the view shows another, its fields only where the view shows others, and
 /// the edge of an arc only into a node with children.
-pub(crate) fn without_child_records(view: &WInstance, taken: &Complement) -> Complement {
+#[must_use]
+pub fn without_child_records(view: &WInstance, taken: &Complement) -> Complement {
     let canonical_value = |value: &Option<FieldPresence>| serde_json::to_value(value).ok();
     let canonical_fields = |fields: &HashMap<String, Value>| {
         fields

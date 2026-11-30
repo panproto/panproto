@@ -410,8 +410,33 @@ pub fn put_get_divergence<T: Shown>(
         .filter(|id| !synthesized.contains(id) && again.shown_node(*id).is_some())
         .collect();
     ids.sort_unstable();
+    // The children a field of their parent shadows in one of the two, which
+    // are not compared themselves.
     let mut shadowed = BTreeSet::new();
     for &id in &ids {
+        let (Some(put_node), Some(got_node)) = (view.shown_node(id), again.shown_node(id)) else {
+            continue;
+        };
+        for key in put_node
+            .extra_fields
+            .keys()
+            .chain(got_node.extra_fields.keys())
+        {
+            let child = match (
+                put_node.extra_fields.contains_key(key),
+                got_node.extra_fields.contains_key(key),
+            ) {
+                (false, true) => alone(view, id, key),
+                (true, false) => alone(again, id, key),
+                _ => None,
+            };
+            shadowed.extend(child);
+        }
+    }
+    for &id in &ids {
+        if shadowed.contains(&id) {
+            continue;
+        }
         let (Some(put_node), Some(got_node)) = (view.shown_node(id), again.shown_node(id)) else {
             continue;
         };
