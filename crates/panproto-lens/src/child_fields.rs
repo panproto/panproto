@@ -105,14 +105,15 @@ fn shown_fields(view: &WInstance, arcs: &Arcs<'_>, parent: u32) -> HashMap<Strin
 
 /// `shown`, the value of `key`, carried back through the inverses of
 /// `rewrites` in reverse order, each evaluated with `key` bound to the value
-/// so far beside `fields`, with whether every inverse evaluated. A rewrite
-/// without an inverse, or whose inverse does not evaluate, passes the value
-/// on.
+/// so far beside `fields` and graph builtins read in the tree of `at` at its
+/// node, with whether every inverse evaluated. A rewrite without an inverse,
+/// or whose inverse does not evaluate, passes the value on.
 fn carried_back(
     rewrites: &[&FieldTransform],
     key: &str,
     shown: &Value,
     mut fields: HashMap<String, Value>,
+    at: (&WInstance, u32),
 ) -> (Value, bool) {
     let mut value = shown.clone();
     let mut evaluated = true;
@@ -130,7 +131,8 @@ fn carried_back(
         };
         fields.insert(key.to_owned(), value.clone());
         let env = panproto_inst::build_env_from_extra_fields(&fields);
-        match panproto_expr::eval(inverse, &env, &panproto_expr::EvalConfig::default()) {
+        let config = panproto_expr::EvalConfig::default();
+        match panproto_inst::eval_with_instance(inverse, &env, &config, at.0, Some(at.1)) {
             Ok(result) => value = panproto_inst::expr_literal_to_value(&result),
             Err(_) => evaluated = false,
         }
@@ -192,7 +194,8 @@ pub fn record(
             && (rewrites.is_empty() || {
                 let shown = presented(after);
                 let beside = shown_fields(view, &arcs, field.parent);
-                let (value, evaluated) = carried_back(rewrites, &field.key, &shown, beside);
+                let (value, evaluated) =
+                    carried_back(rewrites, &field.key, &shown, beside, (source, field.parent));
                 evaluated && same(&value, &shown)
             });
         if determined {
@@ -1582,11 +1585,13 @@ impl<'a> Search<'a> {
             }
         };
         let beside = shown_fields(self.view, &self.arcs, coordinate.parent);
+        let at = (&self.structure, coordinate.parent);
         let (carried, _) = carried_back(
             &outcome.rewrites,
             &coordinate.key,
             &coordinate.shown,
             beside.clone(),
+            at,
         );
         offer(content(carried));
         offer(coordinate.on_child.clone());
@@ -1596,6 +1601,7 @@ impl<'a> Search<'a> {
                 &coordinate.key,
                 &coordinate.shown,
                 beside.clone(),
+                at,
             );
             if evaluated {
                 offer(content(alone));

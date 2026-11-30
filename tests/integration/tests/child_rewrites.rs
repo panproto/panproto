@@ -882,3 +882,30 @@ fn a_child_a_field_shadows_is_put_back_through_its_serialization() {
         check_puts(&case, &[]);
     }
 }
+
+/// A rewrite whose inverse reads the root by its id: an edit of an item is
+/// carried back through the inverse evaluated in the tree.
+#[test]
+fn an_inverse_reading_another_element_by_id_is_evaluated_in_the_tree() {
+    let case = Case::new(serde_json::json!({
+        "name": "a shifted by the arcs out of the root",
+        "properties": {
+            "t": {"type": "integer"},
+            "items": {"type": "array", "items": {"type": "ref", "ref": "#it"}},
+        },
+        "defs": {"it": {"type": "object", "properties": {
+            "a": {"type": "integer"}, "b": {"type": "integer"},
+        }}},
+        "programs": {"com.example.note#it": [
+            {"rewrite": "a", "to": "a + edge_count(0)", "from": "a - edge_count(0)"},
+        ]},
+        "source": {"t": 1, "items": [{"a": 1, "b": 2}, {"a": 3, "b": 4}]},
+    }));
+    check_puts(
+        &case,
+        &[(
+            serde_json::json!({"t": 1, "items": [{"a": 8, "b": 2}, {"a": 5, "b": 4}]}),
+            serde_json::json!({"t": 1, "items": [{"a": 6, "b": 2}, {"a": 3, "b": 4}]}),
+        )],
+    );
+}
