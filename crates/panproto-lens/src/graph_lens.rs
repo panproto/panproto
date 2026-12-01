@@ -324,9 +324,9 @@ fn same_edge_label(put: &Edge, got: &Edge) -> bool {
 /// its id. Matched, the two graphs hold the same nodes, each with the same
 /// anchor, discriminator, position, shape and annotations, and the same
 /// edges, each between the same nodes under the same schema edge
-/// ([`same_edge_label`]) at the same position. Their values and fields are those
-/// [`crate::child_fields::put_get_divergence`] finds no difference in, and
-/// a synthesized node's value and fields those of its match.
+/// ([`same_edge_label`]) at the same position. Each node holds the same
+/// value and the same fields as its match: a graph view holds no field on a
+/// child, so no field is compared with a child's value.
 fn graph_divergence(
     view: &GInstance,
     view_index: &panproto_inst::SynthIndex,
@@ -342,10 +342,6 @@ fn graph_divergence(
     };
     if keys(view_index) != keys(again_index) {
         return Some((first(), "__synthesized__".to_owned()));
-    }
-    let synthesized: BTreeSet<u32> = view_index.nodes.keys().copied().collect();
-    if let Some(found) = crate::child_fields::put_get_divergence(view, again, &synthesized) {
-        return Some(found);
     }
     let again_nodes: BTreeMap<&panproto_inst::SynthKey, u32> = again_index
         .nodes
@@ -371,9 +367,6 @@ fn graph_divergence(
             return Some((id, part.to_owned()));
         }
         matched.insert(other);
-        if !synthesized.contains(&id) {
-            continue;
-        }
         if !presence_equiv(put.value.as_ref(), got.value.as_ref()) {
             return Some((id, "__value__".to_owned()));
         }
