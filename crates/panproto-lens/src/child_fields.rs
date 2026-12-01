@@ -364,9 +364,10 @@ impl Shown for panproto_inst::GInstance {
 /// and by the child in the other, as a serialization presents both, where
 /// that child is the only one of its column, is childless, carries nothing
 /// beyond its value (no discriminator, position or annotations, and no
-/// fields beside a value), and shows the field's value, in each of the two
-/// that holds it ([`folds`]). The child so paired is not compared itself;
-/// every other field is compared with the same field.
+/// fields beside a value), and shows the field's value, and where the view
+/// put was given holds it under the field, shows the field's value there
+/// too ([`folds`]). The child so paired is not compared itself; every other
+/// field is compared with the same field.
 pub fn put_get_divergence<T: Shown>(
     view: &T,
     again: &T,
@@ -394,8 +395,8 @@ pub fn put_get_divergence<T: Shown>(
                 put_node.extra_fields.get(key),
                 got_node.extra_fields.get(key),
             ) {
-                (None, Some(field)) => folds(view, again, id, key, field),
-                (Some(field), None) => folds(again, view, id, key, field),
+                (None, Some(field)) => folds(view, again, id, key, field, false),
+                (Some(field), None) => folds(again, view, id, key, field, true),
                 _ => None,
             };
             shadowed.extend(child);
@@ -419,8 +420,8 @@ pub fn put_get_divergence<T: Shown>(
                 got_node.extra_fields.get(key),
             ) {
                 (Some(a), Some(b)) => asymmetric::value_equiv(a, b),
-                (None, Some(field)) => folds(view, again, id, key, field).is_some(),
-                (Some(field), None) => folds(again, view, id, key, field).is_some(),
+                (None, Some(field)) => folds(view, again, id, key, field, false).is_some(),
+                (Some(field), None) => folds(again, view, id, key, field, true).is_some(),
                 (None, None) => true,
             };
             if !agrees {
@@ -440,13 +441,27 @@ pub fn put_get_divergence<T: Shown>(
 }
 
 /// The child of `id` in `tree` that shows `field`, the field of column
-/// `key` that `other` holds on `id` and `tree` does not, or `None`: the
-/// only child of that column, childless, carrying nothing beyond its value,
-/// whose value is `field`; and, where `other` holds that child too, there
-/// childless, carrying nothing beyond its value, and showing `field` alike.
-/// A child that carries more, or shows another value, is a part of the view
-/// the field does not show, and is not set aside.
-fn folds<T: Shown>(tree: &T, other: &T, id: u32, key: &str, field: &Value) -> Option<u32> {
+/// `key` that `other` holds on `id` and `tree` does not, or `None`.
+///
+/// In `tree` it is the only child of that column, childless, carrying
+/// nothing beyond its value (no discriminator, position or annotations, and
+/// no fields beside a value), and its value is `field`. Where `other` holds
+/// that child too, under its field, it carries nothing beyond its value
+/// there either; and where `other` is the view put was given
+/// (`other_is_view`), its value there is `field` as well, since a value the
+/// view holds on it would otherwise be lost. Where `other` is the view get
+/// shows of the candidate, the value it holds there is get's, hidden under
+/// the field, which shows what the view's child shows. A child that carries
+/// more, or whose view value is another, is a part of the view the field
+/// does not show, and is not set aside.
+fn folds<T: Shown>(
+    tree: &T,
+    other: &T,
+    id: u32,
+    key: &str,
+    field: &Value,
+    other_is_view: bool,
+) -> Option<u32> {
     let mut named = tree
         .shown_children(id)
         .into_iter()
@@ -455,17 +470,18 @@ fn folds<T: Shown>(tree: &T, other: &T, id: u32, key: &str, field: &Value) -> Op
     let (Some(child), None) = (named.next(), named.next()) else {
         return None;
     };
-    let shows = |within: &T| {
+    let bare = |within: &T, shows: bool| {
         within.shown_children(child).is_empty()
             && within.shown_node(child).is_some_and(|node| {
                 node.discriminator.is_none()
                     && node.position.is_none()
                     && node.annotations.is_empty()
                     && (node.value.is_none() || node.extra_fields.is_empty())
-                    && asymmetric::value_equiv(&presented(node), field)
+                    && (!shows || asymmetric::value_equiv(&presented(node), field))
             })
     };
-    (shows(tree) && (other.shown_node(child).is_none() || shows(other))).then_some(child)
+    (bare(tree, true) && (other.shown_node(child).is_none() || bare(other, other_is_view)))
+        .then_some(child)
 }
 
 /// What a child holds in place of a value: put restores these and nothing

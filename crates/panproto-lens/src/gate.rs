@@ -143,7 +143,9 @@ fn verdict(
 /// every other node by its id. Matched, the two views hold the same nodes,
 /// but for a childless child that one holds where the other, and not the
 /// one, holds a field of its parent under the child's column, and that
-/// carries nothing beyond the field's value; the same root and schema root;
+/// carries nothing beyond its value and shows the field's
+/// ([`crate::child_fields::put_get_divergence`]); the same root and schema
+/// root;
 /// each node the same anchor, discriminator, position, shape and
 /// annotations; each parent the same children in the same order, each under
 /// the same column, but for those childless children; and the same fans.
@@ -402,8 +404,10 @@ fn corrupted(candidate: WInstance) -> WInstance {
 /// The source put restores from `view` and `complement` reading the view
 /// as it holds its fields, with no source child given back.
 ///
-/// This is the candidate the restoration lemma is about. Where `view` and `complement` are
-/// those `get` took of a source, `get` of this source gives back both, which
+/// This is the candidate the restoration lemma is about. Where `view` and
+/// `complement` are those `get` took of a source that satisfies its
+/// schema's key, required-cell and fan declarations, `get` of this source
+/// gives back both, which
 /// is what the complement's records are for and what makes `GetPut` hold
 /// wherever no other source shares the view and complement.
 ///
