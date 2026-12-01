@@ -1203,7 +1203,8 @@ fn every_route_refuses_a_fault_in_the_structure_of_the_source() {
         Some(case.json["source"].clone())
     );
     let mut admitted = Vec::new();
-    let tree_faults: [(&str, lens::fault::Fault); 3] = [
+    let tree_faults: [(&str, lens::fault::Fault); 4] = [
+        ("forged schema root", faults::forged_schema_root),
         ("swapped arcs", faults::swapped_arcs),
         (
             "forged root discriminator",
@@ -1416,12 +1417,13 @@ fn put_refuses_a_fold_that_loses_part_of_a_child() {
 /// put that ends with the gate: a route returns a source only where `get` of
 /// it, as the route hands it back, shows the view the route was given, as
 /// the strict comparison of the law checker, independent of the gate's,
-/// finds it.
+/// finds it, or as it differs only where a bare leaf stands for its
+/// parent's field ([`folds_alone`]).
 #[test]
 fn every_route_ends_with_the_gate_under_injected_faults() {
     use lens::fault::{Fault, faults, with_fault};
     use lens::lens_shape::{LensShape, TreeShape};
-    let injected: [(&str, Fault); 6] = [
+    let injected: [(&str, Fault); 9] = [
         ("moved integer", faults::moved_integer),
         ("added field", faults::added_field),
         ("dropped child", faults::dropped_child),
@@ -1434,6 +1436,9 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             "forged item discriminator",
             faults::forged_item_discriminator,
         ),
+        ("forged schema root", faults::forged_schema_root),
+        ("folded leaf", faults::folded_leaf),
+        ("unfolded field", faults::unfolded_field),
     ];
     let mut failures = Vec::new();
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
@@ -1455,7 +1460,9 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             let outcome = in_memory.map_or("refused", |found| {
                 let (again, taken) = get(&case.lens, &found).unwrap();
                 let again_index = TreeShape::synth_index(&again, &taken);
-                if TreeShape::divergence(&view, &view_index, &again, &again_index).is_some() {
+                if TreeShape::divergence(&view, &view_index, &again, &again_index).is_some()
+                    && !folds_alone(&case, &view, &again)
+                {
                     failures.push(format!(
                         "{name}, {fault}, in memory: put {}",
                         case.write(&found)
@@ -1496,6 +1503,10 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             ("dropped child: serialized, refused", 1_644),
             ("dropped graph edge: graph, refused", 1_794),
             ("dropped graph node: graph, refused", 1_794),
+            ("folded leaf: in memory, put back", 197),
+            ("folded leaf: in memory, refused", 1_597),
+            ("folded leaf: serialized, put back", 1_730),
+            ("folded leaf: serialized, refused", 64),
             ("forged graph discriminator: graph, refused", 1_794),
             ("forged item discriminator: in memory, put back", 1_792),
             ("forged item discriminator: in memory, refused", 2),
@@ -1503,6 +1514,8 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             ("forged item discriminator: serialized, refused", 2),
             ("forged root discriminator: in memory, refused", 1_794),
             ("forged root discriminator: serialized, refused", 1_794),
+            ("forged schema root: in memory, refused", 1_794),
+            ("forged schema root: serialized, refused", 1_794),
             ("moved graph integer: graph, put back", 4),
             ("moved graph integer: graph, refused", 1_790),
             ("moved integer: in memory, put back", 4),
@@ -1513,11 +1526,121 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             ("swapped arcs: in memory, refused", 2),
             ("swapped arcs: serialized, put back", 1_792),
             ("swapped arcs: serialized, refused", 2),
+            ("unfolded field: in memory, put back", 1_794),
+            ("unfolded field: serialized, put back", 1_794),
         ]
         .into_iter()
         .map(|(fault, count)| (fault.to_owned(), count))
         .collect::<std::collections::BTreeMap<_, _>>()
     );
+}
+
+/// Whether `again` differs from `view` only where definition 10 of the
+/// lens chapter lets a childless child stand for its parent's field,
+/// checked apart from the gate: the two serialize alike, hold the same root
+/// and schema root, and every node one holds and the other does not is a
+/// leaf that is the only one of its column, carries nothing beyond its
+/// value, and whose parent holds the field of its column in the other. A
+/// node both hold has the same anchor, discriminator, position, shape,
+/// annotations and children, and the same value, but where the parent
+/// holds the field of its column in `again` and not in `view`, under which
+/// get leaves its own value on the child.
+fn folds_alone(case: &Case, view: &WInstance, again: &WInstance) -> bool {
+    let column = |edge: &panproto_core::schema::Edge| {
+        edge.name
+            .as_deref()
+            .unwrap_or_else(|| edge.tgt.as_str())
+            .to_owned()
+    };
+    let parent_of = |tree: &WInstance, id: u32| {
+        tree.arcs
+            .iter()
+            .find(|(_, child, _)| *child == id)
+            .map(|(parent, _, edge)| (*parent, column(edge)))
+    };
+    let children = |tree: &WInstance, id: u32| {
+        tree.arcs
+            .iter()
+            .filter(|(parent, _, _)| *parent == id)
+            .map(|(_, child, edge)| (*child, column(edge)))
+            .collect::<Vec<_>>()
+    };
+    let holds = |tree: &WInstance, id: u32, key: &str| {
+        tree.nodes
+            .get(&id)
+            .is_some_and(|node| node.extra_fields.contains_key(key))
+    };
+    let stands_for_field = |tree: &WInstance, other: &WInstance, id: u32| {
+        let node = &tree.nodes[&id];
+        let Some((parent, key)) = parent_of(tree, id) else {
+            return false;
+        };
+        children(tree, id).is_empty()
+            && children(tree, parent)
+                .iter()
+                .filter(|(_, named)| *named == key)
+                .count()
+                == 1
+            && node.discriminator.is_none()
+            && node.position.is_none()
+            && node.annotations.is_empty()
+            && (node.value.is_none() || node.extra_fields.is_empty())
+            && holds(other, parent, &key)
+            && !holds(tree, parent, &key)
+    };
+    if case.write(view) != case.write(again)
+        || view.root != again.root
+        || view.schema_root != again.schema_root
+    {
+        return false;
+    }
+    let only = |tree: &WInstance, other: &WInstance| {
+        tree.nodes
+            .keys()
+            .filter(|id| !other.nodes.contains_key(id))
+            .all(|&id| stands_for_field(tree, other, id))
+    };
+    if !only(view, again) || !only(again, view) {
+        return false;
+    }
+    let shared = |tree: &WInstance, id: u32| {
+        children(tree, id)
+            .into_iter()
+            .filter(|(child, _)| view.nodes.contains_key(child) && again.nodes.contains_key(child))
+            .collect::<Vec<_>>()
+    };
+    // A field one holds and the other does not: the other holds a child of
+    // its column, which the serializations, equal, show alike.
+    let fields_alike = |put: &panproto_core::inst::Node,
+                        got: &panproto_core::inst::Node,
+                        id: u32| {
+        put.extra_fields
+            .keys()
+            .chain(got.extra_fields.keys())
+            .all(
+                |key| match (put.extra_fields.get(key), got.extra_fields.get(key)) {
+                    (Some(a), Some(b)) => a == b,
+                    (None, Some(_)) => children(view, id).iter().any(|(_, named)| named == key),
+                    (Some(_), None) => children(again, id).iter().any(|(_, named)| named == key),
+                    (None, None) => true,
+                },
+            )
+    };
+    view.nodes.iter().all(|(&id, put)| {
+        let Some(got) = again.nodes.get(&id) else {
+            return true;
+        };
+        let hidden = parent_of(view, id)
+            .is_some_and(|(parent, key)| holds(again, parent, &key) && !holds(view, parent, &key));
+        put.anchor == got.anchor
+            && put.discriminator == got.discriminator
+            && put.position == got.position
+            && put.shape == got.shape
+            && put.annotations == got.annotations
+            && shared(view, id) == shared(again, id)
+            && fields_alike(put, got, id)
+            && (hidden || put.value == got.value)
+    })
 }
 
 /// Graph put of the graph form of `source` under each graph fault: put
