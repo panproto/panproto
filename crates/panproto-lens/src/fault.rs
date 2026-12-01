@@ -223,6 +223,104 @@ pub mod faults {
         source
     }
 
+    /// The source with a schema root no view shows.
+    #[must_use]
+    pub fn forged_schema_root(mut source: WInstance) -> WInstance {
+        source.schema_root = "forged".into();
+        source
+    }
+
+    /// The lowest-numbered childless child of the root holding a value,
+    /// the only child of its column, whose column the root holds no field
+    /// under, removed with its arc, and its value held by the root as the
+    /// field of that column.
+    #[must_use]
+    pub fn folded_leaf(mut source: WInstance) -> WInstance {
+        let root = source.root;
+        let Some((leaf, key, value)) = sole_leaves(&source, root)
+            .into_iter()
+            .filter(|(_, key)| {
+                source
+                    .nodes
+                    .get(&root)
+                    .is_some_and(|node| !node.extra_fields.contains_key(key))
+            })
+            .find_map(|(leaf, key)| {
+                let value = match &source.nodes.get(&leaf)?.value {
+                    Some(FieldPresence::Present(value)) => value.clone(),
+                    Some(FieldPresence::Null) => Value::Null,
+                    _ => return None,
+                };
+                Some((leaf, key, value))
+            })
+        else {
+            return source;
+        };
+        source.nodes.remove(&leaf);
+        source.arcs.retain(|(_, child, _)| *child != leaf);
+        if let Some(node) = source.nodes.get_mut(&root) {
+            node.extra_fields.insert(key, value);
+        }
+        WInstance::new(
+            source.nodes,
+            source.arcs,
+            source.fans,
+            source.root,
+            source.schema_root,
+        )
+    }
+
+    /// The root's field of the least column under which it has one child
+    /// and that child is childless, removed, and its value held by that
+    /// child as its own.
+    #[must_use]
+    pub fn unfolded_field(mut source: WInstance) -> WInstance {
+        let root = source.root;
+        let mut leaves = sole_leaves(&source, root);
+        leaves.sort_by(|a, b| a.1.cmp(&b.1));
+        let Some((leaf, value)) = leaves.into_iter().find_map(|(leaf, key)| {
+            let value = source.nodes.get_mut(&root)?.extra_fields.remove(&key)?;
+            Some((leaf, value))
+        }) else {
+            return source;
+        };
+        if let Some(node) = source.nodes.get_mut(&leaf) {
+            node.value = Some(FieldPresence::Present(value));
+        }
+        source
+    }
+
+    /// The childless children of `parent` that are the only children of
+    /// their column, in arc order, each with its column.
+    fn sole_leaves(source: &WInstance, parent: u32) -> Vec<(u32, String)> {
+        let column = |edge: &panproto_schema::Edge| {
+            edge.name
+                .as_deref()
+                .unwrap_or_else(|| edge.tgt.as_str())
+                .to_owned()
+        };
+        let parents: std::collections::BTreeSet<u32> =
+            source.arcs.iter().map(|(parent, _, _)| *parent).collect();
+        let mut by_column: std::collections::BTreeMap<String, Vec<u32>> =
+            std::collections::BTreeMap::new();
+        for (from, child, edge) in &source.arcs {
+            if *from == parent {
+                by_column.entry(column(edge)).or_default().push(*child);
+            }
+        }
+        source
+            .arcs
+            .iter()
+            .filter(|(from, child, _)| *from == parent && !parents.contains(child))
+            .map(|(_, child, edge)| (*child, column(edge)))
+            .filter(|(_, key)| {
+                by_column
+                    .get(key)
+                    .is_some_and(|children| children.len() == 1)
+            })
+            .collect()
+    }
+
     /// The highest-numbered childless node and the arc into it removed.
     #[must_use]
     pub fn dropped_child(mut source: WInstance) -> WInstance {
