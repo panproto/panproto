@@ -2373,6 +2373,7 @@ dependencies = [
  "panproto-lens",
  "panproto-mig",
  "panproto-protocols",
+ "panproto-reference",
  "panproto-schema",
  "proptest",
  "rmp-serde",

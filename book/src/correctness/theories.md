@@ -1,6 +1,6 @@
 # Theories
 
-The theory layer is governed by nine laws. [L-theories-1](#L-theories-1) characterizes well-formed signatures, and [L-theories-2](#L-theories-2) fixes the content and order of their defects; [L-theories-3](#L-theories-3) determines class names; [L-theories-4](#L-theories-4) constructs the colimit and its provenance; [L-theories-5](#L-theories-5) shows that a composition's result is well formed and well typed; [L-theories-6](#L-theories-6) specifies the union-find closure; [L-theories-7](#L-theories-7) checks theory morphisms; [L-theories-8](#L-theories-8) replays recorded compositions; and [L-theories-9](#L-theories-9) gives the free extension and the right Kan extension of models along a morphism by their universal properties. [Pushouts and merge](../explanation/semantics/pushouts-and-merge.md) develops the construction, using the conventions of [Shared notation](../explanation/semantics/shared-notation.md).
+The theory layer is governed by ten laws. [L-theories-1](#L-theories-1) characterizes well-formed signatures, and [L-theories-2](#L-theories-2) fixes the content and order of their defects; [L-theories-3](#L-theories-3) determines class names; [L-theories-4](#L-theories-4) constructs the colimit and its provenance; [L-theories-5](#L-theories-5) shows that a composition's result is well formed and well typed; [L-theories-6](#L-theories-6) specifies the union-find closure; [L-theories-7](#L-theories-7) checks theory morphisms; [L-theories-8](#L-theories-8) replays recorded compositions; [L-theories-9](#L-theories-9) gives the free extension and the right Kan extension of models along a morphism by their universal properties; and [L-theories-10](#L-theories-10) identifies a theory by its content. [Pushouts and merge](../explanation/semantics/pushouts-and-merge.md) develops the construction, using the conventions of [Shared notation](../explanation/semantics/shared-notation.md).
 
 A *theory* has sorts, operations, equations, directed equations and conflict policies. A sort has a name, a telescope of parameters $(p_1 : P_1, \ldots, p_n : P_n)$, a kind, and either no constructor list (an open sort) or a list of constructor names (a closed sort). An operation has a name, a telescope of inputs $(x_1 : S_1, \ldots, x_n : S_n)$, each marked explicit or implicit, and an output sort $S$. A *sort expression* is a sort name $s$, or a sort applied to argument terms $s(t_1, \ldots, t_k)$; its *head* is $s$. In name-free comparisons (the class checks of a composition and the checks of a morphism) $s()$ and $s$ are one sort expression; signature checking reads $s()$ as an application with no arguments, so $s()$ of a sort with parameters is a `SortArity` defect. A *term* is a variable, an application $o(t_1, \ldots, t_k)$ of an operation name, a hole, a local binding $\mathsf{let}\ x = t\ \mathsf{in}\ u$, or a case analysis whose branches bind one name per input of their constructor. A *telescope*'s binders are the names $p_i$ (or $x_i$); the binders before position $i$ are the *context* of position $i$.
 
@@ -398,3 +398,32 @@ A model, its carriers and its operation interpretations are those of `Model`; a 
 - File: `crates/panproto-gat/src/model.rs`
 - File: `crates/panproto-gat/src/model_adjoints.rs`
 - File: `crates/panproto-reference/src/algebra.rs`
+
+## Two theories have one content hash exactly when they have the same content {#L-theories-10}
+
+### Statement
+
+For theories $A$ and $B$, `hash_theory_content`$(A)$ = `hash_theory_content`$(B)$ exactly when $A$ and $B$ have the same content: their sorts, operations, equations, directed equations, policies and parent names agree as sets, where two sorts agree up to the names of their parameters and the order of their constructors, two operations up to the names of their inputs, two equations up to one bijective renaming of their variables applied to both sides and up to orientation, two directed equations up to such a renaming in their stated orientation and with equal implementation, inverse, value kinds and classification, and every term up to the names of its `let` and `case` binders. Theory names, equation and directed-equation names, and hole names are not compared. `hash_theory` is unchanged: it addresses a theory's serialized bytes, so two presentations of one content have different object addresses whenever their bytes differ.
+
+### Outside the domain
+
+The hash is total. Two different contents are separated up to a BLAKE3 collision: the hashed bytes are a length-delimited encoding of the sorted content forms, which determines them.
+
+### Definitions used
+
+The *content form* of a declaration replaces every bound variable by its position: a telescope entry by its index, a `let` or `case` binder by its nesting level, and a free variable by its order of first occurrence, both sides of an equation read together. An undirected equation's form is the lesser of its two orientations' forms.
+
+### Proof
+
+1. Two declarations of one kind have equal content forms exactly when they agree up to the renamings above: replacing each bound name by its position is invariant under a consistent renaming, and two forms that are equal give, position by position, a bijective correspondence of the names, which is such a renaming.
+2. The form of an undirected equation is the lesser of its two orientations', so two equations have equal forms exactly when one agrees with the other in some orientation.
+3. Each kind's forms are sorted and deduplicated, so equal sets of forms give equal bytes whatever the declaration order or repetition, and equal bytes give equal sets. Names that are labels do not enter a form.
+
+### Executable counterpart
+
+- Law ID: `theories.content-hash`
+- Reference: `panproto_reference::content::same_content`, which decides same content directly by simultaneous traversal with an explicit correspondence of names
+- Enumerator: twelve presentations of a dependent theory with a closed sort, an implicit flag, a `let` and a `case` binder: six of one content (renamed binders and labels, reordered and repeated declarations, a reoriented equation, a reordered constructor list) and six changes (a renamed operation, a changed side, a swapped variable, an added law, a flipped implicit flag, a reoriented rewrite rule), every ordered pair compared
+- Differential test: `content_hashes_agree_exactly_when_the_reference_says_the_content_is_the_same`; command: `cargo nextest run -p panproto-vcs --test theory_content_hash --no-tests=fail`
+- File: `crates/panproto-vcs/src/hash.rs`
+- File: `crates/panproto-reference/src/content.rs`
