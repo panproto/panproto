@@ -1,7 +1,8 @@
-//! Fault injection into the candidates put proposes, for tests that check
-//! that the gate every route of put ends with is the last step: with every
-//! candidate corrupted, a route returns only a source `get` of which shows
-//! the view it was given, or refuses.
+//! Fault injection into the candidates put proposes.
+//!
+//! Tests use it to check that the gate every route of put ends with is the
+//! last step: with every candidate corrupted, a route returns only a source
+//! `get` of which shows the view it was given, or refuses.
 //!
 //! Compiled in tests of this crate and under the `fault-injection` feature,
 //! which a crate's tests enable to inject faults into the routes it builds

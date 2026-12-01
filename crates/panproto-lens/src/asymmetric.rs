@@ -844,17 +844,23 @@ pub(crate) fn put_on_route(
         tried.push(pairs);
     }
     // A field a rename moves over a key the source has no child at is shown
-    // by a serialization as a child: read it as the field, keeping the source
-    // only where it holds no field of its own the source did not.
-    let (folded, _, _) = fold_children(lens, view, complement, GiveBack::None, true);
-    if folded.nodes.len() != view.nodes.len()
-        && let Ok(source) = restored_source(lens, &folded, complement)
-        && source
-            .nodes
-            .keys()
-            .all(|id| holds_only_its_own(&source, view, complement, *id))
-    {
-        candidates.push(source);
+    // by a serialization as a child: read it as the field, with the children
+    // given back as above and without, keeping the source only where it holds
+    // no field of its own the source did not.
+    for mode in [GiveBack::Recorded, GiveBack::Differing, GiveBack::None] {
+        let (folded, _, _) = fold_children(lens, view, complement, mode, true);
+        let (unrenamed, _, _) = fold_children(lens, view, complement, mode, false);
+        if folded.nodes.len() == unrenamed.nodes.len() {
+            continue;
+        }
+        if let Ok(source) = restored_source(lens, &folded, complement)
+            && source
+                .nodes
+                .keys()
+                .all(|id| holds_only_its_own(&source, view, complement, *id))
+        {
+            candidates.push(source);
+        }
     }
     let refused = match restored_source(lens, view, complement) {
         Ok(source) => {

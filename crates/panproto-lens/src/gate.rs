@@ -323,8 +323,9 @@ fn corrupted(candidate: WInstance) -> WInstance {
 }
 
 /// The source put restores from `view` and `complement` reading the view
-/// as it holds its fields, with no source child given back: the candidate
-/// that the restoration lemma is about. Where `view` and `complement` are
+/// as it holds its fields, with no source child given back.
+///
+/// This is the candidate the restoration lemma is about. Where `view` and `complement` are
 /// those `get` took of a source, `get` of this source gives back both, which
 /// is what the complement's records are for and what makes `GetPut` hold
 /// wherever no other source shares the view and complement.
