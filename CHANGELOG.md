@@ -2,6 +2,26 @@
 
 All notable changes to panproto will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Theory composition in Python** (`panproto-py`): `compose` computes the colimit of a `TheoryDiagram` (built from labeled theories and morphisms, or by `span`, `by_name`, `discrete`, `parallel`) and returns a `Composition` with the result theory, the inclusion of every node, the `Provenance` of every source sort, operation, equation and policy, and the `CompositionReport` of every check; `Composition.verify_universal` checks another cocone against it. A refused composition raises `CompositionError` with the obstruction's `kind` and `detail`. ([#424](https://github.com/panproto/panproto/issues/424))
+- **Theory morphisms with derived terms in Python** (`panproto-py`): `TheoryMorphism(name, domain, codomain, sort_map, op_map, term_map)` builds a morphism whose `term_map` sends operations to derived terms, with `identity`, `compose` and `apply_to_term`; `check_morphism_with_witnesses` returns an `EqWitness` per domain equation. `check_morphism` and `migrate_model` take a `TheoryMorphism` as well as its dict and raise `MorphismError` and `ModelError`, subclasses of `GatError` carrying the failure's `kind` and `detail`. ([#424](https://github.com/panproto/panproto/issues/424))
+- **Rewriting in Python** (`panproto-py`): `TheoryBuilder.directed_eq`, `normalize_term`, `normalize_with_witness`, `check_local_confluence`, `check_termination_via_lpo` and `validate_rewrite_system`. ([#424](https://github.com/panproto/panproto/issues/424))
+- **Models with operations in Python** (`panproto-py`): `Model(theory, carriers, ops)` interprets operations by callables or finite tables, with `eval`, `table`, `carriers` and `Constructor` values, and `verify_model` reports whether a model satisfies its theory as passed, failed, or incomplete, with each violation's assignment and values. ([#424](https://github.com/panproto/panproto/issues/424))
+- **Errors serialize** (`panproto-gat`): `GatError` serializes externally tagged in `snake_case`.
+- **Derived terms in theory-DSL morphisms and instances** (`panproto-theory-dsl`): an `op_map` value or an instance binding of an operation is a name or `{term: "..."}`, compiled to a derived-term assignment and checked by `check_morphism`. A sort bound to a term is `TheoryDslError::InstanceSortBinding`. ([#426](https://github.com/panproto/panproto/issues/426))
+
+### Changed
+
+- **`TheoryMorphism.op_map` in Python lists renames only** (`panproto-py`): an operation sent to a derived term is in `term_map`, rendered in the term syntax; `op_map` rendered it among the renames.
+- **`MorphismSpec::op_map` and `InstanceSpec::bindings` hold an `ImageSpec`** (`panproto-theory-dsl`): a name is `ImageSpec::Name`, which `From<&str>` and `From<String>` build. Documents that name their images compile unchanged.
+
+### Fixed
+
+- **Theory-DSL imports keep the imported laws** (`panproto-theory-dsl`): an imported theory's equations and directed equations are included in the importing theory, renamed as its operations are, and checked with the importing theory's own; they were dropped. ([#425](https://github.com/panproto/panproto/issues/425))
+
 ## [0.78.1] - 2026-11-25
 
 ### Added

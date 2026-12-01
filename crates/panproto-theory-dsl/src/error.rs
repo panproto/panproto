@@ -227,6 +227,22 @@ pub enum TheoryDslError {
         name: String,
     },
 
+    /// An instance binds a class sort to a derived term; a sort binds to a
+    /// sort name only.
+    #[error(
+        "instance '{instance}' binds sort '{sort}' of class '{class}' to a term; \
+         a sort binds to a sort name"
+    )]
+    #[diagnostic(code(panproto_theory_dsl::instance_sort_binding))]
+    InstanceSortBinding {
+        /// The instance name.
+        instance: String,
+        /// The class theory name.
+        class: String,
+        /// The sort bound to a term.
+        sort: String,
+    },
+
     /// Sample-based coercion law check detected a declared coercion
     /// class whose forward/inverse pair falsifies the declared law on
     /// the sample registry's samples. Raised by the default
