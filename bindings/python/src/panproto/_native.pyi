@@ -11,7 +11,7 @@ against ``dir(panproto._native)``; run it after adding any ``pyfunction``
 or ``pyclass``.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from os import PathLike
 from typing import Self
 
@@ -26,6 +26,23 @@ class CheckError(PanprotoError): ...
 class ExistenceCheckError(PanprotoError): ...
 class ExprError(PanprotoError): ...
 class GatError(PanprotoError): ...
+
+class CompositionError(GatError):
+    # The obstruction (a `CompositionError` variant, snake_case) and its
+    # fields in serde form; a symbol reference is {"node": ..., "name": ...}.
+    kind: str | None
+    detail: JsonValue
+
+class MorphismError(GatError):
+    # The failure (a `GatError` variant, snake_case), for instance
+    # "equation_not_preserved", and its payload in serde form.
+    kind: str | None
+    detail: JsonValue
+
+class ModelError(GatError):
+    kind: str | None
+    detail: JsonValue
+
 class IoError(PanprotoError): ...
 class LensError(PanprotoError): ...
 
@@ -181,6 +198,9 @@ class Theory:
     sort_count: int
     op_count: int
     eq_count: int
+    directed_eqs: list[dict[str, JsonValue]]
+    directed_eq_count: int
+    extends: list[str]
     def to_dict(self) -> dict[str, JsonValue]: ...
     def to_json(self) -> str: ...
     def to_yaml(self) -> str: ...
@@ -212,12 +232,166 @@ class TheoryBuilder:
         input_names: Sequence[str] | None = ...,
     ) -> Self: ...
     def eq(self, name: str, lhs: str, rhs: str) -> Self: ...
+    def directed_eq(self, name: str, lhs: str, rhs: str, impl_expr: str) -> Self: ...
     def build(self) -> Theory: ...
+
+type ModelValue = bool | int | str | None | list[ModelValue] | dict[str, ModelValue] | Constructor
+
+class Constructor:
+    tag: str
+    args: list[ModelValue]
+    def __init__(self, tag: str, args: Sequence[ModelValue]) -> None: ...
+
+type OpInterpretation = Callable[..., ModelValue] | Mapping[tuple[ModelValue, ...], ModelValue]
 
 class Model:
     theory_name: str
     sort_interp_keys: list[str]
+    carriers: dict[str, list[ModelValue]]
+    op_names: list[str]
+    def __init__(
+        self,
+        theory: str,
+        carriers: Mapping[str, Sequence[ModelValue]],
+        ops: Mapping[str, OpInterpretation] | None = ...,
+    ) -> None: ...
+    def carrier(self, sort: str) -> list[ModelValue]: ...
+    def eval(self, op: str, args: Sequence[ModelValue]) -> ModelValue: ...
+    def table(self, op: str, theory: Theory) -> dict[tuple[ModelValue, ...], ModelValue]: ...
 
+class EquationViolation:
+    equation: str
+    assignment: dict[str, ModelValue]
+    lhs_value: ModelValue
+    rhs_value: ModelValue
+
+class ModelVerification:
+    status: str
+    violations: list[EquationViolation]
+    incomplete: str | None
+
+def verify_model(
+    model: Model, theory: Theory, max_assignments: int = ...
+) -> ModelVerification: ...
+
+class EqWitness:
+    lhs: str
+    rhs: str
+    kind: str
+    axiom: str | None
+    op: str | None
+    description: str | None
+    premises: list[EqWitness]
+    is_certified: bool
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+def check_morphism_with_witnesses(
+    morphism: TheoryMorphism | Mapping[str, JsonValue], domain: Theory, codomain: Theory
+) -> list[EqWitness]: ...
+
+class CriticalPair:
+    rule_a: str
+    rule_b: str
+    left: str
+    right: str
+    joins: bool
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+class RuleViolation:
+    rule: str
+    reason: str
+
+class RewriteSystemReport:
+    critical_pairs: list[CriticalPair]
+    termination_violations: list[RuleViolation]
+    is_locally_confluent: bool
+    is_lpo_terminating: bool
+    is_sound: bool
+    warnings: list[str]
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+def normalize_term(theory: Theory, term: str, max_steps: int = ...) -> tuple[str, bool]: ...
+def normalize_with_witness(
+    theory: Theory, term: str, max_steps: int = ...
+) -> tuple[str, EqWitness]: ...
+def check_local_confluence(theory: Theory, normalize_depth: int = ...) -> list[CriticalPair]: ...
+def check_termination_via_lpo(
+    theory: Theory, precedence: Sequence[str]
+) -> list[RuleViolation]: ...
+def validate_rewrite_system(theory: Theory) -> RewriteSystemReport: ...
+
+class TheoryDiagram:
+    labels: list[str]
+    edges: list[tuple[str, str, TheoryMorphism]]
+    def __init__(
+        self,
+        nodes: Mapping[str, Theory],
+        edges: Sequence[tuple[str, str, TheoryMorphism]] = ...,
+    ) -> None: ...
+    @staticmethod
+    def span(
+        shared: tuple[str, Theory],
+        left: tuple[str, Theory],
+        right: tuple[str, Theory],
+        i1: TheoryMorphism,
+        i2: TheoryMorphism,
+    ) -> TheoryDiagram: ...
+    @staticmethod
+    def by_name(
+        shared: tuple[str, Theory], left: tuple[str, Theory], right: tuple[str, Theory]
+    ) -> TheoryDiagram: ...
+    @staticmethod
+    def discrete(nodes: Mapping[str, Theory]) -> TheoryDiagram: ...
+    @staticmethod
+    def parallel(
+        src: tuple[str, Theory],
+        tgt: tuple[str, Theory],
+        f: TheoryMorphism,
+        g: TheoryMorphism,
+    ) -> TheoryDiagram: ...
+    def node(self, label: str) -> Theory: ...
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+class Provenance:
+    added_equations: dict[str, tuple[int, str, str]]
+    def image(self, kind: str, node: str, name: str) -> str | None: ...
+    def members(self, kind: str, result_name: str) -> list[tuple[str, str]]: ...
+    def entries(self, kind: str) -> list[tuple[str, str, str]]: ...
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+class CompositionReport:
+    mode: str
+    status: str
+    name_clash_free: bool
+    checks: list[dict[str, JsonValue]]
+    freshened: list[dict[str, JsonValue]]
+    def records(self, check: str) -> list[dict[str, JsonValue]]: ...
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+class Composition:
+    theory: Theory
+    inclusions: list[TheoryMorphism]
+    provenance: Provenance
+    report: CompositionReport
+    def inclusion(self, label: str) -> TheoryMorphism: ...
+    def verify_universal(
+        self,
+        diagram: TheoryDiagram,
+        target: Theory,
+        legs: Sequence[TheoryMorphism],
+        budget: int = ...,
+    ) -> tuple[TheoryMorphism, CompositionReport]: ...
+    def to_dict(self) -> dict[str, JsonValue]: ...
+    def to_json(self) -> str: ...
+
+def compose(
+    diagram: TheoryDiagram,
+    *,
+    result_name: str,
+    mode: str = ...,
+    clash: str = ...,
+    rewrite_budget: int = ...,
+) -> Composition: ...
 def create_theory(spec: Mapping[str, JsonValue]) -> Theory: ...
 def colimit_theories(t1: Theory, t2: Theory, shared: Theory, /) -> Theory: ...
 def free_model(
@@ -226,9 +400,9 @@ def free_model(
 def check_model(model: Model, theory: Theory) -> list[str]: ...
 def typecheck_theory(theory: Theory) -> None: ...
 def check_morphism(
-    morphism: Mapping[str, JsonValue], domain: Theory, codomain: Theory
+    morphism: TheoryMorphism | Mapping[str, JsonValue], domain: Theory, codomain: Theory
 ) -> None: ...
-def migrate_model(morphism: Mapping[str, JsonValue], model: Model) -> Model: ...
+def migrate_model(morphism: TheoryMorphism | Mapping[str, JsonValue], model: Model) -> Model: ...
 
 # ---------------------------------------------------------------------------
 # Lexicon / schema-document parsing
@@ -323,9 +497,26 @@ class TheoryMorphism:
     codomain: str
     sort_map: dict[str, str]
     op_map: dict[str, str]
+    term_map: dict[str, str]
+    def __init__(
+        self,
+        name: str,
+        domain: str,
+        codomain: str,
+        sort_map: Mapping[str, str],
+        op_map: Mapping[str, str] = ...,
+        term_map: Mapping[str, str] = ...,
+    ) -> None: ...
+    @staticmethod
+    def identity(theory: Theory) -> TheoryMorphism: ...
+    def compose(self, other: TheoryMorphism, middle: Theory) -> TheoryMorphism: ...
+    def apply_to_term(self, term: str, domain: Theory) -> str: ...
     def to_dict(self) -> dict[str, JsonValue]: ...
+    def to_json(self) -> str: ...
     @staticmethod
     def from_dict(obj: Mapping[str, JsonValue]) -> TheoryMorphism: ...
+    @staticmethod
+    def from_json(source: str) -> TheoryMorphism: ...
 
 class SchemaMorphism:
     name: str

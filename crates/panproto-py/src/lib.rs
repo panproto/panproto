@@ -18,6 +18,7 @@
 //! instead of `MessagePack`, eliminating the encode/decode overhead.
 
 mod check;
+mod compose;
 mod convert;
 mod error;
 mod expr;
@@ -79,6 +80,9 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // GAT: Theory, Model, create_theory, colimit, check_morphism, migrate_model
     gat::register(m)?;
+
+    // Theory composition: TheoryDiagram, Composition, Provenance, compose
+    compose::register(m)?;
 
     // Lexicon parsing + schema-to-theory: parse_atproto_lexicon,
     // parse_schema_document, parse_schema_bundle, theory_of

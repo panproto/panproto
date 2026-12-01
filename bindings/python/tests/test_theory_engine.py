@@ -1,0 +1,382 @@
+"""The theory engine through the Python bindings.
+
+Composition of theory diagrams with provenance and structured refusals,
+morphisms with derived-term assignments and equation witnesses, rewriting
+checks, and models that carry operation interpretations. Each refusal is
+tested by what it rejects and what it reports, not only by what passes.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import panproto
+from panproto import (
+    CompositionError,
+    Constructor,
+    Model,
+    ModelError,
+    MorphismError,
+    Theory,
+    TheoryBuilder,
+    TheoryDiagram,
+    TheoryMorphism,
+)
+
+
+def magma(name: str, sort: str = "M", op: str = "mul") -> Theory:
+    return TheoryBuilder(name).sort(sort).op(op, [sort, sort], sort, ["a", "b"]).build()
+
+
+def monoid(name: str = "Monoid") -> Theory:
+    return (
+        TheoryBuilder(name)
+        .sort("M")
+        .op("mul", ["M", "M"], "M", ["a", "b"])
+        .op("unit", [], "M")
+        .eq("assoc", "mul(mul(x, y), z)", "mul(x, mul(y, z))")
+        .eq("left_unit", "mul(unit(), x)", "x")
+        .eq("right_unit", "mul(x, unit())", "x")
+        .build()
+    )
+
+
+def carrier_only(name: str, sort: str = "M") -> Theory:
+    return TheoryBuilder(name).sort(sort).build()
+
+
+def inclusion(name: str, dom: str, cod: str, sorts: dict[str, str]) -> TheoryMorphism:
+    return TheoryMorphism(name, dom, cod, sorts)
+
+
+# ---------------------------------------------------------------------------
+# Composition
+# ---------------------------------------------------------------------------
+
+
+def two_magmas_over_a_carrier() -> TheoryDiagram:
+    base = carrier_only("Base")
+    left = magma("Left", op="mul")
+    right = magma("Right", op="add")
+    return TheoryDiagram.span(
+        ("base", base),
+        ("left", left),
+        ("right", right),
+        inclusion("i1", "Base", "Left", {"M": "M"}),
+        inclusion("i2", "Base", "Right", {"M": "M"}),
+    )
+
+
+def test_span_composes_with_provenance_and_inclusions() -> None:
+    diagram = two_magmas_over_a_carrier()
+    composed = panproto.compose(diagram, result_name="Both")
+    theory = composed.theory
+    assert theory.name == "Both"
+    assert sorted(s["name"] for s in theory.sorts) == ["M"]
+    assert sorted(o["name"] for o in theory.ops) == ["add", "mul"]
+    provenance = composed.provenance
+    assert provenance.members("sort", "M") == [("base", "M"), ("left", "M"), ("right", "M")]
+    assert provenance.image("op", "left", "mul") == "mul"
+    assert provenance.image("op", "left", "add") is None
+    assert {(n, x) for n, x, _ in provenance.entries("op")} == {
+        ("left", "mul"),
+        ("right", "add"),
+    }
+    assert composed.report.status == "passed"
+    assert composed.report.mode == "explicit_identity"
+    assert composed.inclusion("right").op_map == {"add": "add"}
+    assert [m.codomain for m in composed.inclusions] == ["Both", "Both", "Both"]
+    with pytest.raises(KeyError):
+        composed.inclusion("missing")
+
+
+def test_same_name_symbols_the_diagram_does_not_relate_are_refused() -> None:
+    diagram = TheoryDiagram.discrete({"a": magma("A"), "b": magma("B")})
+    with pytest.raises(CompositionError) as info:
+        panproto.compose(diagram, result_name="R", clash="reject")
+    error = info.value
+    assert error.kind == "name_clash"
+    assert isinstance(error.detail, dict)
+    assert error.detail["name"] in {"M", "mul"}
+    classes = error.detail["classes"]
+    assert isinstance(classes, list)
+    nodes = {member["node"] for cls in classes for member in cls}
+    assert nodes == {"a", "b"}
+
+
+def test_amalgamate_identifies_what_explicit_identity_freshens() -> None:
+    diagram = TheoryDiagram.discrete({"a": magma("A"), "b": magma("B")})
+    merged = panproto.compose(diagram, result_name="R", mode="amalgamate")
+    assert merged.theory.sort_count == 1
+    assert merged.theory.op_count == 1
+    assert merged.report.name_clash_free is False
+    fresh = panproto.compose(diagram, result_name="R", clash="freshen")
+    assert fresh.theory.sort_count == 2
+    assert fresh.theory.op_count == 2
+    assert fresh.provenance.image("op", "a", "mul") != fresh.provenance.image("op", "b", "mul")
+    assert len(fresh.report.freshened) == 4
+
+
+def test_a_leg_that_is_not_a_morphism_is_refused_with_its_edge() -> None:
+    base = carrier_only("Base")
+    diagram = TheoryDiagram(
+        {"base": base, "left": magma("Left")},
+        [("base", "left", inclusion("bad", "Base", "Left", {"M": "Missing"}))],
+    )
+    with pytest.raises(CompositionError) as info:
+        panproto.compose(diagram, result_name="R")
+    assert info.value.kind == "invalid_leg"
+    assert isinstance(info.value.detail, dict)
+    assert info.value.detail["edge"] == 0
+
+
+def test_unknown_mode_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="composition mode"):
+        panproto.compose(two_magmas_over_a_carrier(), result_name="R", mode="glue")
+
+
+def test_by_name_span_and_universal_property() -> None:
+    base = carrier_only("Base")
+    left = magma("Left", op="mul")
+    right = magma("Right", op="add")
+    diagram = TheoryDiagram.by_name(("base", base), ("left", left), ("right", right))
+    composed = panproto.compose(diagram, result_name="Both")
+    target = (
+        TheoryBuilder("Target")
+        .sort("T")
+        .op("times", ["T", "T"], "T", ["a", "b"])
+        .op("plus", ["T", "T"], "T", ["a", "b"])
+        .build()
+    )
+    legs = [
+        TheoryMorphism("b", "Base", "Target", {"M": "T"}),
+        TheoryMorphism("l", "Left", "Target", {"M": "T"}, {"mul": "times"}),
+        TheoryMorphism("r", "Right", "Target", {"M": "T"}, {"add": "plus"}),
+    ]
+    mediator, report = composed.verify_universal(diagram, target, legs)
+    assert mediator.sort_map == {"M": "T"}
+    assert mediator.op_map == {"mul": "times", "add": "plus"}
+    # Neither theory has an equation, so the entailment check does not
+    # apply, and a check that does not apply establishes nothing.
+    assert report.status == "incomplete"
+    assert report.records("equation_entailed") == [
+        {
+            "check": "equation_entailed",
+            "subject": "diagram",
+            "outcome": {"inapplicable": {"reason": "no_equations"}},
+        }
+    ]
+    broken = [
+        legs[0],
+        legs[1],
+        TheoryMorphism("r", "Right", "Target", {"M": "T"}, {"add": "times"}),
+    ]
+    with pytest.raises(CompositionError):
+        composed.verify_universal(diagram, target, [legs[0]])
+    mediator, _ = composed.verify_universal(diagram, target, broken)
+    assert mediator.op_map == {"mul": "times", "add": "times"}
+
+
+def test_derived_term_leg_adds_an_equation() -> None:
+    shared = TheoryBuilder("Shared").sort("M").op("twice", ["M"], "M", ["x"]).build()
+    diagram = TheoryDiagram.span(
+        ("shared", shared),
+        ("left", shared),
+        ("right", magma("Right")),
+        TheoryMorphism.identity(shared),
+        TheoryMorphism("double", "Shared", "Right", {"M": "M"}, term_map={"twice": "mul(x, x)"}),
+    )
+    composed = panproto.compose(diagram, result_name="R")
+    added = composed.provenance.added_equations
+    assert len(added) == 1
+    (edge, node, op) = next(iter(added.values()))
+    assert (node, op) == ("shared", "twice")
+    assert isinstance(edge, int)
+
+
+# ---------------------------------------------------------------------------
+# Morphisms
+# ---------------------------------------------------------------------------
+
+
+def test_morphism_construction_and_round_trip() -> None:
+    m = TheoryMorphism("v", "Monoid", "Ints", {"M": "Z"}, {"unit": "zero"}, {"mul": "add(b, a)"})
+    assert m.op_map == {"unit": "zero"}
+    assert m.term_map == {"mul": "add(b, a)"}
+    assert TheoryMorphism.from_json(m.to_json()) == m
+    assert TheoryMorphism.from_dict(m.to_dict()) == m
+    with pytest.raises(panproto.GatError, match="both"):
+        TheoryMorphism("v", "A", "B", {}, {"f": "g"}, {"f": "g(x)"})
+    with pytest.raises(panproto.GatError, match="cannot parse"):
+        TheoryMorphism("v", "A", "B", {}, term_map={"f": "g(("})
+
+
+def test_derived_term_view_is_checked_with_witnesses() -> None:
+    # Monoid -> Monoid sending mul(a, b) to mul(b, a) preserves the unit
+    # laws syntactically, swapped, but associativity only up to the
+    # codomain's theory.
+    dom = monoid("Monoid")
+    swap = TheoryMorphism(
+        "op", "Monoid", "Monoid", {"M": "M"}, {"unit": "unit"}, {"mul": "mul(b, a)"}
+    )
+    witnesses = panproto.check_morphism_with_witnesses(swap, dom, dom)
+    assert len(witnesses) == 3
+    by_lhs = {w.lhs: w for w in witnesses}
+    left = by_lhs["mul(x, unit())"]
+    assert left.kind == "axiom"
+    assert left.axiom == "right_unit"
+    assert left.is_certified
+    assert all(w.premises == [] for w in witnesses if w.kind == "axiom")
+
+
+def test_a_view_that_breaks_an_equation_is_refused_with_the_equation() -> None:
+    dom = monoid("Monoid")
+    # Sending unit to mul(...) cannot even typecheck; sending mul to its
+    # first argument keeps the signature but breaks left_unit.
+    projection = TheoryMorphism(
+        "proj", "Monoid", "Monoid", {"M": "M"}, {"unit": "unit"}, {"mul": "a"}
+    )
+    with pytest.raises(MorphismError) as info:
+        panproto.check_morphism(projection, dom, dom)
+    assert info.value.kind in {"equation_not_preserved", "equation_preservation_unknown"}
+    assert isinstance(info.value.detail, dict)
+    assert info.value.detail["equation"] == "left_unit"
+    ill_typed = TheoryMorphism(
+        "bad", "Monoid", "Monoid", {"M": "M"}, {"unit": "unit"}, {"mul": "nope(a)"}
+    )
+    with pytest.raises(MorphismError) as info:
+        panproto.check_morphism(ill_typed, dom, dom)
+    assert info.value.kind == "term_assignment_ill_typed"
+
+
+def test_morphism_composition_and_application() -> None:
+    dom = monoid("Monoid")
+    swap = TheoryMorphism(
+        "s", "Monoid", "Monoid", {"M": "M"}, {"unit": "unit"}, {"mul": "mul(b, a)"}
+    )
+    twice = swap.compose(swap, dom)
+    assert twice.term_map == {"mul": "mul(a, b)"}
+    assert swap.apply_to_term("mul(x, mul(y, z))", dom) == "mul(mul(z, y), x)"
+    identity = TheoryMorphism.identity(dom)
+    assert identity.op_map == {"mul": "mul", "unit": "unit"}
+
+
+# ---------------------------------------------------------------------------
+# Rewriting
+# ---------------------------------------------------------------------------
+
+
+def rewriting_theory(rules: list[tuple[str, str, str]]) -> Theory:
+    builder = (
+        TheoryBuilder("Nat")
+        .sort("N")
+        .op("zero", [], "N")
+        .op("succ", ["N"], "N", ["n"])
+        .op("add", ["N", "N"], "N", ["a", "b"])
+    )
+    for name, lhs, rhs in rules:
+        builder = builder.directed_eq(name, lhs, rhs, "x")
+    return builder.build()
+
+
+def test_normalization_reaches_normal_forms_and_reports_budget() -> None:
+    theory = rewriting_theory(
+        [
+            ("add_zero", "add(zero(), b)", "b"),
+            ("add_succ", "add(succ(a), b)", "succ(add(a, b))"),
+        ]
+    )
+    nf, exhausted = panproto.normalize_term(theory, "add(succ(succ(zero())), succ(zero()))")
+    assert nf == "succ(succ(succ(zero())))"
+    assert exhausted is False
+    _, exhausted = panproto.normalize_term(
+        theory, "add(succ(succ(zero())), succ(zero()))", max_steps=1
+    )
+    assert exhausted is True
+    nf, witness = panproto.normalize_with_witness(theory, "add(zero(), zero())")
+    assert nf == "zero()"
+    assert witness.rhs == "zero()"
+    report = panproto.validate_rewrite_system(theory)
+    assert report.is_sound
+    assert report.warnings == []
+
+
+def test_rewriting_checks_reject_non_confluent_and_non_terminating_rules() -> None:
+    clash = rewriting_theory(
+        [
+            ("to_zero", "add(a, b)", "zero()"),
+            ("to_left", "add(a, b)", "a"),
+        ]
+    )
+    pairs = panproto.check_local_confluence(clash)
+    assert any(not p.joins for p in pairs)
+    assert not panproto.validate_rewrite_system(clash).is_locally_confluent
+    growing = rewriting_theory([("grow", "succ(n)", "succ(succ(n))")])
+    violations = panproto.check_termination_via_lpo(growing, ["zero", "succ", "add"])
+    assert [v.rule for v in violations] == ["grow"]
+    report = panproto.validate_rewrite_system(growing)
+    assert not report.is_lpo_terminating
+    assert not report.is_sound
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
+
+def mod3(op: str) -> dict[tuple[int, int], int]:
+    if op == "add":
+        return {(a, b): (a + b) % 3 for a in range(3) for b in range(3)}
+    return {(a, b): (a - b) % 3 for a in range(3) for b in range(3)}
+
+
+def test_a_model_with_tables_satisfies_the_monoid_laws() -> None:
+    model = Model("Monoid", {"M": [0, 1, 2]}, {"mul": mod3("add"), "unit": {(): 0}})
+    assert panproto.check_model(model, monoid()) == []
+    result = panproto.verify_model(model, monoid())
+    assert result.status == "passed"
+    assert result.violations == []
+    assert result.incomplete is None
+    assert model.eval("mul", [2, 2]) == 1
+    assert model.table("mul", monoid())[(1, 2)] == 0
+    assert model.carrier("M") == [0, 1, 2]
+    assert model.op_names == ["mul", "unit"]
+
+
+def test_a_model_violating_laws_is_refuted_with_counterexamples() -> None:
+    model = Model("Monoid", {"M": [0, 1, 2]}, {"mul": mod3("sub"), "unit": {(): 0}})
+    result = panproto.verify_model(model, monoid())
+    assert result.status == "failed"
+    refuted = {v.equation for v in result.violations}
+    assert refuted == {"assoc", "left_unit"}
+    witness = next(v for v in result.violations if v.equation == "left_unit")
+    assert witness.lhs_value != witness.rhs_value
+    assert set(witness.assignment) == {"x"}
+
+
+def test_callable_operations_and_constructor_values() -> None:
+    model = Model(
+        "Monoid",
+        {"M": [0, 1, 2]},
+        {"mul": lambda a, b: (a + b) % 3, "unit": lambda: 0},
+    )
+    assert panproto.verify_model(model, monoid()).status == "passed"
+    with pytest.raises(ModelError) as info:
+        model.eval("missing", [])
+    assert info.value.kind == "op_not_found"
+    tagged = Constructor("pair", [1, "a", None, [True], {"k": 2}])
+    assert tagged.tag == "pair"
+    assert tagged.args == [1, "a", None, [True], {"k": 2}]
+    assert tagged == Constructor("pair", [1, "a", None, [True], {"k": 2}])
+    assert len({tagged, Constructor("pair", [1, "a", None, [True], {"k": 2}])}) == 1
+    boxed = Model("Box", {"B": [tagged]}, {"id": {(tagged,): tagged}})
+    assert boxed.eval("id", [tagged]) == tagged
+    with pytest.raises(TypeError):
+        Model("Bad", {"B": [1.5]})
+
+
+def test_an_incomplete_check_is_not_a_pass() -> None:
+    model = Model("Monoid", {"M": list(range(30))}, {"mul": lambda a, b: a, "unit": lambda: 0})
+    result = panproto.verify_model(model, monoid(), max_assignments=10)
+    assert result.status == "incomplete"
+    assert result.incomplete is not None

@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 
-use panproto_core::gat::{Name, TheoryMorphism};
+use panproto_core::gat::{Name, OpAssignment, Term, TheoryMorphism};
 use panproto_core::mig::{
     SchemaSpan, cascade,
     hom_search::{self, FoundMorphism, SearchOptions},
 };
 use panproto_core::schema::SchemaMorphism;
+use panproto_core::theory_dsl::compile_theory::parse_term;
 
 use crate::convert;
-use crate::error::MigrationError;
+use crate::error::{GatError, MigrationError, MorphismError};
+use crate::gat::PyTheory;
 use crate::mig::{PyCompiledMigration, PyMigration};
 use crate::schema::{PyEdge, PyProtocol, PySchema};
 
@@ -54,8 +56,78 @@ pub struct PyTheoryMorphism {
     pub(crate) inner: TheoryMorphism,
 }
 
+/// Parse a term in the theory-DSL term syntax, naming `what` on failure.
+pub fn parse_gat_term(source: &str, what: &str) -> PyResult<Term> {
+    parse_term(source)
+        .map_err(|e| GatError::new_err(format!("{what}: cannot parse {source:?}: {e}")))
+}
+
+fn morphism_err(py: Python<'_>, context: &str, e: &panproto_core::gat::GatError) -> PyErr {
+    crate::error::gat_err(py, &py.get_type::<MorphismError>(), context, e)
+}
+
 #[pymethods]
 impl PyTheoryMorphism {
+    /// Build a theory morphism.
+    ///
+    /// Parameters
+    /// ----------
+    /// name : str
+    ///     The morphism's name.
+    /// domain, codomain : str
+    ///     The names of the domain and codomain theories.
+    /// `sort_map` : Mapping[str, str]
+    ///     Domain sort to codomain sort.
+    /// `op_map` : Mapping[str, str]
+    ///     Domain operations renamed to codomain operations.
+    /// `term_map` : Mapping[str, str]
+    ///     Domain operations sent to derived terms over the codomain, in the
+    ///     theory-DSL term syntax; a term's free variables are the domain
+    ///     operation's parameter names.
+    ///
+    /// Raises
+    /// ------
+    /// `GatError`
+    ///     When a term does not parse or an operation is in both maps.
+    #[new]
+    #[pyo3(signature = (name, domain, codomain, sort_map, op_map=HashMap::new(), term_map=HashMap::new()))]
+    fn new(
+        name: &str,
+        domain: &str,
+        codomain: &str,
+        sort_map: HashMap<String, String>,
+        op_map: HashMap<String, String>,
+        term_map: HashMap<String, String>,
+    ) -> PyResult<Self> {
+        let mut assignments: HashMap<Arc<str>, OpAssignment> = HashMap::new();
+        for (op, image) in op_map {
+            assignments.insert(Arc::from(op.as_str()), OpAssignment::op(image.as_str()));
+        }
+        for (op, source) in term_map {
+            let term = parse_gat_term(&source, &format!("term for operation {op:?}"))?;
+            if assignments
+                .insert(Arc::from(op.as_str()), OpAssignment::Term(term))
+                .is_some()
+            {
+                return Err(GatError::new_err(format!(
+                    "operation {op:?} is in both op_map and term_map"
+                )));
+            }
+        }
+        Ok(Self {
+            inner: TheoryMorphism::new(
+                name,
+                domain,
+                codomain,
+                sort_map
+                    .into_iter()
+                    .map(|(k, v)| (Arc::from(k.as_str()), Arc::from(v.as_str())))
+                    .collect(),
+                assignments,
+            ),
+        })
+    }
+
     #[getter]
     fn name(&self) -> &str {
         &self.inner.name
@@ -80,23 +152,88 @@ impl PyTheoryMorphism {
             .collect()
     }
 
+    /// The operations renamed to codomain operations. Operations sent to
+    /// derived terms are in :attr:`term_map`.
     #[getter]
     fn op_map(&self) -> HashMap<String, String> {
         self.inner
             .op_map
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .filter_map(|(k, v)| v.as_op().map(|op| (k.to_string(), op.to_string())))
             .collect()
+    }
+
+    /// The operations sent to derived terms, each term rendered in the
+    /// theory-DSL term syntax.
+    #[getter]
+    fn term_map(&self) -> HashMap<String, String> {
+        self.inner
+            .op_map
+            .iter()
+            .filter_map(|(k, v)| v.as_term().map(|t| (k.to_string(), t.to_string())))
+            .collect()
+    }
+
+    /// The identity morphism on ``theory``.
+    #[staticmethod]
+    fn identity(theory: &PyTheory) -> Self {
+        Self {
+            inner: TheoryMorphism::identity(&theory.inner),
+        }
+    }
+
+    /// This morphism followed by ``other``.
+    ///
+    /// ``self : A -> B`` and ``other : B -> C`` give ``A -> C``; ``middle``
+    /// is ``B``, whose declarations name the parameters of derived terms.
+    ///
+    /// Raises
+    /// ------
+    /// `MorphismError`
+    ///     When the morphisms do not compose.
+    fn compose(&self, py: Python<'_>, other: &Self, middle: &PyTheory) -> PyResult<Self> {
+        self.inner
+            .compose(&other.inner, &middle.inner)
+            .map(|inner| Self { inner })
+            .map_err(|e| morphism_err(py, "morphism composition failed", &e))
+    }
+
+    /// Apply the morphism to a term over ``domain``, expanding derived
+    /// terms, and render the result.
+    fn apply_to_term(&self, term: &str, domain: &PyTheory) -> PyResult<String> {
+        let parsed = parse_gat_term(term, "apply_to_term")?;
+        Ok(self
+            .inner
+            .apply_to_term_substituting(&parsed, &domain.inner)
+            .to_string())
     }
 
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         convert::to_python(py, &self.inner)
     }
 
+    /// The morphism's serde form as a JSON string.
+    fn to_json(&self) -> PyResult<String> {
+        serde_json::to_string(&self.inner)
+            .map_err(|e| GatError::new_err(format!("morphism to_json failed: {e}")))
+    }
+
     #[staticmethod]
     fn from_dict(obj: &Bound<'_, PyAny>) -> PyResult<Self> {
         let inner: TheoryMorphism = convert::from_python(obj)?;
         Ok(Self { inner })
+    }
+
+    /// Read a morphism from its serde form as a JSON string.
+    #[staticmethod]
+    fn from_json(source: &str) -> PyResult<Self> {
+        serde_json::from_str(source)
+            .map(|inner| Self { inner })
+            .map_err(|e| GatError::new_err(format!("morphism from_json failed: {e}")))
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self.inner == other.inner
     }
 
     fn __repr__(&self) -> String {
