@@ -189,8 +189,8 @@ impl Case {
             })
     }
 
-    /// A case of the seventh review's fixture: its programs are the
-    /// operations themselves, as `serde` writes them.
+    /// A case of a fixture whose programs are the operations themselves,
+    /// as `serde` writes them.
     fn raw(json: Json) -> Self {
         let mut case = Self::new(serde_json::json!({
             "name": json["name"], "properties": json["properties"], "defs": json["defs"],
@@ -1003,14 +1003,15 @@ fn put_back_or_refuse_over_every_program_of_these_operations() {
     );
 }
 
-/// The seventh review's rows: the unedited view of each source, serialized,
-/// put back through the complement `get` takes gives back the source, and
-/// every edit put back satisfies `PutGet` as read back.
+/// Programs that rename a field onto a key at which the source, or an item of
+/// it, holds a child: the unedited view of each source, serialized, put back
+/// through the complement `get` takes gives back the source, and every edit
+/// put back satisfies `PutGet` as read back.
 #[test]
-fn the_seventh_reviews_rows_put_back_their_source() {
+fn renames_onto_a_child_put_back_their_source() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fixtures/child_rewrites/review_seventh.json"
+        "/../fixtures/child_rewrites/renames_onto_a_child.json"
     );
     let rows: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let mut failures = Vec::new();

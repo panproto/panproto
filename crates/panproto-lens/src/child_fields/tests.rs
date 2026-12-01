@@ -799,8 +799,8 @@ fn equal_contents_digest_alike_whatever_order_their_records_were_built_in() {
     assert_eq!(super::digest(&[forward]), super::digest(&[backward]));
 }
 
-/// The guard of the reviewer's exposed shape: the children of a node named
-/// by a computed id, more than 100 of them.
+/// A guard whose part is searched on the whole tree: on the children of a
+/// node named by a computed id, more than 100 of them.
 fn many_children_of_a_computed_id() -> Expr {
     let children = op(
         BuiltinOp::Children,
@@ -815,7 +815,8 @@ fn many_children_of_a_computed_id() -> Expr {
     )
 }
 
-/// The program of the reviewer's exposed shape on `n` and `m`.
+/// A program on `n` and `m` whose guard reads the children of a node named
+/// by a computed id, before rewrites of each.
 fn exposed_program() -> Vec<FieldTransform> {
     vec![
         FieldTransform::Case {

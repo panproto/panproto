@@ -1,7 +1,7 @@
 """Put through the wheel ends with the gate every route of put ends with.
 
 The rows are those of the Rust suite's
-``tests/fixtures/child_rewrites/review_seventh.json``: ``put_json`` of the unedited view gives back the source, and
+``tests/fixtures/child_rewrites/renames_onto_a_child.json``: ``put_json`` of the unedited view gives back the source, and
 every view ``put_json`` returns a source for, read back and got again, is the
 view it was given; ``put`` of a view aligned from its JSON likewise.
 """
@@ -22,7 +22,7 @@ ROWS: list[dict[str, Any]] = json.loads(
         / "tests"
         / "fixtures"
         / "child_rewrites"
-        / "review_seventh.json"
+        / "renames_onto_a_child.json"
     ).read_text()
 )
 
