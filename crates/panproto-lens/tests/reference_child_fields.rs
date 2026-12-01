@@ -938,6 +938,106 @@ fn check_part(part: usize, parts: usize) -> Counts {
     counts
 }
 
+/// Production agrees with the reference where a computation writes a field
+/// beside a child of that name, a later computation reads the field it
+/// shadows, and a `KeepFields` drops the first: the child is the source's,
+/// and a view that adds it is put back with it.
+#[test]
+fn put_agrees_with_the_reference_where_a_kept_field_was_computed_beside_a_child() {
+    let schema = schema();
+    let (sources, edits) = (sources(), edits());
+    let plus_one = |key| Term::Add(Box::new(field(key)), Box::new(int(1)));
+    let mut counts = Counts::default();
+    let mut smallest = Smallest(None);
+    for program in [
+        vec![
+            Step::Compute("k", plus_one("n"), None),
+            Step::Compute("n", plus_one("n"), None),
+            Step::Keep(&["m", "n"]),
+        ],
+        vec![
+            Step::Compute("k", plus_one("n"), None),
+            Step::Compute("n", plus_one("m"), None),
+            Step::Keep(&["m", "n"]),
+        ],
+    ] {
+        check_program(
+            &schema,
+            &program,
+            &sources,
+            &edits,
+            &mut counts,
+            &mut smallest,
+        );
+    }
+    assert_eq!(counts, counts_of([0, 0, 0], [0, 0, 0, 0, 0, 0]));
+}
+
+/// The counts of `programs` programs of `length` operations drawn from the
+/// steps above by a linear congruential generator from `seed`, each checked
+/// as the exhaustive parts check theirs.
+fn check_drawn(seed: u64, programs: usize, length: usize) -> Counts {
+    const MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+    const INCREMENT: u64 = 1_442_695_040_888_963_407;
+    let schema = schema();
+    let steps = steps();
+    let (sources, edits) = (sources(), edits());
+    let mut counts = Counts::default();
+    let mut smallest = Smallest(None);
+    let mut state = seed.wrapping_mul(MULTIPLIER).wrapping_add(INCREMENT);
+    let mut next = |bound: usize| -> usize {
+        state = state.wrapping_mul(MULTIPLIER).wrapping_add(INCREMENT);
+        usize::try_from(state >> 33).unwrap_or(0) % bound
+    };
+    for _ in 0..programs {
+        let program: Vec<Step> = (0..length)
+            .map(|_| steps[next(steps.len())].clone())
+            .collect();
+        check_program(
+            &schema,
+            &program,
+            &sources,
+            &edits,
+            &mut counts,
+            &mut smallest,
+        );
+    }
+    println!("smallest missed: {:?}", smallest.0);
+    counts
+}
+
+#[test]
+fn put_agrees_with_the_reference_on_drawn_programs_of_three_operations() {
+    assert_eq!(
+        check_drawn(1, 300, 3),
+        counts_of([3, 1619, 1054], [21_532, 99, 21_493, 7, 0, 0])
+    );
+}
+
+#[test]
+fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
+    assert_eq!(
+        check_drawn(2, 5000, 3),
+        counts_of([0, 0, 0], [0, 0, 0, 0, 0, 0])
+    );
+}
+
+#[test]
+fn put_agrees_with_the_reference_on_drawn_programs_of_four_operations() {
+    assert_eq!(
+        check_drawn(3, 3000, 4),
+        counts_of([0, 0, 0], [0, 0, 0, 0, 0, 0])
+    );
+}
+
+#[test]
+fn put_agrees_with_the_reference_on_drawn_programs_of_five_operations() {
+    assert_eq!(
+        check_drawn(4, 1500, 5),
+        counts_of([7, 7287, 6150], [83_565, 306, 127_740, 107, 0, 0])
+    );
+}
+
 /// The counts of a part: the programs outside the reference, the sources get
 /// is and is not defined of, and the views put accepts, accepts with a field
 /// of the record's own, refuses and misses, and those on which the
