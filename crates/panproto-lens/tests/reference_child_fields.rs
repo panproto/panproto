@@ -661,6 +661,9 @@ struct Views {
     /// that the view shows on the child of its name): only a serialization
     /// holds the two alike, and put through one gives the reference's source.
     held_otherwise: u32,
+    /// Of those, the views another source the reference admits shows as
+    /// they are held, which the procedure does not reach in memory.
+    shown_by_another: u32,
     /// Serialized views put and the reference both put, to different
     /// sources.
     json_other_source: u32,
@@ -955,6 +958,27 @@ impl Put<'_> {
                     "through JSON: {}",
                     what()
                 );
+                // The procedure admits a source by what the view shows, up to
+                // where a field is held, and the gate then compares strictly,
+                // so put refuses a view that another source the reference
+                // admits does show: count those.
+                let view_index = TreeShape::synth_index(&view, complement);
+                let shown_by_another =
+                    child_put_solutions(self.operations, shown, reference_complement)
+                        .iter()
+                        .any(|solution| {
+                            get(self.lens, &tree(solution, self.ids)).is_ok_and(|(again, taken)| {
+                                TreeShape::equivalent(
+                                    &view,
+                                    &view_index,
+                                    &again,
+                                    &TreeShape::synth_index(&again, &taken),
+                                )
+                            })
+                        });
+                if shown_by_another {
+                    counts.shown_by_another += 1;
+                }
                 counts.held_otherwise += 1;
             }
             (found, expected) => panic!("{}: {found:?} against {expected:?}", what()),
@@ -1097,7 +1121,7 @@ fn put_agrees_with_the_reference_where_a_kept_field_was_computed_beside_a_child(
     }
     assert_eq!(
         counts,
-        counts_of([0, 8, 10], [92, 0, 235, 0, 0], [0, 0, 0, 0, 0])
+        counts_of([0, 8, 10], [92, 0, 235, 0, 0, 0], [0, 0, 0, 0, 0])
     );
 }
 
@@ -1140,7 +1164,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_three_operations() {
         check_drawn(1, 300, 3),
         counts_of(
             [3, 1619, 1054],
-            [21_303, 94, 21_960, 5, 203],
+            [21_303, 94, 21_960, 5, 203, 39],
             [37, 27, 56, 0, 0]
         )
     );
@@ -1152,7 +1176,7 @@ fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
         check_drawn(2, 5000, 3),
         counts_of(
             [74, 27_798, 16_536],
-            [366_980, 1777, 403_677, 101, 4529],
+            [366_980, 1777, 403_677, 101, 4529, 725],
             [700, 639, 646, 0, 0]
         )
     );
@@ -1164,7 +1188,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_four_operations() {
         check_drawn(3, 3000, 4),
         counts_of(
             [30, 15_463, 11_267],
-            [191_186, 791, 258_324, 112, 2348],
+            [191_186, 791, 258_324, 112, 2348, 309],
             [373, 479, 383, 0, 0]
         )
     );
@@ -1176,7 +1200,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_five_operations() {
         check_drawn(4, 1500, 5),
         counts_of(
             [7, 7287, 6150],
-            [82_164, 304, 131_744, 54, 924],
+            [82_164, 304, 131_744, 54, 924, 89],
             [179, 238, 218, 0, 0]
         )
     );
@@ -1188,7 +1212,14 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_five_operations() {
 /// reference's two searches differ.
 const fn counts_of(
     [unmodelled, got, not_got]: [u32; 3],
-    [accepted, renamed, refused, missed, held_otherwise]: [u32; 5],
+    [
+        accepted,
+        renamed,
+        refused,
+        missed,
+        held_otherwise,
+        shown_by_another,
+    ]: [u32; 6],
     [
         json_other_source,
         json_accepted_only,
@@ -1207,6 +1238,7 @@ const fn counts_of(
             refused,
             missed,
             held_otherwise,
+            shown_by_another,
             json_other_source,
             json_accepted_only,
             json_refused_only,
@@ -1222,7 +1254,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_1() {
         check_part(0, 4),
         counts_of(
             [2, 1450, 701],
-            [21_113, 77, 15_834, 0, 134],
+            [21_113, 77, 15_834, 0, 134, 14],
             [13, 11, 25, 0, 0],
         )
     );
@@ -1234,7 +1266,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_2() {
         check_part(1, 4),
         counts_of(
             [15, 1178, 577],
-            [17_890, 87, 11_305, 4, 390],
+            [17_890, 87, 11_305, 4, 390, 17],
             [13, 12, 19, 0, 0],
         )
     );
@@ -1246,7 +1278,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_3() {
         check_part(2, 4),
         counts_of(
             [3, 1384, 479],
-            [22_826, 108, 17_280, 4, 260],
+            [22_826, 108, 17_280, 4, 260, 14],
             [60, 52, 30, 0, 0],
         )
     );
@@ -1258,7 +1290,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_4() {
         check_part(3, 4),
         counts_of(
             [4, 1371, 483],
-            [18_082, 158, 16_722, 0, 255],
+            [18_082, 158, 16_722, 0, 255, 111],
             [6, 18, 12, 0, 0],
         )
     );
@@ -1365,6 +1397,6 @@ fn put_agrees_with_the_reference_where_its_two_searches_differ() {
     }
     assert_eq!(
         counts,
-        counts_of([0, 768, 0], [3357, 0, 2723, 0, 0], [0, 0, 0, 59, 0])
+        counts_of([0, 768, 0], [3357, 0, 2723, 0, 0, 0], [0, 0, 0, 59, 0])
     );
 }
