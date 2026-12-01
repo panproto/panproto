@@ -16,7 +16,8 @@ use panproto_expr::{BuiltinOp, Expr, Literal, Pattern};
 use panproto_gat::CoercionClass;
 use panproto_inst::value::FieldPresence;
 use panproto_inst::{CaseBranch, CompiledMigration, FieldTransform, Node, Value, WInstance};
-use panproto_lens::{Complement, Lens, LensError, get, put};
+use panproto_lens::gate::{SerializedPutError, put_serialized};
+use panproto_lens::{Complement, Lens, LensError, LensShape, TreeShape, get, put};
 use panproto_reference::lens::{
     Bindings, ChildComplement, Content, Function, Operation, Predicate, Record, child_get,
     child_put, child_put_solutions, child_put_together,
@@ -511,7 +512,7 @@ fn tree(record: &Record, ids: &BTreeMap<String, u32>) -> WInstance {
 
 fn record(tree: &WInstance) -> Record {
     let mut record = Record {
-        own: tree.nodes[&0]
+        own: tree.nodes[&tree.root]
             .extra_fields
             .iter()
             .map(|(key, held)| (key.clone(), reference_value(held)))
@@ -538,6 +539,28 @@ fn record(tree: &WInstance) -> Record {
             .insert(edge.name.as_deref().unwrap().to_owned(), content);
     }
     record
+}
+
+/// A record as a serialization holds it: written as JSON under `schema`
+/// and read back.
+fn json_form(schema: &Schema, held: &Record, ids: &BTreeMap<String, u32>) -> Record {
+    let protocol = Protocol::default();
+    let written = panproto_inst::to_json(schema, &tree(held, ids)).unwrap();
+    record(&panproto_inst::parse_json(schema, &protocol, "r", &written).unwrap())
+}
+
+/// Put `view` as every serialized entry point puts a view it reads: written
+/// as JSON, put by [`put_serialized`], and the source it returns read back.
+fn put_json(lens: &Lens, view: &WInstance, complement: &Complement) -> Result<Record, LensError> {
+    let protocol = Protocol::default();
+    let written = panproto_inst::to_json(&lens.tgt_schema, view).unwrap();
+    match put_serialized(lens, &protocol, &protocol, &written, complement) {
+        Ok(source) => Ok(record(
+            &panproto_inst::parse_json(&lens.src_schema, &protocol, "r", &source).unwrap(),
+        )),
+        Err(SerializedPutError::Lens(error)) => Err(error),
+        Err(error) => panic!("the serialized put fails outside the lens: {error:?}"),
+    }
 }
 
 const fn present(held: i64) -> Content {
@@ -633,6 +656,11 @@ struct Views {
     refused: u32,
     /// Views put refuses though a combination of candidates is admitted.
     missed: u32,
+    /// Views in memory put refuses and the reference puts, since get of
+    /// the reference's source holds them otherwise (a field on the record
+    /// that the view shows on the child of its name): only a serialization
+    /// holds the two alike, and put through one gives the reference's source.
+    held_otherwise: u32,
     /// Views on which the reference's search by parts and its search of
     /// every coordinate together give different results.
     apart: u32,
@@ -748,13 +776,8 @@ fn check_program(
         let determined = reference_view.own.keys().all(|key| {
             !source.children.contains_key(key) || reference_complement.recorded.contains_key(key)
         });
-        // Folded as the serialized entry points fold a view they read.
-        let folded = panproto_lens::fold_computed_children_into_fields(
-            &lens,
-            &tree(&serialized, &ids),
-            &complement,
-        );
-        let restored = put(&lens, &folded, &complement);
+        // Put as the serialized entry points put a view they read.
+        let restored = put_json(&lens, &tree(&serialized, &ids), &complement);
         assert!(
             restored.is_ok() || !determined,
             "serialized GetPut: {}",
@@ -771,13 +794,24 @@ fn check_program(
                     *content = Content::Value(Presence::Null);
                 }
             }
-            assert_eq!(record(&restored), expected, "serialized GetPut: {}", case());
+            assert_eq!(
+                restored,
+                json_form(&lens.src_schema, &expected, &ids),
+                "serialized GetPut: {}",
+                case()
+            );
         }
 
         let mut views = BTreeSet::new();
-        for form in [reference_view, serialized] {
+        for (form, serialized) in [(reference_view, false), (serialized, true)] {
             for edit in edits {
-                let shown = edited(&form, edit);
+                let mut shown = edited(&form, edit);
+                if serialized {
+                    // A serialization holds one key for a field and a child
+                    // of its name, so an edit of the child replaces both.
+                    let children = shown.children.clone();
+                    shown.own.retain(|key, _| !children.contains_key(key));
+                }
                 if !views.insert(format!("{shown:?}")) {
                     continue;
                 }
@@ -785,6 +819,7 @@ fn check_program(
                     lens: &lens,
                     operations: &operations,
                     shown: &shown,
+                    serialized,
                     ids: &ids,
                     case: &case,
                 };
@@ -804,6 +839,9 @@ struct Put<'a> {
     lens: &'a Lens,
     operations: &'a [Operation],
     shown: &'a Record,
+    /// Whether the view is put as a serialization holds it, through
+    /// [`put_serialized`], or in memory.
+    serialized: bool,
     ids: &'a BTreeMap<String, u32>,
     case: &'a dyn Fn() -> String,
 }
@@ -818,8 +856,18 @@ impl Put<'_> {
         smallest: &mut Smallest,
     ) {
         let shown = self.shown;
-        let what = || format!("{} showing {shown:?}", (self.case)());
-        let found = put(self.lens, &tree(shown, self.ids), complement);
+        let route = if self.serialized {
+            "put serialized"
+        } else {
+            "put in memory"
+        };
+        let what = || format!("{} {route} showing {shown:?}", (self.case)());
+        let view = tree(shown, self.ids);
+        let found = if self.serialized {
+            put_json(self.lens, &view, complement).map(|restored| tree(&restored, self.ids))
+        } else {
+            put(self.lens, &view, complement)
+        };
         // A renamed result edited against its child is put back as a field
         // of the record, which the reference does not model.
         if let Ok(restored) = &found
@@ -851,6 +899,12 @@ impl Put<'_> {
         }
         match (found, by_parts) {
             (Ok(found), Some(expected)) => {
+                // Through a serialization, the source as one holds it.
+                let expected = if self.serialized {
+                    json_form(&self.lens.src_schema, &expected, self.ids)
+                } else {
+                    expected
+                };
                 assert_eq!(record(&found), expected, "{}", what());
                 // PutGet: get shows the view, up to where a field that a
                 // child alone holds is held.
@@ -877,6 +931,30 @@ impl Put<'_> {
                     println!("missed: {case}");
                     smallest.offer(case.len(), || case.clone());
                 }
+            }
+            (Err(LensError::PutDomain(_)), Some(expected)) if !self.serialized => {
+                let source = tree(&expected, self.ids);
+                let (again, taken) = get(self.lens, &source).unwrap();
+                assert!(
+                    TreeShape::divergence(
+                        &view,
+                        &TreeShape::synth_index(&view, complement),
+                        &again,
+                        &TreeShape::synth_index(&again, &taken),
+                    )
+                    .is_some(),
+                    "refused, though get of the reference's source shows the view: {}",
+                    what()
+                );
+                let through = put_json(self.lens, &view, complement)
+                    .unwrap_or_else(|error| panic!("{error}: through JSON: {}", what()));
+                assert_eq!(
+                    through,
+                    json_form(&self.lens.src_schema, &expected, self.ids),
+                    "through JSON: {}",
+                    what()
+                );
+                counts.held_otherwise += 1;
             }
             (found, expected) => panic!("{}: {found:?} against {expected:?}", what()),
         }
@@ -970,7 +1048,7 @@ fn put_agrees_with_the_reference_where_a_kept_field_was_computed_beside_a_child(
             &mut smallest,
         );
     }
-    assert_eq!(counts, counts_of([0, 8, 10], [92, 0, 235, 0, 0, 0]));
+    assert_eq!(counts, counts_of([0, 8, 10], [92, 0, 235, 0, 0, 0, 0]));
 }
 
 /// The counts of `programs` programs of `length` operations drawn from the
@@ -1010,7 +1088,7 @@ fn check_drawn(seed: u64, programs: usize, length: usize) -> Counts {
 fn put_agrees_with_the_reference_on_drawn_programs_of_three_operations() {
     assert_eq!(
         check_drawn(1, 300, 3),
-        counts_of([3, 1619, 1054], [21_532, 99, 21_493, 7, 0, 0])
+        counts_of([3, 1619, 1054], [21_532, 99, 21_493, 7, 0, 0, 0])
     );
 }
 
@@ -1018,7 +1096,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_three_operations() {
 fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
     assert_eq!(
         check_drawn(2, 5000, 3),
-        counts_of([74, 27_798, 16_536], [372_226, 1811, 392_784, 183, 0, 0])
+        counts_of([74, 27_798, 16_536], [372_226, 1811, 392_784, 183, 0, 0, 0])
     );
 }
 
@@ -1026,7 +1104,7 @@ fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
 fn put_agrees_with_the_reference_on_drawn_programs_of_four_operations() {
     assert_eq!(
         check_drawn(3, 3000, 4),
-        counts_of([30, 15_463, 11_267], [194_140, 816, 250_771, 170, 0, 0])
+        counts_of([30, 15_463, 11_267], [194_140, 816, 250_771, 170, 0, 0, 0])
     );
 }
 
@@ -1034,7 +1112,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_four_operations() {
 fn put_agrees_with_the_reference_on_drawn_programs_of_five_operations() {
     assert_eq!(
         check_drawn(4, 1500, 5),
-        counts_of([7, 7287, 6150], [83_565, 306, 127_740, 107, 0, 0])
+        counts_of([7, 7287, 6150], [83_565, 306, 127_740, 107, 0, 0, 0])
     );
 }
 
@@ -1044,7 +1122,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_five_operations() {
 /// reference's two searches differ.
 const fn counts_of(
     [unmodelled, got, not_got]: [u32; 3],
-    [accepted, renamed, refused, missed, apart, refused_apart]: [u32; 6],
+    [accepted, renamed, refused, missed, held_otherwise, apart, refused_apart]: [u32; 7],
 ) -> Counts {
     Counts {
         unmodelled,
@@ -1055,6 +1133,7 @@ const fn counts_of(
             renamed,
             refused,
             missed,
+            held_otherwise,
             apart,
             refused_apart,
         },
@@ -1065,7 +1144,7 @@ const fn counts_of(
 fn put_agrees_with_the_reference_on_fields_of_children_1() {
     assert_eq!(
         check_part(0, 4),
-        counts_of([2, 1450, 701], [21_254, 77, 15_681, 0, 0, 0],)
+        counts_of([2, 1450, 701], [21_254, 77, 15_681, 0, 0, 0, 0],)
     );
 }
 
@@ -1073,7 +1152,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_1() {
 fn put_agrees_with_the_reference_on_fields_of_children_2() {
     assert_eq!(
         check_part(1, 4),
-        counts_of([15, 1178, 577], [18_281, 87, 11_141, 4, 0, 0],)
+        counts_of([15, 1178, 577], [18_281, 87, 11_141, 4, 0, 0, 0],)
     );
 }
 
@@ -1081,7 +1160,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_2() {
 fn put_agrees_with_the_reference_on_fields_of_children_3() {
     assert_eq!(
         check_part(2, 4),
-        counts_of([3, 1384, 479], [23_103, 108, 16_456, 4, 0, 0],)
+        counts_of([3, 1384, 479], [23_103, 108, 16_456, 4, 0, 0, 0],)
     );
 }
 
@@ -1089,7 +1168,7 @@ fn put_agrees_with_the_reference_on_fields_of_children_3() {
 fn put_agrees_with_the_reference_on_fields_of_children_4() {
     assert_eq!(
         check_part(3, 4),
-        counts_of([4, 1371, 483], [18_355, 158, 16_466, 0, 0, 0],)
+        counts_of([4, 1371, 483], [18_355, 158, 16_466, 0, 0, 0, 0],)
     );
 }
 
@@ -1192,5 +1271,5 @@ fn put_agrees_with_the_reference_where_its_two_searches_differ() {
             }
         }
     }
-    assert_eq!(counts, counts_of([0, 768, 0], [3357, 0, 2723, 0, 59, 0]));
+    assert_eq!(counts, counts_of([0, 768, 0], [3357, 0, 2723, 0, 0, 59, 0]));
 }

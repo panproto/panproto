@@ -632,7 +632,8 @@ impl std::fmt::Display for Difference {
 /// than their ids: anchor, discriminator, position, shape, annotations,
 /// value (`__value__`), then the first field, in key order, that one holds
 /// and the other does not or holds otherwise. Values compare under
-/// [`crate::asymmetric::value_equiv`].
+/// [`crate::asymmetric::value_equiv`], and a node's value present as null
+/// is its null value ([`same_value`]).
 fn node_part_difference(a: &panproto_inst::Node, b: &panproto_inst::Node) -> Option<String> {
     let part = if a.anchor != b.anchor {
         "__anchor__"
@@ -644,12 +645,30 @@ fn node_part_difference(a: &panproto_inst::Node, b: &panproto_inst::Node) -> Opt
         "__shape__"
     } else if !crate::asymmetric::extra_fields_equiv(&a.annotations, &b.annotations) {
         "__annotations__"
-    } else if !crate::asymmetric::presence_equiv(a.value.as_ref(), b.value.as_ref()) {
+    } else if !same_value(a.value.as_ref(), b.value.as_ref()) {
         "__value__"
     } else {
         return field_difference(&a.extra_fields, &b.extra_fields);
     };
     Some(part.to_owned())
+}
+
+/// Whether two nodes hold the same value: equal under
+/// [`crate::asymmetric::presence_equiv`], a value present as null being the
+/// null value, as instance validation reads both
+/// ([`panproto_inst::validation`]) and as every serialization writes both.
+fn same_value(
+    a: Option<&panproto_inst::value::FieldPresence>,
+    b: Option<&panproto_inst::value::FieldPresence>,
+) -> bool {
+    use panproto_inst::value::{FieldPresence, Value};
+    fn held(value: Option<&FieldPresence>) -> Option<&FieldPresence> {
+        match value {
+            Some(FieldPresence::Present(Value::Null)) => Some(&FieldPresence::Null),
+            other => other,
+        }
+    }
+    crate::asymmetric::presence_equiv(held(a), held(b))
 }
 
 /// The first key, in key order, under which two field maps differ.
@@ -1607,5 +1626,87 @@ mod tests {
                 panproto_inst::PutDomainError::SynthesizedEdited { .. }
             )
         }));
+    }
+
+    #[test]
+    fn graph_equivalence_compares_a_fan_edge_by_kind_and_name_and_every_other_by_its_label() {
+        let index = SynthIndex::default();
+        let fan = |tgt: &str| Edge {
+            src: "h".into(),
+            tgt: tgt.into(),
+            kind: panproto_inst::HYPER_LABEL_KIND.into(),
+            name: Some("member".into()),
+        };
+        let graph = |anchor: &str, label: Edge| {
+            GInstance::new()
+                .with_node(Node::new(0, "h"))
+                .with_node(Node::new(1, anchor))
+                .with_edge_id(EdgeId(0), 0, 1, label)
+        };
+        // A fan edge whose label names the member's old anchor is the edge
+        // labelled from the member's anchor.
+        assert!(GraphShape::equivalent(
+            &graph("b", fan("a")),
+            &index,
+            &graph("b", fan("b")),
+            &index,
+        ));
+        // A fan edge of another name differs.
+        let mut renamed = fan("b");
+        renamed.name = Some("other".into());
+        assert_eq!(
+            GraphShape::divergence(&graph("b", fan("b")), &index, &graph("b", renamed), &index),
+            Some("node 0: __edges__".to_owned())
+        );
+        // The member's anchor itself is compared at the node.
+        assert_eq!(
+            GraphShape::divergence(&graph("b", fan("b")), &index, &graph("a", fan("b")), &index),
+            Some("node 1: __anchor__".to_owned())
+        );
+        // An edge that is no fan is compared by its whole label.
+        assert_eq!(
+            GraphShape::divergence(
+                &graph("b", edge("h", "a", "member")),
+                &index,
+                &graph("b", edge("h", "b", "member")),
+                &index,
+            ),
+            Some("node 0: __edges__".to_owned())
+        );
+    }
+
+    #[test]
+    fn tree_equivalence_holds_a_value_present_as_null_as_the_null_value() {
+        let index = SynthIndex::default();
+        let tree = |value: Option<FieldPresence>| {
+            let mut leaf = Node::new(1, "leaf");
+            leaf.value = value;
+            panproto_inst::WInstance::new(
+                HashMap::from([(0, Node::new(0, "root")), (1, leaf)]),
+                vec![(0, 1, edge("root", "leaf", "leaf"))],
+                Vec::new(),
+                0,
+                "root".into(),
+            )
+        };
+        let null = tree(Some(FieldPresence::Null));
+        assert!(TreeShape::equivalent(
+            &null,
+            &index,
+            &tree(Some(FieldPresence::Present(Value::Null))),
+            &index,
+        ));
+        for other in [
+            None,
+            Some(FieldPresence::Absent),
+            Some(FieldPresence::Present(Value::Int(0))),
+            Some(FieldPresence::Present(Value::Str("null".into()))),
+        ] {
+            assert_eq!(
+                TreeShape::divergence(&null, &index, &tree(other.clone()), &index),
+                Some("node 1: __value__".to_owned()),
+                "{other:?}"
+            );
+        }
     }
 }
