@@ -17412,5 +17412,5 @@ fn graph_put_agrees_with_the_reference_where_a_hyper_edge_member_is_reanchored()
         "{} disagreements",
         disagreements.len()
     );
-    assert_eq!(puts, 0);
+    assert_eq!(puts, 2657);
 }

@@ -303,8 +303,12 @@ fn check_put_get_of(
 /// keys, since each `get` numbers them afresh; every other node and edge by
 /// its id. Matched, the two graphs hold the same nodes, each with the same
 /// anchor, discriminator, position, shape and annotations, and the same
-/// edges, each between the same nodes under the same schema edge at the
-/// same position. Their values and fields are those
+/// edges, each between the same nodes under a schema edge of the same kind
+/// and name at the same position. The vertices a schema edge joins are not
+/// compared: put maps an edge back by its endpoints' anchors, which are
+/// compared at the nodes, and get labels every edge it shows from them, so
+/// a view that re-anchors a node and keeps the labels of the edges at it is
+/// put as the one that relabels them. Their values and fields are those
 /// [`crate::child_fields::put_get_divergence`] finds no difference in, and
 /// a synthesized node's value and fields those of its match.
 fn graph_divergence(
@@ -389,7 +393,8 @@ fn graph_divergence(
         let same = again.edge(other).is_some_and(|got| {
             node_match(put.src) == got.src
                 && node_match(put.tgt) == got.tgt
-                && put.edge == got.edge
+                && put.edge.kind == got.edge.kind
+                && put.edge.name == got.edge.name
                 && put.position == got.position
         });
         if !same {
