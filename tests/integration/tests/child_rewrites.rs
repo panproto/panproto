@@ -1809,11 +1809,11 @@ fn check_drawn_edits(
         } else {
             *counts.entry("serialized edits refused").or_default() += 1;
         }
-        let aligned = lens::align_view_to_complement(&case.lens, &case.read(&edited), complement)
-            .map_err(|error| error.to_string());
-        let in_memory = aligned.clone().and_then(|aligned| {
-            put(&case.lens, &aligned, complement).map_err(|error| error.to_string())
-        });
+        let in_memory = lens::align_view_to_complement(&case.lens, &case.read(&edited), complement)
+            .map_err(|error| error.to_string())
+            .and_then(|aligned| {
+                put(&case.lens, &aligned, complement).map_err(|error| error.to_string())
+            });
         if let Ok(found) = in_memory {
             *counts.entry("in-memory edits put back").or_default() += 1;
             let (again, _) = get(&case.lens, &found).unwrap();
