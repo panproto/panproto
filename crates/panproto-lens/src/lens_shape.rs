@@ -662,7 +662,7 @@ fn same_value(
     b: Option<&panproto_inst::value::FieldPresence>,
 ) -> bool {
     use panproto_inst::value::{FieldPresence, Value};
-    fn held(value: Option<&FieldPresence>) -> Option<&FieldPresence> {
+    const fn held(value: Option<&FieldPresence>) -> Option<&FieldPresence> {
         match value {
             Some(FieldPresence::Present(Value::Null)) => Some(&FieldPresence::Null),
             other => other,
