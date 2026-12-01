@@ -5101,7 +5101,13 @@ mod tests {
                 .unwrap();
             view.nodes.get_mut(&1).unwrap().value = Some(FieldPresence::Present(output.clone()));
             assert_eq!(check_put_domain(lens, &view, &complement), Ok(()));
-            let restored = put(lens, &view, &complement).unwrap();
+            // In memory, get of no source shows the output on the child.
+            assert!(matches!(
+                put(lens, &view, &complement),
+                Err(LensError::PutDomain(_))
+            ));
+            // Written as JSON, it is the view get shows.
+            let restored = put_through_json(lens, &view, &complement);
             assert!(node_equiv(&restored.nodes[&0], &source.nodes[&0]));
             assert!(node_equiv(&restored.nodes[&1], &source.nodes[&1]));
             let (again, _) = get(lens, &restored).unwrap();
@@ -5116,6 +5122,44 @@ mod tests {
                 Ok(())
             );
             assert_graph_refuses_output_on_child(&crate::graph_lens::put(lens, &view, &complement));
+        }
+
+        /// Put `view` as every serialized entry point puts one, and read the
+        /// source it returns back with each node numbered as the view's node
+        /// of its column.
+        fn put_through_json(lens: &Lens, view: &WInstance, complement: &Complement) -> WInstance {
+            let protocol = panproto_schema::Protocol::default();
+            let written = panproto_inst::to_json(&lens.tgt_schema, view).unwrap();
+            let source =
+                crate::gate::put_serialized(lens, &protocol, &protocol, &written, complement)
+                    .unwrap();
+            let read =
+                panproto_inst::parse_json(&lens.src_schema, &protocol, &view.schema_root, &source)
+                    .unwrap();
+            let mut ids = HashMap::from([(read.root, view.root)]);
+            for (_, child, edge) in &read.arcs {
+                let (_, id, _) = view
+                    .arcs
+                    .iter()
+                    .find(|(_, _, column)| column.name == edge.name)
+                    .unwrap();
+                ids.insert(*child, *id);
+            }
+            let nodes = read
+                .nodes
+                .values()
+                .map(|node| {
+                    let mut node = node.clone();
+                    node.id = ids[&node.id];
+                    (node.id, node)
+                })
+                .collect();
+            let arcs = read
+                .arcs
+                .iter()
+                .map(|(parent, child, edge)| (ids[parent], ids[child], edge.clone()))
+                .collect();
+            WInstance::new(nodes, arcs, Vec::new(), view.root, read.schema_root)
         }
 
         /// A graph view holds no field on a child: get of any source shows
@@ -5228,9 +5272,9 @@ mod tests {
                 .f
                 .map_or_else(|| view.nodes[&0].extra_fields["f"].clone(), Value::Int);
             // A serialized view shows the output on `f`'s child, shadowing that
-            // child's own value. Tree get records the child, so tree put gives
-            // it back in both shapes; the graph engine keeps the output on the
-            // node, and a serialized graph view's child takes the shown output.
+            // child's own value. Tree get records the child, so put of the
+            // view written as JSON gives it back; in memory, and in a graph,
+            // no source's get shows the output on the child.
             let expected_f_child = |source_child: &Node| source_child.value.clone();
             let expected_graph_f_child = |source_child: &Node| {
                 if edit.serialized {
@@ -5248,7 +5292,14 @@ mod tests {
             let tree_result = put(lens, &view, &complement);
             if let Some(expected_g) = &expected_g {
                 assert_eq!(check_put_domain(lens, &view, &complement), Ok(()));
-                let restored = tree_result.unwrap();
+                let restored = if edit.serialized {
+                    // In memory, get of no source shows the output on the
+                    // child; written as JSON, it is the view get shows.
+                    assert!(matches!(tree_result, Err(LensError::PutDomain(_))));
+                    put_through_json(lens, &view, &complement)
+                } else {
+                    tree_result.unwrap()
+                };
                 assert_eq!(restored_g(&restored.nodes[&2]).as_ref(), Some(expected_g));
                 assert!(node_equiv(&restored.nodes[&0], &source.nodes[&0]));
                 assert_eq!(

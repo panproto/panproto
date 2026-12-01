@@ -9,6 +9,7 @@ use panproto_expr::{BuiltinOp, Expr, Literal};
 use panproto_gat::CoercionClass;
 use panproto_inst::value::FieldPresence;
 use panproto_inst::{CompiledMigration, FieldTransform, GInstance, Node, Value, WInstance};
+use panproto_lens::gate::{SerializedPutError, put_serialized};
 use panproto_lens::optic::{OpticKind, check_optic_laws};
 use panproto_lens::{
     ComplementCompose, Lens, LensError, check_put_get, get, graph_lens, put,
@@ -114,6 +115,27 @@ fn source(n: Option<FieldPresence>, m: i64) -> WInstance {
         (2, 5, edge("r", "r.m", "prop", Some("m"))),
     ];
     WInstance::new(nodes, arcs, Vec::new(), 0, "s".into())
+}
+
+/// Put `view` as every serialized entry point puts one: written as JSON, put
+/// by [`put_serialized`], and the source it returns read back.
+fn put_json(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &panproto_lens::Complement,
+) -> Result<WInstance, SerializedPutError> {
+    let protocol = Protocol::default();
+    let written = panproto_inst::to_json(&lens.tgt_schema, view).unwrap();
+    put_serialized(lens, &protocol, &protocol, &written, complement)
+        .map(|source| panproto_inst::parse_json(&lens.src_schema, &protocol, "s", &source).unwrap())
+}
+
+/// The value of the one node of `tree` anchored at `anchor`.
+fn leaf_value<'a>(tree: &'a WInstance, anchor: &str) -> Option<&'a FieldPresence> {
+    let mut at = tree.nodes.values().filter(|node| node.anchor == anchor);
+    let node = at.next().unwrap();
+    assert!(at.next().is_none(), "one node anchored at {anchor}");
+    node.value.as_ref()
 }
 
 /// `view` with the arc into `child` replaced by one from `parent` under
@@ -231,23 +253,26 @@ fn a_field_that_get_leaves_on_the_record_is_one_with_the_child_of_its_name() {
         .remove("n");
     serialized.nodes.get_mut(&3).unwrap().value =
         Some(FieldPresence::Present(Value::Str("none".into())));
-    let restored = put(&lens, &serialized, &complement).unwrap();
-    assert_eq!(restored.nodes[&3].value, Some(FieldPresence::Null));
-    // Get leaves it on the record again: the same view, held where get
-    // holds it.
-    assert_eq!(
-        get(&lens, &restored).unwrap().0.nodes[&1].extra_fields,
-        view.nodes[&1].extra_fields
-    );
+    // In memory that is another view, which get of no source shows, since get
+    // holds the field on the record: put refuses it.
+    assert!(matches!(
+        put(&lens, &serialized, &complement),
+        Err(LensError::PutDomain(_))
+    ));
+    // Written as JSON it is the view get shows, and put gives the source back.
+    let restored = put_json(&lens, &serialized, &complement).unwrap();
+    assert_eq!(leaf_value(&restored, "r.n"), Some(&FieldPresence::Null));
+    let json = |tree: &WInstance| panproto_inst::to_json(&lens.tgt_schema, tree).unwrap();
+    assert_eq!(json(&get(&lens, &restored).unwrap().0), json(&view));
 
     // An edit there is carried back, and the next get writes it onto the
     // child.
     serialized.nodes.get_mut(&3).unwrap().value =
         Some(FieldPresence::Present(Value::Str("abc".into())));
-    let restored = put(&lens, &serialized, &complement).unwrap();
+    let restored = put_json(&lens, &serialized, &complement).unwrap();
     assert_eq!(
-        restored.nodes[&3].value,
-        Some(FieldPresence::Present(Value::Str("abc".into())))
+        leaf_value(&restored, "r.n"),
+        Some(&FieldPresence::Present(Value::Str("abc".into())))
     );
 
     // A view that holds the field on the record keeps the child as a field of
