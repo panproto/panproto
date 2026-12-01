@@ -2193,6 +2193,25 @@ mod tests {
     }
 
     #[test]
+    fn relabeling_the_root_moves_the_schema_root() {
+        let mut inst = two_node_instance();
+        let root = inst.root;
+        let child = TreeEdit::RelabelNode {
+            id: 1,
+            new_anchor: Name::from("renamed_child"),
+        };
+        child.apply(&mut inst).unwrap();
+        assert_eq!(inst.schema_root, inst.nodes[&root].anchor);
+        let edit = TreeEdit::RelabelNode {
+            id: root,
+            new_anchor: Name::from("renamed_root"),
+        };
+        edit.apply(&mut inst).unwrap();
+        assert_eq!(inst.nodes[&root].anchor, Name::from("renamed_root"));
+        assert_eq!(inst.schema_root, Name::from("renamed_root"));
+    }
+
+    #[test]
     fn move_subtree_reparents() {
         let mut nodes = HashMap::new();
         nodes.insert(0, Node::new(0, "root"));
