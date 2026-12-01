@@ -85,6 +85,17 @@ tests = [
 
 [[gate]]
 tier = "certificate"
+name = "drawn child-field programs"
+package = "panproto-lens"
+binary = "reference_child_fields"
+tests = [
+    "put_agrees_with_the_reference_on_drawn_programs_of_four_operations",
+    "put_agrees_with_the_reference_on_drawn_programs_of_five_operations",
+    "put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations",
+]
+
+[[gate]]
+tier = "certificate"
 name = "theory composition"
 package = "panproto-gat"
 binary = "reference_theories"
