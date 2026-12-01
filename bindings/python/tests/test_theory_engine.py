@@ -338,7 +338,9 @@ def test_a_model_with_tables_satisfies_the_monoid_laws() -> None:
     assert result.violations == []
     assert result.incomplete is None
     assert model.eval("mul", [2, 2]) == 1
-    assert model.table("mul", monoid())[(1, 2)] == 0
+    table = model.table("mul", monoid())
+    assert len(table) == 9
+    assert dict(table)[(1, 2)] == 0
     assert model.carrier("M") == [0, 1, 2]
     assert model.op_names == ["mul", "unit"]
 
@@ -465,6 +467,7 @@ def test_pi_along_an_inclusion_and_its_refusal_of_binary_operations() -> None:
     family = pi.carrier("U")[0]
     assert isinstance(family, dict)
     assert pi.eval("h", [family]) == {"S|x": family["S|h(x)"]}
+    assert [args for args, _ in pi.table("h", arrow)] == [(f,) for f in pi.carrier("U")]
     with pytest.raises(ModelError) as info:
         panproto.pi_model(
             TheoryMorphism("F", "Set", "Semilattice", {"S": "L"}),

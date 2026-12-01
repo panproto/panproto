@@ -471,6 +471,9 @@ fn table_op(
     }
 }
 
+/// An operation's table in Python form: argument tuples paired with values.
+type TableRows = Vec<(Py<pyo3::types::PyTuple>, Py<PyAny>)>;
+
 /// A model (interpretation) of a theory in sets: a carrier per sort and an
 /// interpretation per operation.
 ///
@@ -608,14 +611,16 @@ impl PyModel {
     }
 
     /// The table of ``op`` over the carriers of its input sorts, read from
-    /// ``theory``'s declaration of ``op``.
+    /// ``theory``'s declaration of ``op``, as ``(arguments, value)`` pairs in
+    /// the order of the carriers. A list rather than a dict, since model
+    /// values such as maps and lists are not hashable.
     ///
     /// Raises
     /// ------
     /// `ModelError`
     ///     When ``theory`` does not declare ``op``, a carrier is missing, or
     ///     an evaluation fails.
-    fn table(&self, py: Python<'_>, op: &str, theory: &PyTheory) -> PyResult<Py<PyAny>> {
+    fn table(&self, py: Python<'_>, op: &str, theory: &PyTheory) -> PyResult<TableRows> {
         let declared = theory.inner.find_op(op).ok_or_else(|| {
             model_err(
                 py,
@@ -642,10 +647,10 @@ impl PyModel {
                     })
             })
             .collect::<PyResult<_>>()?;
-        let dict = pyo3::types::PyDict::new(py);
+        let mut rows: TableRows = Vec::new();
         let mut indices = vec![0usize; carriers.len()];
         if carriers.iter().any(|c| c.is_empty()) {
-            return Ok(dict.into_any().unbind());
+            return Ok(rows);
         }
         loop {
             let args: Vec<ModelValue> = indices
@@ -663,11 +668,11 @@ impl PyModel {
                     .map(|a| value_to_py(py, a))
                     .collect::<PyResult<Vec<_>>>()?,
             )?;
-            dict.set_item(key, value_to_py(py, &result)?)?;
+            rows.push((key.unbind(), value_to_py(py, &result)?));
             let mut position = carriers.len();
             loop {
                 if position == 0 {
-                    return Ok(dict.into_any().unbind());
+                    return Ok(rows);
                 }
                 position -= 1;
                 indices[position] += 1;
