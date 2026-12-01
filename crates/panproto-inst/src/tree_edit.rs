@@ -63,8 +63,8 @@ pub enum TreeEdit {
         id: u32,
     },
 
-    /// Change a node's anchor vertex, and, for the root, the schema root
-    /// with it.
+    /// Change a node's anchor vertex (for the root, the schema root moves
+    /// with it, as under every edit that changes the root's anchor).
     RelabelNode {
         /// Node ID to relabel.
         id: u32,
@@ -178,6 +178,23 @@ impl TreeEdit {
     /// Returns [`EditError`] if the edit cannot be applied to the
     /// current instance state.
     pub fn apply(&self, instance: &mut WInstance) -> Result<(), EditError> {
+        let before = instance
+            .nodes
+            .get(&instance.root)
+            .map(|node| node.anchor.clone());
+        self.apply_edit(instance)?;
+        // The schema root is the root's vertex: an edit that changes the
+        // root's anchor moves the schema root with it.
+        if let Some(root) = instance.nodes.get(&instance.root)
+            && before.as_ref() != Some(&root.anchor)
+        {
+            instance.schema_root = root.anchor.clone();
+        }
+        Ok(())
+    }
+
+    /// [`Self::apply`] but for the schema root.
+    fn apply_edit(&self, instance: &mut WInstance) -> Result<(), EditError> {
         match self {
             Self::Identity => Ok(()),
 
@@ -198,10 +215,6 @@ impl TreeEdit {
                     .get_mut(id)
                     .ok_or(EditError::NodeNotFound(*id))?;
                 n.anchor = new_anchor.clone();
-                // The schema root is the root's vertex.
-                if *id == instance.root {
-                    instance.schema_root = new_anchor.clone();
-                }
                 Ok(())
             }
 
@@ -1430,7 +1443,13 @@ fn target_tree(
         fans.push(fan.clone());
         new_fans.push((parent_edge, fan));
     }
-    let target = WInstance::new(nodes, arcs, fans, tree.root, tree.schema_root.clone());
+    // An edit that changes the root's anchor moves the schema root with
+    // it, as `TreeEdit::apply` does.
+    let schema_root = match (nodes.get(&tree.root), tree.nodes.get(&tree.root)) {
+        (Some(after), Some(before)) if after.anchor != before.anchor => after.anchor.clone(),
+        _ => tree.schema_root.clone(),
+    };
+    let target = WInstance::new(nodes, arcs, fans, tree.root, schema_root);
     let after_embedding = TreeEmbedding {
         arcs: arc_ids,
         fans: fan_ids_after,
