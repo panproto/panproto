@@ -921,7 +921,7 @@ fn unedited_and_edited(shown: &Json, item: bool) -> Vec<Json> {
 
 /// Every program of one to three of the operations above (three only with
 /// at least two computations or guards), at the root and at an item of a
-/// list, over four sources, one without `c`, each view put back unedited
+/// list, over five sources, one without `c` and one without `a`, each view put back unedited
 /// and edited at every integer of the record by 1, 2 and 7: put satisfies
 /// `PutGet` and `GetPut`.
 #[test]
@@ -932,6 +932,7 @@ fn put_back_or_refuse_over_every_program_of_these_operations() {
         serde_json::json!({"a": -3, "b": 5, "c": 0}),
         serde_json::json!({"a": 4, "b": 4, "c": 7}),
         serde_json::json!({"a": 2, "b": 9}),
+        serde_json::json!({"b": 5, "c": 200}),
     ];
     let three = serde_json::json!({
         "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
@@ -999,7 +1000,7 @@ fn put_back_or_refuse_over_every_program_of_these_operations() {
     report(&failures);
     assert_eq!(
         counts,
-        std::collections::BTreeMap::from([("edits refused", 105_931), ("puts", 216_338)])
+        std::collections::BTreeMap::from([("edits refused", 115_301), ("puts", 233_350)])
     );
 }
 
@@ -1065,6 +1066,7 @@ fn corpus() -> Vec<(String, Case, WInstance)> {
         serde_json::json!({"a": -3, "b": 5, "c": 0}),
         serde_json::json!({"a": 4, "b": 4, "c": 7}),
         serde_json::json!({"a": 2, "b": 9}),
+        serde_json::json!({"b": 5, "c": 200}),
     ];
     let three = serde_json::json!({
         "a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"},
@@ -1116,7 +1118,7 @@ fn the_restoration_lemma_holds_for_every_source_of_the_corpus() {
         }
     }
     report(&failures);
-    assert_eq!(held, 11_669);
+    assert_eq!(held, 12_558);
 }
 
 /// `GetPut` through this release's complement, on every route: put of the
@@ -1155,7 +1157,7 @@ fn put_gives_back_every_source_of_the_corpus_on_every_route() {
         }
     }
     report(&failures);
-    assert_eq!(given_back, 23_336);
+    assert_eq!(given_back, 25_114);
     assert_eq!(
         failures_of_the_serialization,
         ["blob", "record with a discriminator"]
@@ -1198,7 +1200,7 @@ fn every_tree_route_ends_with_the_gate_under_injected_faults() {
                 Err(_) => {
                     *counts
                         .entry(format!("{fault}: in memory, refused"))
-                        .or_default() += 1
+                        .or_default() += 1;
                 }
             }
             match with_fault(corrupt, || case.put_json(&shown, &complement)) {
@@ -1214,7 +1216,7 @@ fn every_tree_route_ends_with_the_gate_under_injected_faults() {
                 Err(_) => {
                     *counts
                         .entry(format!("{fault}: serialized, refused"))
-                        .or_default() += 1
+                        .or_default() += 1;
                 }
             }
         }
@@ -1223,16 +1225,16 @@ fn every_tree_route_ends_with_the_gate_under_injected_faults() {
     assert_eq!(
         counts,
         [
-            ("added field: in memory, refused", 1_667),
-            ("added field: serialized, refused", 1_667),
-            ("dropped child: in memory, put back", 136),
-            ("dropped child: in memory, refused", 1_531),
-            ("dropped child: serialized, put back", 136),
-            ("dropped child: serialized, refused", 1_531),
+            ("added field: in memory, refused", 1_793),
+            ("added field: serialized, refused", 1_793),
+            ("dropped child: in memory, put back", 153),
+            ("dropped child: in memory, refused", 1_640),
+            ("dropped child: serialized, put back", 153),
+            ("dropped child: serialized, refused", 1_640),
             ("moved integer: in memory, put back", 4),
-            ("moved integer: in memory, refused", 1_663),
-            ("moved integer: serialized, put back", 686),
-            ("moved integer: serialized, refused", 981),
+            ("moved integer: in memory, refused", 1_789),
+            ("moved integer: serialized, put back", 695),
+            ("moved integer: serialized, refused", 1_098),
         ]
         .into_iter()
         .map(|(fault, count)| (fault.to_owned(), count))
@@ -1240,27 +1242,20 @@ fn every_tree_route_ends_with_the_gate_under_injected_faults() {
     );
 }
 
-/// Programs and sources drawn at random from a fixed seed: up to four
-/// operations over the keys `a`, `b`, `c` and `k` (computations of a key
-/// from itself with an inverse or from another key, rewrites with and
-/// without an inverse, renames, defaults, drops and guards), over sources
-/// holding each key as a child, as a field of the record, as both, or not
-/// at all. For each, the restoration lemma, `GetPut` in memory and, where
-/// the record holds no field of its own, serialized, and `PutGet` of an edit
-/// of every integer the view shows, in memory and serialized.
-#[test]
-fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
-    use proptest::strategy::{Strategy, ValueTree};
-    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+/// One operation of a drawn program over `keys`: a computation of a key
+/// from itself with an inverse or from another key, a rewrite with or
+/// without an inverse, a rename, a default, a drop or a guard.
+fn drawn_operation(keys: &[&'static str]) -> impl proptest::strategy::Strategy<Value = Json> {
+    use proptest::strategy::Strategy;
 
-    const DRAWS: usize = 3000;
-    let keys = ["a", "b", "c", "k"];
     let key = proptest::sample::select(keys.to_vec());
-    let operation = (0_u8..9, key.clone(), key.clone(), -3_i64..4, key.clone()).prop_map(
+    (0_u8..9, key.clone(), key.clone(), -3_i64..4, key).prop_map(
         |(kind, at, other, by, guard)| {
-            let compute = |to: String, from: Option<String>| match from {
-                Some(from) => serde_json::json!({"compute": at, "to": to, "from": from}),
-                None => serde_json::json!({"compute": at, "to": to}),
+            let compute = |to: String, from: Option<String>| {
+                from.map_or_else(
+                    || serde_json::json!({"compute": at, "to": to}),
+                    |from| serde_json::json!({"compute": at, "to": to, "from": from}),
+                )
             };
             match kind {
                 0 => compute(format!("{at} + {by}"), Some(format!("{at} - {by}"))),
@@ -1274,10 +1269,75 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
                 _ => serde_json::json!({"case": [[format!("{guard} > {by}"), [compute(format!("{at} + 1"), Some(format!("{at} - 1")))]]]}),
             }
         },
-    );
+    )
+}
+
+/// `PutGet` of an edit of every integer `view` shows, by one, serialized
+/// and in memory through the view read back and aligned to `complement`.
+fn check_drawn_edits(
+    case: &Case,
+    view: &WInstance,
+    complement: &Complement,
+    what: &str,
+    failures: &mut Vec<String>,
+    counts: &mut std::collections::BTreeMap<&'static str, usize>,
+) {
+    let shown = case.write(view);
+    for (key, value) in shown.as_object().unwrap() {
+        let Some(value) = value.as_i64() else {
+            continue;
+        };
+        let mut edited = shown.clone();
+        edited[key] = serde_json::json!(value + 1);
+        if let Ok(found) = case.put_json(&edited, complement) {
+            *counts.entry("serialized edits put back").or_default() += 1;
+            let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+            if case.write(&again) != edited {
+                failures.push(format!("PutGet serialized: {what} at {edited}: {found}"));
+            }
+        } else {
+            *counts.entry("serialized edits refused").or_default() += 1;
+        }
+        let in_memory = lens::align_view_to_complement(&case.lens, &case.read(&edited), complement)
+            .map_err(|error| error.to_string())
+            .and_then(|aligned| {
+                put(&case.lens, &aligned, complement).map_err(|error| error.to_string())
+            });
+        if let Ok(found) = in_memory {
+            *counts.entry("in-memory edits put back").or_default() += 1;
+            let (again, _) = get(&case.lens, &found).unwrap();
+            if case.write(&again) != edited {
+                failures.push(format!(
+                    "PutGet in memory: {what} at {edited}: {}",
+                    case.write(&found)
+                ));
+            }
+        } else {
+            *counts.entry("in-memory edits refused").or_default() += 1;
+        }
+    }
+}
+
+/// Programs and sources drawn at random from a fixed seed: up to four
+/// operations over the keys `a`, `b`, `c` and `k` (see [`drawn_operation`]),
+/// over sources holding each key as a child, as a field of the record, as
+/// both, or not at all. For each, the restoration lemma, `GetPut` in memory
+/// and, where the record holds no field of its own, serialized, and
+/// `PutGet` of an edit of every integer the view shows, in memory and
+/// serialized.
+#[test]
+fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    const DRAWS: usize = 3000;
+    let keys = ["a", "b", "c", "k"];
     // Each key: 0 absent, 1 a child, 2 a field of the record, 3 both.
     let holding = proptest::collection::vec((0_u8..4, -5_i64..6), 4);
-    let draw = (proptest::collection::vec(operation, 1..5), holding);
+    let draw = (
+        proptest::collection::vec(drawn_operation(&keys), 1..5),
+        holding,
+    );
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::deterministic_rng(RngAlgorithm::ChaCha),
@@ -1307,7 +1367,7 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
         let mut source = case.source();
         let root = source.root;
         source.nodes.get_mut(&root).unwrap().extra_fields = fields.clone();
-        let what = || format!("{transforms:?} over {holding:?}");
+        let what = format!("{transforms:?} over {holding:?}");
         let Ok((view, complement)) = get(&case.lens, &source) else {
             *counts.entry("get refused").or_default() += 1;
             continue;
@@ -1319,7 +1379,7 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
             Ok((again, taken))
                 if case.write(&again) == case.write(&view)
                     && lens::gate::gives_back(&complement, &taken) => {}
-            _ => failures.push(format!("restoration lemma: {}", what())),
+            _ => failures.push(format!("restoration lemma: {what}")),
         }
         match put(&case.lens, &view, &complement) {
             Ok(found)
@@ -1327,37 +1387,17 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
                     && case.write(&found) == case.write(&source)
                     && found.nodes[&found.root].extra_fields == fields => {}
             found => failures.push(format!(
-                "GetPut in memory: {}: {:?}",
-                what(),
+                "GetPut in memory: {what}: {:?}",
                 found.map(|found| case.write(&found))
             )),
         }
         if fields.is_empty() {
             match case.put_json(&case.write(&view), &complement) {
                 Ok(found) if found == case.write(&source) => {}
-                found => failures.push(format!("GetPut serialized: {}: {found:?}", what())),
+                found => failures.push(format!("GetPut serialized: {what}: {found:?}")),
             }
         }
-        let shown = case.write(&view);
-        for (key, value) in shown.as_object().unwrap() {
-            let Some(value) = value.as_i64() else {
-                continue;
-            };
-            let mut edited = shown.clone();
-            edited[key] = serde_json::json!(value + 1);
-            if let Ok(found) = case.put_json(&edited, &complement) {
-                *counts.entry("serialized edits put back").or_default() += 1;
-                let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
-                if case.write(&again) != edited {
-                    failures.push(format!(
-                        "PutGet serialized: {} at {edited}: {found}",
-                        what()
-                    ));
-                }
-            } else {
-                *counts.entry("serialized edits refused").or_default() += 1;
-            }
-        }
+        check_drawn_edits(&case, &view, &complement, &what, &mut failures, &mut counts);
     }
     report(&failures);
     assert_eq!(
@@ -1365,8 +1405,10 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
         std::collections::BTreeMap::from([
             ("drawn", 2_221),
             ("get refused", 779),
-            ("serialized edits put back", 3_107),
-            ("serialized edits refused", 4_110),
+            ("in-memory edits put back", 3_887),
+            ("in-memory edits refused", 3_330),
+            ("serialized edits put back", 3_108),
+            ("serialized edits refused", 4_109),
         ])
     );
 }
