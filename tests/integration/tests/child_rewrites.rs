@@ -1275,6 +1275,39 @@ fn put_refuses_a_schema_root_the_view_does_not_show() {
     assert_eq!(admitted, Vec::<String>::new());
 }
 
+/// A graph view holds no field on a child: where the view shows a field of
+/// the root computed from its child of that column, a candidate whose child
+/// holds the field's value in place of its own, and whose get computes no
+/// field, does not reproduce the view, and graph put refuses it.
+#[test]
+fn graph_put_refuses_a_field_moved_onto_a_child() {
+    use lens::fault::{faults, with_graph_fault};
+    let case = Case::new(serde_json::json!({
+        "name": "guarded",
+        "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+        "programs": {ROOT: [{"case": [["a < 2", [{"compute": "a", "to": "a + 1", "from": "a - 1"}]]]}]},
+        "source": {"a": 1, "b": 3},
+    }));
+    let graph = panproto_core::inst::GInstance::from_wtype(&case.source()).unwrap();
+    let (view, complement) = lens::graph_lens::get(&case.lens, &graph).unwrap();
+    let root = view.nodes().keys().copied().min().unwrap();
+    assert_eq!(
+        view.node(root).unwrap().extra_fields.get("a"),
+        Some(&Value::Int(2))
+    );
+    let child = view
+        .nodes()
+        .values()
+        .find(|node| node.anchor.as_str() == "com.example.note:body.a")
+        .unwrap();
+    assert_eq!(child.value, Some(FieldPresence::Present(Value::Int(1))));
+    assert!(lens::graph_lens::put(&case.lens, &view, &complement).is_ok());
+    let found = with_graph_fault(faults::moved_graph_integer, || {
+        lens::graph_lens::put(&case.lens, &view, &complement)
+    });
+    assert!(found.is_err(), "put {found:?}");
+}
+
 /// Faults injected into every candidate put proposes, on every route of
 /// put that ends with the gate: a route returns a source only where `get` of
 /// it, as the route hands it back, shows the view the route was given, as
