@@ -230,6 +230,26 @@ pub mod faults {
         source
     }
 
+    /// The source with the vertex of a record below the root as its schema
+    /// root: that of its highest-numbered node other than the root with
+    /// children of its own, a vertex of the schema no view shows as its root.
+    #[must_use]
+    pub fn misplaced_schema_root(mut source: WInstance) -> WInstance {
+        let root = source.root;
+        let parents: std::collections::BTreeSet<u32> =
+            source.arcs.iter().map(|(parent, _, _)| *parent).collect();
+        let record = parents
+            .iter()
+            .rev()
+            .find(|id| **id != root)
+            .and_then(|id| source.nodes.get(id))
+            .map(|node| node.anchor.clone());
+        if let Some(anchor) = record {
+            source.schema_root = anchor;
+        }
+        source
+    }
+
     /// A leaf of the root folded into the root's field of its column.
     ///
     /// The leaf is the first childless child of the root, in arc order, that

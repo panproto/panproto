@@ -1290,26 +1290,51 @@ fn put_refuses_the_view_of_a_source_that_lacks_a_required_field() {
 #[test]
 fn put_refuses_a_schema_root_the_view_does_not_show() {
     use lens::fault::{faults, with_fault};
-    let case = a_list_of_records();
-    let (view, complement) = get(&case.lens, &case.source()).unwrap();
-    let shown = case.write(&view);
+    let nested = Case::new(serde_json::json!({
+        "name": "nested",
+        "properties": {
+            "t": {"type": "integer"},
+            "u": {"type": "integer"},
+            "items": {"type": "array", "items": {"type": "ref", "ref": "#it"}},
+            "inner": {"type": "ref", "ref": "#in"},
+        },
+        "defs": {
+            "it": {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}},
+            "in": {"type": "object", "properties": {"t": {"type": "integer"}, "u": {"type": "integer"}}},
+        },
+        "programs": {},
+        "source": {"t": 1, "u": 2, "items": [{"a": 1, "b": 10}, {"a": 2, "b": 20}], "inner": {"t": 5, "u": 6}},
+    }));
     let mut admitted = Vec::new();
-    for other in ["com.example.note#it", "nowhere"] {
-        let mut edited = view.clone();
-        edited.schema_root = other.into();
-        if let Ok(found) = put(&case.lens, &edited, &complement) {
-            admitted.push(format!("view at {other}: {}", case.write(&found)));
+    for case in [a_list_of_records(), nested] {
+        let (view, complement) = get(&case.lens, &case.source()).unwrap();
+        let shown = case.write(&view);
+        for other in ["com.example.note#it", "nowhere"] {
+            let mut edited = view.clone();
+            edited.schema_root = other.into();
+            if let Ok(found) = put(&case.lens, &edited, &complement) {
+                admitted.push(format!(
+                    "{}, view at {other}: {}",
+                    case.name(),
+                    case.write(&found)
+                ));
+            }
         }
-    }
-    if let Ok(found) = with_fault(faults::forged_schema_root, || {
-        put(&case.lens, &view, &complement)
-    }) {
-        admitted.push(format!("forged, in memory: {}", case.write(&found)));
-    }
-    if let Ok(found) = with_fault(faults::forged_schema_root, || {
-        case.put_json(&shown, &complement)
-    }) {
-        admitted.push(format!("forged, serialized: {found}"));
+        for (what, fault) in [
+            ("forged", faults::forged_schema_root as lens::fault::Fault),
+            ("misplaced", faults::misplaced_schema_root),
+        ] {
+            if let Ok(found) = with_fault(fault, || put(&case.lens, &view, &complement)) {
+                admitted.push(format!(
+                    "{}, {what}, in memory: {}",
+                    case.name(),
+                    case.write(&found)
+                ));
+            }
+            if let Ok(found) = with_fault(fault, || case.put_json(&shown, &complement)) {
+                admitted.push(format!("{}, {what}, serialized: {found}", case.name()));
+            }
+        }
     }
     assert_eq!(admitted, Vec::<String>::new());
 }
