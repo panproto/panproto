@@ -1,5 +1,12 @@
 /// Errors that can occur in GAT operations.
-#[derive(Debug, thiserror::Error)]
+///
+/// Serializes externally tagged in `snake_case`: a unit-payload variant
+/// such as [`GatError::SortNotFound`] becomes `{"sort_not_found": "S"}` and
+/// a struct variant becomes `{"equation_not_preserved": {"equation": ...,
+/// "detail": ...}}`, so a binding can hand a caller the variant and its
+/// fields rather than only the rendered message.
+#[derive(Debug, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GatError {
     /// A referenced sort was not found in the theory.
@@ -625,4 +632,34 @@ fn render_defects(defects: &[crate::typecheck::SignatureDefect]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+#[cfg(test)]
+mod serialization_tests {
+    use super::GatError;
+
+    #[test]
+    fn errors_serialize_externally_tagged_in_snake_case() -> Result<(), serde_json::Error> {
+        assert_eq!(
+            serde_json::to_value(GatError::SortNotFound("S".to_owned()))?,
+            serde_json::json!({"sort_not_found": "S"})
+        );
+        assert_eq!(
+            serde_json::to_value(GatError::EquationPreservationUnknown {
+                equation: "assoc".to_owned(),
+                detail: "budget".to_owned(),
+            })?,
+            serde_json::json!({
+                "equation_preservation_unknown": {"equation": "assoc", "detail": "budget"}
+            })
+        );
+        let composition = GatError::from(crate::compose::CompositionError::UnknownNodeLabel {
+            label: "T".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(composition)?,
+            serde_json::json!({"composition": {"unknown_node_label": {"label": "T"}}})
+        );
+        Ok(())
+    }
 }
