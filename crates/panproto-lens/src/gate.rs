@@ -141,14 +141,16 @@ fn verdict(
 /// The nodes `get` synthesized are matched by their synthesis keys
 /// (`view_index` and `again_index`), since each `get` numbers them afresh;
 /// every other node by its id. Matched, the two views hold the same nodes,
-/// but for a childless child one holds where the other, and not the one,
-/// holds a field of its parent under the child's column; the same root; each node the same
-/// anchor, discriminator, position, shape and annotations; each parent the
-/// same children in the same order, each under the same column, but for
-/// those childless children; and the same fans. Their values and fields
-/// are those [`crate::child_fields::put_get_divergence`] finds no
-/// difference in, a null value held as null and as the null value alike, and
-/// a record value held as the node's value and as its fields alike.
+/// but for a childless child that one holds where the other, and not the
+/// one, holds a field of its parent under the child's column; the same root
+/// and schema root;
+/// each node the same anchor, discriminator, position, shape and
+/// annotations; each parent the same children in the same order, each under
+/// the same column, but for those childless children; and the same fans.
+/// Their values and fields are those
+/// [`crate::child_fields::put_get_divergence`] finds no difference in, a
+/// null value held as null and as the null value alike, and a record value
+/// held as the node's value and as its fields alike.
 fn tree_divergence(
     view: &WInstance,
     view_index: &panproto_inst::SynthIndex,
@@ -166,6 +168,9 @@ fn tree_divergence(
     }
     if view.root != again.root {
         return Some((view.root, "__root__".to_owned()));
+    }
+    if view.schema_root != again.schema_root {
+        return Some((view.root, "__schema_root__".to_owned()));
     }
     let column = |edge: &panproto_schema::Edge| {
         edge.name
@@ -282,7 +287,7 @@ fn presented_alike(tree: &WInstance) -> WInstance {
 }
 
 /// Why `candidate`, written as JSON and read back under `protocol`, the
-/// protocol of the source schema, is not
+/// protocol of the source schema, at the candidate's schema root, is not
 /// a source whose `get`, written as JSON, is `view`, or `None` where it is.
 fn json_divergence(
     lens: &Lens,
@@ -297,10 +302,15 @@ fn json_divergence(
         Ok(written) => written,
         Err(error) => return Some(unwritable("cannot be written as JSON", error.to_string())),
     };
-    let Some(root) = candidate.nodes.get(&candidate.root) else {
+    if !candidate.nodes.contains_key(&candidate.root) {
         return Some(unwritable("has no root", String::new()));
-    };
-    let read = match panproto_inst::parse_json(&lens.src_schema, protocol, &root.anchor, &written) {
+    }
+    let read = match panproto_inst::parse_json(
+        &lens.src_schema,
+        protocol,
+        &candidate.schema_root,
+        &written,
+    ) {
         Ok(read) => read,
         Err(error) => {
             return Some(unwritable(

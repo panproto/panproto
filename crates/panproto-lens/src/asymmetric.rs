@@ -4805,6 +4805,8 @@ mod tests {
         fn assert_roundtrip(lens: &Lens, source: &Node, edit: impl Fn(&mut Node)) {
             let (mut view, complement) = get(lens, &tree(source.clone())).unwrap();
             edit(view.nodes.get_mut(&0).unwrap());
+            // The edited node is the root, whose vertex is the schema root.
+            view.schema_root = view.nodes[&0].anchor.clone();
             assert_eq!(check_put_domain(lens, &view, &complement), Ok(()));
             let restored = put(lens, &view, &complement).unwrap();
             let (again, next) = get(lens, &restored).unwrap();
