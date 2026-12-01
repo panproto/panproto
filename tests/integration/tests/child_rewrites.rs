@@ -1245,30 +1245,51 @@ fn every_route_refuses_a_fault_in_the_structure_of_the_source() {
     assert_eq!(admitted, Vec::<String>::new());
 }
 
-/// Faults injected into every candidate put proposes, on every tree route:
-/// a route returns a source only where `get` of it, as the route hands it
-/// back, shows the view the route was given.
+/// Faults injected into every candidate put proposes, on every route of
+/// put that ends with the gate: a route returns a source only where `get` of
+/// it, as the route hands it back, shows the view the route was given, as
+/// the strict comparison of the law checker, independent of the gate's,
+/// finds it.
 #[test]
-fn every_tree_route_ends_with_the_gate_under_injected_faults() {
+fn every_route_ends_with_the_gate_under_injected_faults() {
     use lens::fault::{Fault, faults, with_fault};
-    let injected: [(&str, Fault); 3] = [
+    use lens::lens_shape::{LensShape, TreeShape};
+    let injected: [(&str, Fault); 6] = [
         ("moved integer", faults::moved_integer),
         ("added field", faults::added_field),
         ("dropped child", faults::dropped_child),
+        ("swapped arcs", faults::swapped_arcs),
+        (
+            "forged root discriminator",
+            faults::forged_root_discriminator,
+        ),
+        (
+            "forged item discriminator",
+            faults::forged_item_discriminator,
+        ),
     ];
     let mut failures = Vec::new();
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
-    for (name, case, source) in corpus().into_iter().step_by(7) {
+    let list = a_list_of_records();
+    let list_source = list.source();
+    let cases = corpus().into_iter().step_by(7).chain(std::iter::once((
+        "list".to_owned(),
+        list,
+        list_source,
+    )));
+    for (name, case, source) in cases {
         let Ok((view, complement)) = get(&case.lens, &source) else {
             continue;
         };
         let shown = case.write(&view);
+        let view_index = TreeShape::synth_index(&view, &complement);
         for (fault, corrupt) in injected {
             let in_memory = with_fault(corrupt, || put(&case.lens, &view, &complement));
             match in_memory {
                 Ok(found) => {
-                    let (again, _) = get(&case.lens, &found).unwrap();
-                    if case.write(&again) != shown {
+                    let (again, taken) = get(&case.lens, &found).unwrap();
+                    let again_index = TreeShape::synth_index(&again, &taken);
+                    if TreeShape::divergence(&view, &view_index, &again, &again_index).is_some() {
                         failures.push(format!(
                             "{name}, {fault}, in memory: put {}",
                             case.write(&found)
@@ -1301,26 +1322,95 @@ fn every_tree_route_ends_with_the_gate_under_injected_faults() {
                 }
             }
         }
+        graph_route_under_injected_faults(&name, &case, &source, &mut failures, &mut counts);
     }
     report(&failures);
     assert_eq!(
         counts,
         [
-            ("added field: in memory, refused", 1_793),
-            ("added field: serialized, refused", 1_793),
-            ("dropped child: in memory, put back", 153),
-            ("dropped child: in memory, refused", 1_640),
+            ("added field: in memory, refused", 1_794),
+            ("added field: serialized, refused", 1_794),
+            ("dropped child: in memory, refused", 1_794),
             ("dropped child: serialized, put back", 153),
-            ("dropped child: serialized, refused", 1_640),
+            ("dropped child: serialized, refused", 1_641),
+            ("dropped graph edge: graph, refused", 1_794),
+            ("dropped graph node: graph, refused", 1_794),
+            ("forged graph discriminator: graph, refused", 1_794),
+            ("forged item discriminator: in memory, put back", 1_792),
+            ("forged item discriminator: in memory, refused", 2),
+            ("forged item discriminator: serialized, put back", 1_792),
+            ("forged item discriminator: serialized, refused", 2),
+            ("forged root discriminator: in memory, refused", 1_794),
+            ("forged root discriminator: serialized, refused", 1_794),
+            ("moved graph integer: graph, put back", 4),
+            ("moved graph integer: graph, refused", 1_790),
             ("moved integer: in memory, put back", 4),
-            ("moved integer: in memory, refused", 1_789),
+            ("moved integer: in memory, refused", 1_790),
             ("moved integer: serialized, put back", 695),
-            ("moved integer: serialized, refused", 1_098),
+            ("moved integer: serialized, refused", 1_099),
+            ("swapped arcs: in memory, put back", 1_792),
+            ("swapped arcs: in memory, refused", 2),
+            ("swapped arcs: serialized, put back", 1_792),
+            ("swapped arcs: serialized, refused", 2),
         ]
         .into_iter()
         .map(|(fault, count)| (fault.to_owned(), count))
         .collect::<std::collections::BTreeMap<_, _>>()
     );
+}
+
+/// Graph put of the graph form of `source` under each graph fault: put
+/// returns a source only where graph `get` of it shows the view, as the law
+/// checker's strict comparison finds it.
+fn graph_route_under_injected_faults(
+    name: &str,
+    case: &Case,
+    source: &WInstance,
+    failures: &mut Vec<String>,
+    counts: &mut std::collections::BTreeMap<String, usize>,
+) {
+    use lens::fault::{GraphFault, faults, with_graph_fault};
+    use lens::lens_shape::{GraphShape, LensShape};
+    let injected: [(&str, GraphFault); 4] = [
+        ("moved graph integer", faults::moved_graph_integer),
+        ("dropped graph node", faults::dropped_graph_node),
+        ("dropped graph edge", faults::dropped_graph_edge),
+        (
+            "forged graph discriminator",
+            faults::forged_graph_discriminator,
+        ),
+    ];
+    let Ok(graph) = panproto_core::inst::GInstance::from_wtype(source) else {
+        return;
+    };
+    let Ok((view, complement)) = lens::graph_lens::get(&case.lens, &graph) else {
+        return;
+    };
+    let view_index = GraphShape::synth_index(&view, &complement);
+    for (fault, corrupt) in injected {
+        let found = with_graph_fault(corrupt, || {
+            lens::graph_lens::put(&case.lens, &view, &complement)
+        });
+        let outcome = match found {
+            Ok(found) => {
+                let shown =
+                    lens::graph_lens::get(&case.lens, &found).is_ok_and(|(again, taken)| {
+                        let again_index = GraphShape::synth_index(&again, &taken);
+                        GraphShape::divergence(&view, &view_index, &again, &again_index).is_none()
+                    });
+                if !shown {
+                    failures.push(format!(
+                        "{name}, {fault}, graph: put a source not showing the view"
+                    ));
+                }
+                "put back"
+            }
+            Err(_) => "refused",
+        };
+        *counts
+            .entry(format!("{fault}: graph, {outcome}"))
+            .or_default() += 1;
+    }
 }
 
 /// One operation of a drawn program over `keys`: a computation of a key
