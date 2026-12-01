@@ -1639,7 +1639,8 @@
     "theories": {
       "reference_files": [
         "crates/panproto-reference/src/pages/theories.rs",
-        "crates/panproto-reference/src/enumerate/theories.rs"
+        "crates/panproto-reference/src/enumerate/theories.rs",
+        "crates/panproto-reference/src/algebra.rs"
       ],
       "laws": [
         {
@@ -1825,6 +1826,42 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            }
+          ]
+        },
+        {
+          "id": "theories.model-adjoints",
+          "anchor": "L-theories-9",
+          "references": [
+            "panproto_reference::algebra::homs",
+            "panproto_reference::algebra::reduct",
+            "panproto_reference::algebra::reduct_hom",
+            "panproto_reference::algebra::is_model"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_from_sets_to_semilattices_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_along_a_derived_term_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_either_inclusion_of_a_set_is_right_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_a_path_equation_is_right_adjoint"
             }
           ]
         }

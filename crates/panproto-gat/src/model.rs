@@ -3,8 +3,11 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use crate::eq::Term;
 use crate::error::GatError;
-use crate::morphism::TheoryMorphism;
+use crate::morphism::{OpAssignment, TheoryMorphism};
+use crate::op::Operation;
+use crate::theory::Theory;
 
 /// A value in a model interpretation.
 ///
@@ -110,6 +113,25 @@ impl Model {
     }
 }
 
+impl Model {
+    /// A copy of this model sharing its operation interpretations.
+    ///
+    /// Interpretations are reference counted, so the copy is cheap and
+    /// evaluates every operation exactly as `self` does.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            theory: self.theory.clone(),
+            sort_interp: self.sort_interp.clone(),
+            op_interp: self
+                .op_interp
+                .iter()
+                .map(|(name, f)| (name.clone(), Arc::clone(f)))
+                .collect(),
+        }
+    }
+}
+
 /// Migrate a model along a theory morphism.
 ///
 /// Given a morphism from theory A to theory B and a model of B, produce
@@ -120,18 +142,124 @@ impl Model {
 /// then the new model's interpretation for `S` is taken from the original
 /// model's interpretation for `T`.
 ///
-/// Operation interpretations are renamed analogously.
+/// Operation interpretations are renamed analogously. An operation the
+/// morphism sends to a derived term is interpreted by evaluating that term,
+/// whose parameters are the operation's declared parameter names; this
+/// function is not given the domain theory that declares them, so it
+/// refuses such a morphism and [`reduct_model`], which takes the domain
+/// theory, computes the same reduct with derived terms evaluated.
 ///
 /// # Errors
 ///
 /// Returns [`GatError::ModelError`] if a mapped sort or operation is missing
-/// from the source model.
+/// from the source model, or [`GatError::DerivedTermNeedsDomain`] if the
+/// morphism sends an operation to a derived term.
 pub fn migrate_model(morphism: &TheoryMorphism, model: &Model) -> Result<Model, GatError> {
+    let mut entries: Vec<(&Arc<str>, &OpAssignment)> = morphism.op_map.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    if let Some((op, _)) = entries.iter().find(|(_, a)| !a.is_op()) {
+        return Err(GatError::DerivedTermNeedsDomain { op: op.to_string() });
+    }
     let mut new_model = Model::new(&model.theory);
+    reindex_sorts(morphism.sort_map.iter(), model, &mut new_model)?;
+    for (domain_op, assignment) in entries {
+        let OpAssignment::Op(codomain_op) = assignment else {
+            continue;
+        };
+        new_model
+            .op_interp
+            .insert(domain_op.to_string(), op_interp_of(model, codomain_op)?);
+    }
+    Ok(new_model)
+}
 
-    // Reindex sort interpretations.
-    for (domain_sort, codomain_sort) in &morphism.sort_map {
-        let values = model
+/// The reduct of a model along a theory morphism.
+///
+/// For a morphism `F : A -> B` and a model `N` of `B`, the reduct
+/// `Δ_F(N)` is the model of `A` that interprets each sort `s` as `N`'s
+/// carrier of `F(s)` and each operation `o` as `N`'s interpretation of
+/// `F(o)`: a renamed operation's interpretation, or, for an operation sent
+/// to a derived term `t`, the function that evaluates `t` in `N` with
+/// `o`'s declared parameters (read from `domain`) bound to its arguments.
+/// This is the reduct of institution theory, whose satisfaction
+/// condition makes `Δ_F(N)` satisfy every equation of `A` whose image `N`
+/// satisfies.
+///
+/// The result is named after `domain`.
+///
+/// # Errors
+///
+/// Returns [`GatError::MissingSortMapping`] or [`GatError::MissingOpMapping`]
+/// when a sort or operation of `domain` has no image,
+/// [`GatError::ModelError`] when the model lacks the carrier or the
+/// interpretation of an image, and [`GatError::OpNotFound`] when the domain
+/// declares no operation the morphism maps.
+pub fn reduct_model(
+    morphism: &TheoryMorphism,
+    domain: &Theory,
+    model: &Model,
+) -> Result<Model, GatError> {
+    let mut new_model = Model::new(domain.name.to_string());
+    let mut sort_pairs = Vec::with_capacity(domain.sorts.len());
+    for sort in &domain.sorts {
+        let image = morphism
+            .sort_map
+            .get(&sort.name)
+            .ok_or_else(|| GatError::MissingSortMapping(sort.name.to_string()))?;
+        sort_pairs.push((&sort.name, image));
+    }
+    reindex_sorts(sort_pairs.into_iter(), model, &mut new_model)?;
+    let shared = Arc::new(model.share());
+    for op in &domain.ops {
+        let assignment = morphism
+            .op_map
+            .get(&op.name)
+            .ok_or_else(|| GatError::MissingOpMapping(op.name.to_string()))?;
+        let interp: OpInterp = match assignment {
+            OpAssignment::Op(codomain_op) => op_interp_of(model, codomain_op)?,
+            OpAssignment::Term(term) => derived_interp(op, term.clone(), Arc::clone(&shared)),
+        };
+        new_model.op_interp.insert(op.name.to_string(), interp);
+    }
+    for name in morphism.op_map.keys() {
+        if domain.find_op(name).is_none() {
+            return Err(GatError::OpNotFound(name.to_string()));
+        }
+    }
+    Ok(new_model)
+}
+
+/// The interpretation of an operation sent to the derived term `term`:
+/// bind `op`'s declared parameters to the arguments and evaluate `term` in
+/// `model`.
+fn derived_interp(op: &Operation, term: Term, model: Arc<Model>) -> OpInterp {
+    let params: Vec<Arc<str>> = op.inputs.iter().map(|(n, _, _)| Arc::clone(n)).collect();
+    let op_name = op.name.to_string();
+    Arc::new(move |args: &[ModelValue]| {
+        if args.len() != params.len() {
+            return Err(GatError::ModelError(format!(
+                "operation '{op_name}' takes {} argument(s), got {}",
+                params.len(),
+                args.len()
+            )));
+        }
+        let assignment: FxHashMap<Arc<str>, ModelValue> = params
+            .iter()
+            .map(Arc::clone)
+            .zip(args.iter().cloned())
+            .collect();
+        crate::check_model::eval_term(&term, &assignment, &model)
+    })
+}
+
+/// Copy the carrier of each image sort into `target` under its preimage.
+fn reindex_sorts<'a>(
+    pairs: impl Iterator<Item = (&'a Arc<str>, &'a Arc<str>)>,
+    source: &Model,
+    target: &mut Model,
+) -> Result<(), GatError> {
+    for (domain_sort, codomain_sort) in pairs {
+        let values = source
             .sort_interp
             .get(codomain_sort.as_ref())
             .ok_or_else(|| {
@@ -139,30 +267,20 @@ pub fn migrate_model(morphism: &TheoryMorphism, model: &Model) -> Result<Model, 
                     "sort interpretation for '{codomain_sort}' not found in model"
                 ))
             })?;
-        new_model
+        target
             .sort_interp
             .insert(domain_sort.to_string(), values.clone());
     }
+    Ok(())
+}
 
-    // Reindex operation interpretations. Model migration reindexes each
-    // domain operation to the interpretation of the codomain operation it
-    // renames to; derived-term assignments have no single interpretation
-    // to reindex and are skipped.
-    for (domain_op, assignment) in &morphism.op_map {
-        let Some(codomain_op) = assignment.as_op() else {
-            continue;
-        };
-        let interp = model.op_interp.get(codomain_op.as_ref()).ok_or_else(|| {
-            GatError::ModelError(format!(
-                "operation interpretation for '{codomain_op}' not found in model"
-            ))
-        })?;
-        new_model
-            .op_interp
-            .insert(domain_op.to_string(), Arc::clone(interp));
-    }
-
-    Ok(new_model)
+/// The interpretation of `op` in `model`.
+fn op_interp_of(model: &Model, op: &str) -> Result<OpInterp, GatError> {
+    model.op_interp.get(op).map(Arc::clone).ok_or_else(|| {
+        GatError::ModelError(format!(
+            "operation interpretation for '{op}' not found in model"
+        ))
+    })
 }
 
 #[cfg(test)]

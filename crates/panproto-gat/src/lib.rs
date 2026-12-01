@@ -12,7 +12,9 @@
 //! - **Theory morphisms**: Structure-preserving maps between theories
 //! - **Colimits**: Pushouts of theories for composing schema languages
 //! - **Pullbacks**: Intersections of theories for overlap discovery
-//! - **Models**: Interpretations of theories in Set
+//! - **Models**: Interpretations of theories in Set, with the reduct along
+//!   a theory morphism and its adjoints (free extension and right Kan
+//!   extension)
 //! - **Type-checking**: Verification that terms and equations are well-typed
 //! - **Natural transformations**: Morphisms between theory morphisms
 //! - **Free models**: Initial model construction from theories
@@ -34,6 +36,7 @@ mod factorize;
 mod free_model;
 mod ident;
 mod model;
+mod model_adjoints;
 mod morphism;
 mod nat_transform;
 mod op;
@@ -75,7 +78,8 @@ pub use eq::{
 pub use error::GatError;
 pub use free_model::{FreeModelConfig, FreeModelResult, free_model};
 pub use ident::{Ident, Name, NameSite, ScopeTag, SiteRename};
-pub use model::{Model, ModelValue, migrate_model};
+pub use model::{Model, ModelValue, migrate_model, reduct_model};
+pub use model_adjoints::{ModelBudget, SigmaResult, pi_model, sigma_model};
 pub use morphism::{OpAssignment, TheoryMorphism, check_morphism, check_morphism_with_witnesses};
 pub use nat_transform::{
     NaturalTransformation, check_interchange, check_natural_transformation, horizontal_compose,

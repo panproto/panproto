@@ -70,6 +70,7 @@
 //! | Allocation within a range | [`segment::fresh`] | `segments.md` |
 //! | Signature type checking | [`theory::typecheck_signature`] | `theories.md` |
 //! | Theory colimits | [`theory::compose`] | `theories.md` |
+//! | Finite algebras, homomorphisms and reducts, the oracle for the adjoints of the model reduct | [`algebra::homs`], [`algebra::reduct`], [`algebra::reduct_hom`], [`algebra::is_model`] | `theories.md` |
 //! | `L_b`: round to nearest, ties to even, at widths 16, 32 and 64 | [`float::round_to`] | `values.md` |
 //! | `C_b`: closest-shortest decimal, ties to even | [`float::shortest`] | `values.md` |
 //! | NaN narrowing and widening on the bits | [`float::narrow_bits`], [`float::widen_bits`] | `values.md` |
@@ -117,6 +118,7 @@
 //! with no pruning of isomorphic copies, each with an independent count),
 //! and [`harness`] the differential harness.
 
+pub mod algebra;
 mod blake3_ref;
 
 pub mod bytes;

@@ -623,6 +623,41 @@ pub enum GatError {
         /// whose name an earlier inline theory of the step carries.
         name: String,
     },
+
+    /// A morphism sends an operation to a derived term, and the
+    /// construction was not given the domain theory, whose declaration of
+    /// that operation names the term's parameters in order.
+    #[error(
+        "operation `{op}` is sent to a derived term; its parameter order comes from the domain theory, which this construction was not given"
+    )]
+    DerivedTermNeedsDomain {
+        /// The operation sent to a derived term.
+        op: String,
+    },
+
+    /// A model construction (a reduct, a free extension, or a right Kan
+    /// extension) does not apply to the given theory, because the theory
+    /// lacks a property the construction depends on.
+    #[error("{construction} does not apply: {property}")]
+    ModelConstructionUnsupported {
+        /// The construction refused.
+        construction: String,
+        /// The property the theory lacks, naming the offending declaration.
+        property: String,
+    },
+
+    /// A model construction enumerated more elements or assignments than
+    /// its budget allows before it reached a fixed point, so it did not
+    /// establish its result.
+    #[error("{construction} did not close within {limit} {unit}")]
+    ModelBudgetExhausted {
+        /// The construction that ran out of budget.
+        construction: String,
+        /// The budget that was hit.
+        limit: usize,
+        /// What the budget counts (`elements`, `assignments`, or `models`).
+        unit: String,
+    },
 }
 
 /// Render a list of signature defects for an error message.

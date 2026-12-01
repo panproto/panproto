@@ -341,7 +341,7 @@ fn check_equation(
 }
 
 /// Evaluate a term under a variable-to-ModelValue assignment.
-fn eval_term(
+pub fn eval_term(
     term: &Term,
     assignment: &FxHashMap<Arc<str>, ModelValue>,
     model: &Model,
