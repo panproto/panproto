@@ -5110,18 +5110,21 @@ mod tests {
             let source = GInstance::from_wtype(&source).unwrap();
             let (mut view, complement) = crate::graph_lens::get(lens, &source).unwrap();
             let output = view.node_mut(0).unwrap().extra_fields.remove("f").unwrap();
-            view.node_mut(1).unwrap().value = Some(FieldPresence::Present(output.clone()));
+            view.node_mut(1).unwrap().value = Some(FieldPresence::Present(output));
             assert_eq!(
                 crate::graph_lens::check_put_domain(lens, &view, &complement),
                 Ok(())
             );
-            // A graph view holds no field on a child: get of any source shows
-            // the output among the root's fields, so the gate refuses the view
-            // that moved it onto the child.
-            let refused = crate::graph_lens::put(lens, &view, &complement);
+            assert_graph_refuses_output_on_child(&crate::graph_lens::put(lens, &view, &complement));
+        }
+
+        /// A graph view holds no field on a child: get of any source shows
+        /// the output `f` among the root's fields, so the gate refuses the
+        /// view that moved it onto the child.
+        fn assert_graph_refuses_output_on_child(result: &Result<GInstance, LensError>) {
             assert!(
                 matches!(
-                    &refused,
+                    result,
                     Err(LensError::PutDomain(error))
                         if matches!(
                             error.as_ref(),
@@ -5129,7 +5132,7 @@ mod tests {
                                 if field == "f"
                         )
                 ),
-                "{refused:?}"
+                "{result:?}"
             );
         }
 
@@ -5276,23 +5279,7 @@ mod tests {
             *view.node_mut(2).unwrap() = g_child;
             let graph_result = crate::graph_lens::put(lens, &view, &complement);
             if edit.serialized && expected_g.is_some() {
-                // A graph view holds no field on a child: get of any source
-                // shows the output among the root's fields, so the gate
-                // refuses the view that moved it onto the child.
-                assert!(
-                    matches!(
-                        &graph_result,
-                        Err(LensError::PutDomain(error))
-                            if matches!(
-                                error.as_ref(),
-                                PutDomainError::TransformNotInvertible {
-                                    elem: ViewRef::Node(0),
-                                    field,
-                                } if field == "f"
-                            )
-                    ),
-                    "{graph_result:?}"
-                );
+                assert_graph_refuses_output_on_child(&graph_result);
             } else if let Some(expected_g) = &expected_g {
                 assert_eq!(
                     crate::graph_lens::check_put_domain(lens, &view, &complement),
