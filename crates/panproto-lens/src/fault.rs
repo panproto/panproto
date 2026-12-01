@@ -230,9 +230,10 @@ pub mod faults {
         source
     }
 
-    /// The source with the vertex of a record below the root as its schema
-    /// root: that of its highest-numbered node other than the root with
-    /// children of its own, a vertex of the schema no view shows as its root.
+    /// The source with a record's vertex below the root as its schema root.
+    ///
+    /// The vertex is that of the highest-numbered node other than the root
+    /// with children of its own, one no view shows as its root.
     #[must_use]
     pub fn misplaced_schema_root(mut source: WInstance) -> WInstance {
         let root = source.root;
