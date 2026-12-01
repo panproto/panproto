@@ -142,8 +142,8 @@ fn verdict(
 /// (`view_index` and `again_index`), since each `get` numbers them afresh;
 /// every other node by its id. Matched, the two views hold the same nodes,
 /// but for a childless child that one holds where the other, and not the
-/// one, holds a field of its parent under the child's column; the same root
-/// and schema root;
+/// one, holds a field of its parent under the child's column, and that
+/// carries nothing beyond the field's value; the same root and schema root;
 /// each node the same anchor, discriminator, position, shape and
 /// annotations; each parent the same children in the same order, each under
 /// the same column, but for those childless children; and the same fans.

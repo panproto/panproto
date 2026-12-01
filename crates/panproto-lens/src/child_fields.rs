@@ -359,33 +359,26 @@ impl Shown for panproto_inst::GInstance {
 /// shows of the source put returns, shows something else, or none.
 ///
 /// The nodes get synthesized, and those `again` does not hold, are left out.
-/// A field one of the two holds on a node and the other holds on the node's
-/// child of that name alone (a childless child, the only one of its column)
-/// is one field, shown by the node in the one and by the child in the other,
-/// as a serialization presents both; the child it shadows is not compared.
+/// A field one of the two holds on a node and the other does not is one
+/// field with the node's child of that name, shown by the node in the one
+/// and by the child in the other, as a serialization presents both, where
+/// that child is the only one of its column, is childless, carries nothing
+/// beyond its value (no discriminator, position or annotations, and no
+/// fields beside a value), and shows the field's value, in each of the two
+/// that holds it ([`folds`]). The child so paired is not compared itself;
+/// every other field is compared with the same field.
 pub fn put_get_divergence<T: Shown>(
     view: &T,
     again: &T,
     synthesized: &BTreeSet<u32>,
 ) -> Option<(u32, String)> {
-    let alone = |tree: &T, id: u32, key: &str| -> Option<u32> {
-        let mut named = tree
-            .shown_children(id)
-            .into_iter()
-            .filter(|(_, column)| *column == key)
-            .map(|(child, _)| child);
-        let (Some(child), None) = (named.next(), named.next()) else {
-            return None;
-        };
-        (tree.shown_children(child).is_empty() && tree.shown_node(child).is_some()).then_some(child)
-    };
     let mut ids: Vec<u32> = view
         .ids()
         .into_iter()
         .filter(|id| !synthesized.contains(id) && again.shown_node(*id).is_some())
         .collect();
     ids.sort_unstable();
-    // The children a field of their parent shadows in one of the two, which
+    // The children a field of their parent shows in one of the two, which
     // are not compared themselves.
     let mut shadowed = BTreeSet::new();
     for &id in &ids {
@@ -398,11 +391,11 @@ pub fn put_get_divergence<T: Shown>(
             .chain(got_node.extra_fields.keys())
         {
             let child = match (
-                put_node.extra_fields.contains_key(key),
-                got_node.extra_fields.contains_key(key),
+                put_node.extra_fields.get(key),
+                got_node.extra_fields.get(key),
             ) {
-                (false, true) => alone(view, id, key),
-                (true, false) => alone(again, id, key),
+                (None, Some(field)) => folds(view, again, id, key, field),
+                (Some(field), None) => folds(again, view, id, key, field),
                 _ => None,
             };
             shadowed.extend(child);
@@ -426,17 +419,8 @@ pub fn put_get_divergence<T: Shown>(
                 got_node.extra_fields.get(key),
             ) {
                 (Some(a), Some(b)) => asymmetric::value_equiv(a, b),
-                (None, Some(b)) => alone(view, id, key).is_some_and(|child| {
-                    shadowed.insert(child);
-                    view.shown_node(child)
-                        .is_some_and(|child| asymmetric::value_equiv(&presented(child), b))
-                }),
-                (Some(a), None) => alone(again, id, key).is_some_and(|child| {
-                    shadowed.insert(child);
-                    again
-                        .shown_node(child)
-                        .is_some_and(|child| asymmetric::value_equiv(a, &presented(child)))
-                }),
+                (None, Some(field)) => folds(view, again, id, key, field).is_some(),
+                (Some(field), None) => folds(again, view, id, key, field).is_some(),
                 (None, None) => true,
             };
             if !agrees {
@@ -453,6 +437,35 @@ pub fn put_get_divergence<T: Shown>(
             )
         })
         .map(|id| (id, "__value__".to_owned()))
+}
+
+/// The child of `id` in `tree` that shows `field`, the field of column
+/// `key` that `other` holds on `id` and `tree` does not, or `None`: the
+/// only child of that column, childless, carrying nothing beyond its value,
+/// whose value is `field`; and, where `other` holds that child too, there
+/// childless, carrying nothing beyond its value, and showing `field` alike.
+/// A child that carries more, or shows another value, is a part of the view
+/// the field does not show, and is not set aside.
+fn folds<T: Shown>(tree: &T, other: &T, id: u32, key: &str, field: &Value) -> Option<u32> {
+    let mut named = tree
+        .shown_children(id)
+        .into_iter()
+        .filter(|(_, column)| *column == key)
+        .map(|(child, _)| child);
+    let (Some(child), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    let shows = |within: &T| {
+        within.shown_children(child).is_empty()
+            && within.shown_node(child).is_some_and(|node| {
+                node.discriminator.is_none()
+                    && node.position.is_none()
+                    && node.annotations.is_empty()
+                    && (node.value.is_none() || node.extra_fields.is_empty())
+                    && asymmetric::value_equiv(&presented(node), field)
+            })
+    };
+    (shows(tree) && (other.shown_node(child).is_none() || shows(other))).then_some(child)
 }
 
 /// What a child holds in place of a value: put restores these and nothing
