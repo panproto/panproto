@@ -230,10 +230,12 @@ pub mod faults {
         source
     }
 
-    /// The lowest-numbered childless child of the root holding a value,
-    /// the only child of its column, whose column the root holds no field
-    /// under, removed with its arc, and its value held by the root as the
-    /// field of that column.
+    /// A leaf of the root folded into the root's field of its column.
+    ///
+    /// The leaf is the first childless child of the root, in arc order, that
+    /// holds a value, is the only child of its column, and whose column the
+    /// root holds no field under; it is removed with its arc, and the root
+    /// holds its value as the field of that column.
     #[must_use]
     pub fn folded_leaf(mut source: WInstance) -> WInstance {
         let root = source.root;
@@ -270,9 +272,11 @@ pub mod faults {
         )
     }
 
-    /// The root's field of the least column under which it has one child
-    /// and that child is childless, removed, and its value held by that
-    /// child as its own.
+    /// The root's field unfolded onto its leaf of that column.
+    ///
+    /// The field is that of the least column under which the root has one
+    /// child, childless; it is removed, and the child holds its value as its
+    /// own.
     #[must_use]
     pub fn unfolded_field(mut source: WInstance) -> WInstance {
         let root = source.root;
