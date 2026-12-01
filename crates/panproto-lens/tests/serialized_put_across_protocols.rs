@@ -121,15 +121,25 @@ fn put_serialized_reads_the_source_it_restores_under_the_source_protocol() {
         serde_json::json!({"text": "hello", "h": {"a": "kept"}})
     );
 
-    let restored =
-        panproto_lens::gate::put_serialized(&lens, &target_protocol, &shown, &complement)
-            .unwrap_or_else(|error| panic!("{error}"));
+    let restored = panproto_lens::gate::put_serialized(
+        &lens,
+        &source_protocol,
+        &target_protocol,
+        &shown,
+        &complement,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(restored, record);
 
     let edited = serde_json::json!({"text": "edited", "h": {"a": "kept"}});
-    let restored =
-        panproto_lens::gate::put_serialized(&lens, &target_protocol, &edited, &complement)
-            .unwrap_or_else(|error| panic!("{error}"));
+    let restored = panproto_lens::gate::put_serialized(
+        &lens,
+        &source_protocol,
+        &target_protocol,
+        &edited,
+        &complement,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
         restored,
         serde_json::json!({"text": "edited", "g": {"a": "kept"}})

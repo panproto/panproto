@@ -180,14 +180,13 @@ impl Case {
     /// Put a JSON view, as every serialized entry point does: through
     /// [`lens::gate::put_serialized`], which each of them calls.
     fn put_json(&self, view: &Json, complement: &Complement) -> Result<Json, lens::LensError> {
-        lens::gate::put_serialized(&self.lens, &self.protocol, view, complement).map_err(|error| {
-            match error {
+        lens::gate::put_serialized(&self.lens, &self.protocol, &self.protocol, view, complement)
+            .map_err(|error| match error {
                 lens::gate::SerializedPutError::Lens(error) => error,
                 other => lens::LensError::ComplementMismatch {
                     detail: other.to_string(),
                 },
-            }
-        })
+            })
     }
 
     /// A case of the seventh review's fixture: its programs are the

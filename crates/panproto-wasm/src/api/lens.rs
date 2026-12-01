@@ -1757,6 +1757,101 @@ mod tests {
         slab::free(schema_handle);
     }
 
+    /// A schema under `protocol` holding `text` and, with `record`, a
+    /// record `g` whose field `a` is at a union vertex.
+    fn cross_protocol_schema(
+        protocol: &panproto_core::schema::Protocol,
+        record: bool,
+    ) -> panproto_core::schema::Schema {
+        let mut builder = panproto_core::schema::SchemaBuilder::new(protocol)
+            .vertex("post", "record", None)
+            .expect("vertex")
+            .vertex("post.text", "string", None)
+            .expect("vertex")
+            .edge("post", "post.text", "prop", Some("text"))
+            .expect("edge");
+        if record {
+            builder = builder
+                .vertex("post.g", "object", None)
+                .expect("vertex")
+                .edge("post", "post.g", "prop", Some("g"))
+                .expect("edge")
+                .vertex("post.g.a", "union", None)
+                .expect("vertex")
+                .edge("post.g", "post.g.a", "prop", Some("a"))
+                .expect("edge")
+                .vertex("post.g.a.x", "string", None)
+                .expect("vertex")
+                .variant("post.g.a", "post.g.a.x", Some("x"));
+        }
+        builder.entry("post").build().expect("schema builds")
+    }
+
+    /// `put_json` of a lens whose source schema is read under a protocol
+    /// that holds the record `g` whole and whose target schema is read under
+    /// one that does not: the source put restores is read back under the
+    /// source schema's protocol, so the unedited view puts back.
+    #[test]
+    fn put_json_reads_the_source_back_under_the_source_schemas_protocol() {
+        let protocol = |name: &str, whole: bool| panproto_core::schema::Protocol {
+            value_kinds: if whole {
+                std::collections::BTreeMap::from([(
+                    "object".to_owned(),
+                    panproto_core::schema::ScalarKind::Any,
+                )])
+            } else {
+                std::collections::BTreeMap::new()
+            },
+            obj_kinds: ["record", "string", "object", "union"]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            ..super::super::helpers::default_protocol(name)
+        };
+        let source_protocol = protocol("wasm-cross-source", true);
+        let target_protocol = protocol("wasm-cross-target", false);
+        super::super::helpers::record_built_protocol(&source_protocol);
+        super::super::helpers::record_built_protocol(&target_protocol);
+        let src = cross_protocol_schema(&source_protocol, true);
+        let tgt = cross_protocol_schema(&target_protocol, false);
+        let compiled = panproto_core::inst::CompiledMigration {
+            surviving_verts: tgt.vertices.keys().cloned().collect(),
+            surviving_edges: tgt.edges.keys().cloned().collect(),
+            ..panproto_core::inst::CompiledMigration::default()
+        };
+        let lens_handle = slab::alloc(slab::Resource::MigrationWithSchemas {
+            compiled,
+            src_schema: std::sync::Arc::new(src),
+            tgt_schema: std::sync::Arc::new(tgt),
+        });
+        let source = serde_json::json!({ "text": "hello", "g": { "a": "kept" } });
+        let got = super::super::schema::get_json_engine(
+            lens_handle,
+            source.to_string().as_bytes(),
+            "post",
+        )
+        .expect("get succeeds");
+        let got: serde_json::Value = rmp_serde::from_slice(&got).expect("get result decodes");
+        assert_eq!(got["view"], serde_json::json!({ "text": "hello" }));
+        let complement: Vec<u8> = got["complement"]
+            .as_array()
+            .expect("complement is bytes")
+            .iter()
+            .map(|byte| u8::try_from(byte.as_u64().expect("byte")).expect("byte fits"))
+            .collect();
+        let restored = super::super::schema::put_json_engine(
+            lens_handle,
+            &serde_json::to_vec(&got["view"]).expect("view encodes"),
+            &complement,
+            "post",
+        )
+        .expect("putting back the unedited view succeeds");
+        let restored: serde_json::Value =
+            serde_json::from_slice(&restored).expect("restored record decodes");
+        assert_eq!(restored, source);
+        slab::free(lens_handle);
+    }
+
     /// `put_json` ends with put's gate: with every candidate source put
     /// proposes corrupted, it returns only a source whose JSON, got again,
     /// shows the view it was given, or refuses.

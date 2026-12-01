@@ -293,12 +293,20 @@ pub fn put_json_view(
     view_json: &serde_json::Value,
     complement: Option<&lens::Complement>,
 ) -> Result<serde_json::Value> {
+    // The source is read back under the protocol its schema names, which a
+    // lens may differ in from the view's.
+    let source_protocol = if the_lens.src_schema.protocol == protocol.name {
+        protocol.clone()
+    } else {
+        schema_protocol(&the_lens.src_schema)
+    };
     let put = if let Some(complement) = complement {
-        lens::gate::put_serialized(the_lens, protocol, view_json, complement)
+        lens::gate::put_serialized(the_lens, &source_protocol, protocol, view_json, complement)
     } else {
         let root_vertex = infer_root_vertex(&the_lens.tgt_schema)?;
         lens::gate::put_serialized_without_complement(
             the_lens,
+            &source_protocol,
             protocol,
             root_vertex.as_str(),
             view_json,

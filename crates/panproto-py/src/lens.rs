@@ -66,8 +66,9 @@ fn align_and_fold(
 }
 
 /// Put a JSON view back through `the_lens`, returning the restored source
-/// as JSON: [`put_serialized`](lens::gate::put_serialized), under the
-/// protocol of the lens's target schema.
+/// as JSON: [`put_serialized`](lens::gate::put_serialized), reading the view
+/// under the protocol of the lens's target schema and the source it restores
+/// under the protocol of its source schema.
 pub fn put_json_view(
     the_lens: &Lens,
     view_json: &str,
@@ -75,16 +76,22 @@ pub fn put_json_view(
 ) -> Result<String, SerializedPutError> {
     let json: serde_json::Value = serde_json::from_str(view_json)
         .map_err(|e| SerializedPutError::Read(format!("invalid JSON: {e}")))?;
-    let protocol = crate::protocols::protocol_for_schema(&the_lens.tgt_schema);
-    let restored = lens::gate::put_serialized(the_lens, &protocol, &json, complement).map_err(
-        |e| match e {
-            lens::gate::SerializedPutError::Read(detail) => SerializedPutError::Read(detail),
-            lens::gate::SerializedPutError::Lens(error) => {
-                SerializedPutError::Lens(format!("put failed: {error}"))
-            }
-            other => SerializedPutError::Read(other.to_string()),
-        },
-    )?;
+    let source_protocol = crate::protocols::protocol_for_schema(&the_lens.src_schema);
+    let target_protocol = crate::protocols::protocol_for_schema(&the_lens.tgt_schema);
+    let restored = lens::gate::put_serialized(
+        the_lens,
+        &source_protocol,
+        &target_protocol,
+        &json,
+        complement,
+    )
+    .map_err(|e| match e {
+        lens::gate::SerializedPutError::Read(detail) => SerializedPutError::Read(detail),
+        lens::gate::SerializedPutError::Lens(error) => {
+            SerializedPutError::Lens(format!("put failed: {error}"))
+        }
+        other => SerializedPutError::Read(other.to_string()),
+    })?;
     serde_json::to_string(&restored)
         .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))
 }
