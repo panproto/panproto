@@ -1999,10 +1999,11 @@ impl<'a> Search<'a> {
     /// the rewrites that ran in that round after the one it holds (the first
     /// after the last); when get reproduces them all and the source is not
     /// admitted, they all do. A search ends with the first source admitted,
-    /// when a round repeats one of the last two sources, or after
-    /// `(m + 2) e + 2` sources, for `e` edited coordinates and at most `m`
-    /// operations with an inverse writing one key. A search that admits
-    /// nothing is followed by one that moves one coordinate a round.
+    /// when a round would try a source the search has tried, or after
+    /// `(m + 2) e + 2` sources, the first among them, for `e` edited
+    /// coordinates and at most `m` operations with an inverse writing one
+    /// key. A search that admits nothing is followed by one that moves one
+    /// coordinate a round, and tries at most `(m + 2) e (e + 1) + 2`.
     /// Coordinates that a tried source did not reproduce and that were not
     /// counted as edited are then counted so, and the searches start again,
     /// until there are none; then, once, with every coordinate of the part
@@ -2033,10 +2034,11 @@ impl<'a> Search<'a> {
     /// One search over the candidates of `edited`, from the first source of
     /// `scope`: the source admitted, if there is one. With `one_at_a_time`, a
     /// round moves only the first coordinate that would move, in the order
-    /// of the coordinates (ascending parent and key), and the search may take
-    /// `e + 1` times as many rounds. The search ends when a round would try
-    /// a source it has tried: the next source is a function of the last, so
-    /// it would try only sources it has tried. `others` takes the
+    /// of the coordinates (ascending parent and key), and the search may try
+    /// more sources ([`Self::most_sources`]). The search
+    /// ends when a round would try a source it has tried: the next source is
+    /// a function of the last, so it would try only sources it has tried.
+    /// `others` takes the
     /// coordinates outside `edited` that a tried source did not reproduce.
     fn search(
         &self,
@@ -2057,7 +2059,7 @@ impl<'a> Search<'a> {
     }
 
     /// The most sources a search over the candidates of `edited` tries:
-    /// `(m + 2) e + 2` (definition 7.3), and `e + 1` times as many when it
+    /// `(m + 2) e + 2` (definition 7.3), and `(m + 2) e (e + 1) + 2` when it
     /// moves one coordinate a round (definition 7.4), for `e` edited
     /// coordinates whose keys at most `m` operations with an inverse write.
     fn most_sources(&self, edited: &BTreeSet<usize>, one_at_a_time: bool) -> usize {
@@ -2070,15 +2072,14 @@ impl<'a> Search<'a> {
             .map(|&at| self.coordinates[at].candidates_at_most)
             .max()
             .unwrap_or(2);
-        let first = widest * edited.len() + 2;
-        if one_at_a_time {
-            first * (edited.len() + 1)
-        } else {
-            first
-        }
+        let rounds = if one_at_a_time { edited.len() + 1 } else { 1 };
+        widest * edited.len() * rounds + 2
     }
 
-    /// The rounds of [`Self::search`].
+    /// The rounds of [`Self::search`]: each tries one source, the first the
+    /// first source of the search, and checks it, until one is admitted, a
+    /// round would try a source tried before, or the search has tried
+    /// [`Self::most_sources`].
     fn rounds(
         &self,
         scope: &Scope<'_, 'a>,
@@ -2097,18 +2098,15 @@ impl<'a> Search<'a> {
         seen.entry(digest(&last.contents))
             .or_default()
             .push(last.contents.clone());
-        let widest = edited
-            .iter()
-            .map(|&at| self.coordinates[at].candidates_at_most)
-            .max()
-            .unwrap_or(2);
-        let rounds = widest * edited.len() * if one_at_a_time { edited.len() + 1 } else { 1 } + 2;
-        #[cfg(test)]
-        let rounds = self.most.get().unwrap_or(rounds);
-        for _ in 0..rounds {
+        let most = self.most_sources(edited, one_at_a_time);
+        let mut tried = 1;
+        loop {
             let missed = self.missed(part, &last);
             if missed.is_empty() && last.attempt.error.is_none() && admits(&last) {
                 return Some(last);
+            }
+            if tried == most {
+                return None;
             }
             others.extend(missed.difference(edited));
             let mut moving: BTreeSet<usize> = missed.intersection(edited).copied().collect();
@@ -2142,8 +2140,8 @@ impl<'a> Search<'a> {
             }
             tried_before.push(next.clone());
             last = self.tried(world, part, next);
+            tried += 1;
         }
-        None
     }
 
     fn tried(&self, world: &World<'_>, part: &[usize], contents: Vec<Content>) -> Tried<'a> {
