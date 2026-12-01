@@ -9,7 +9,9 @@
 //! unedited view must restore the source, and putting back a view whose
 //! computed field was edited must be refused, whether the field holds a
 //! record or a string. Core `put` itself refuses the view as `parse_json`
-//! reads it, before the fold, as the reference lens does.
+//! reads it, before the fold, as the reference lens does, unless the
+//! source held a child on the computed field's edge, which `put` gives
+//! back.
 
 use panproto_inst::{parse_json, to_json};
 use panproto_lens::{
@@ -274,22 +276,50 @@ fn an_edited_computed_field_beside_a_renamed_field_is_refused() {
 }
 
 /// A source that holds a child on the computed field's own edge presents
-/// the child and the computed field under one JSON key. Aligned, the key is
-/// the source child, which the fold leaves in place, so `put` refuses the
-/// view instead of reading the key as the computed field and dropping the
-/// source child.
+/// the child and the computed field under one JSON key. Get records the
+/// shadowed child, so the JSON put gives it back: the unedited view
+/// restores the source child. In memory, the view read from JSON, aligned
+/// or folded, holds the field otherwise than get does, and put refuses it.
 #[test]
-fn a_computed_field_whose_edge_carries_a_source_child_is_refused() {
+fn a_computed_field_whose_edge_carries_a_source_child_gives_it_back() {
     let protocol = protocol();
     let lens = lens(&protocol, "string", "upper text");
+    let source_json = serde_json::json!({ "text": "hello", "g": "x" });
     let view = serde_json::json!({ "text": "hello", "g": "HELLO" });
-    let refused = round_trip_from(
+    let source = parse_json(&lens.src_schema, &protocol, "rec:body", &source_json).unwrap();
+    let (got, complement) = panproto_lens::get(&lens, &source).unwrap();
+    assert_eq!(to_json(&lens.tgt_schema, &got).unwrap(), view);
+    let reparsed = parse_json(&lens.tgt_schema, &protocol, "rec:body", &view).unwrap();
+    let aligned = align_view_to_complement(&lens, &reparsed, &complement).unwrap();
+    assert!(panproto_lens::put(&lens, &aligned, &complement).is_err());
+    let folded = fold_computed_children_into_fields(&lens, &aligned, &complement);
+    assert!(panproto_lens::put(&lens, &folded, &complement).is_err());
+    let restored =
+        panproto_lens::gate::put_serialized(&lens, &protocol, &protocol, &view, &complement)
+            .unwrap();
+    assert_eq!(restored, source_json);
+}
+
+/// Editing the computed field over a shadowed source child names a view no
+/// source gets, so `put` refuses it.
+#[test]
+fn an_edited_computed_field_whose_edge_carries_a_source_child_is_refused() {
+    let protocol = protocol();
+    let lens = lens(&protocol, "string", "upper text");
+    let source = parse_json(
+        &lens.src_schema,
         &protocol,
-        &lens,
+        "rec:body",
         &serde_json::json!({ "text": "hello", "g": "x" }),
-        &view,
-        &view,
     )
-    .unwrap_err();
-    assert!(matches!(&refused, LensError::PutDomain(_)), "{refused:?}");
+    .unwrap();
+    let (_, complement) = panproto_lens::get(&lens, &source).unwrap();
+    let edited = serde_json::json!({ "text": "hello", "g": "BYE" });
+    let reparsed = parse_json(&lens.tgt_schema, &protocol, "rec:body", &edited).unwrap();
+    let aligned = align_view_to_complement(&lens, &reparsed, &complement).unwrap();
+    let folded = fold_computed_children_into_fields(&lens, &aligned, &complement);
+    for view in [&aligned, &folded] {
+        let refused = panproto_lens::put(&lens, view, &complement).unwrap_err();
+        assert!(matches!(&refused, LensError::PutDomain(_)), "{refused:?}");
+    }
 }

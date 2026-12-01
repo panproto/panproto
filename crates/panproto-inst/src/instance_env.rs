@@ -19,8 +19,9 @@ use crate::element_ops::ElementOps;
 use crate::value::Value;
 use crate::wtype::WInstance;
 
-/// Check if a builtin is a graph traversal operation.
-const fn is_graph_builtin(op: BuiltinOp) -> bool {
+/// Whether a builtin is a graph traversal operation, which the instance
+/// resolvers answer.
+pub(crate) const fn is_graph_builtin(op: BuiltinOp) -> bool {
     matches!(
         op,
         BuiltinOp::Edge
@@ -108,6 +109,35 @@ pub fn eval_with_instance(
         context_node_id,
     };
     panproto_expr::eval_with_resolver(expr, env, config, &resolver)
+}
+
+/// The graph builtins over a tree as [`crate::element_ops::BuiltinTree`]
+/// reads it.
+struct TreeResolver<'a> {
+    tree: &'a dyn crate::element_ops::BuiltinTree,
+    context: u32,
+}
+
+impl BuiltinResolver for TreeResolver<'_> {
+    fn handles(&self, op: BuiltinOp) -> bool {
+        is_graph_builtin(op)
+    }
+
+    fn apply(&self, op: BuiltinOp, args: &[Literal]) -> Result<Literal, ExprError> {
+        crate::element_ops::tree_graph_builtin(self.tree, op, args, Some(self.context))
+    }
+}
+
+/// Evaluate `expr` at `context`, a node of `tree`, with the graph builtins
+/// reading `tree`: an indexed tree, or a subtree read with the tree around it.
+pub(crate) fn eval_in_tree(
+    expr: &Expr,
+    env: &panproto_expr::Env,
+    config: &EvalConfig,
+    tree: &dyn crate::element_ops::BuiltinTree,
+    context: u32,
+) -> Result<Literal, ExprError> {
+    panproto_expr::eval_with_resolver(expr, env, config, &TreeResolver { tree, context })
 }
 
 /// Evaluate an expression with graph builtins resolved via [`ElementOps`].

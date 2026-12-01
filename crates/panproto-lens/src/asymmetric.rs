@@ -580,7 +580,8 @@ pub(crate) fn get_with_identity(
     envelope: &IdentityEnvelope,
 ) -> Result<(WInstance, Complement), LensError> {
     let plan = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled)?;
-    let (view, synthesis) = wtype_restrict_with_plan(instance, &plan)?;
+    let (view, synthesis, child_fields) =
+        panproto_inst::wtype_restrict_with_child_fields(instance, &plan)?;
 
     // Compute complement: everything in source not in view
     let mut dropped_nodes = HashMap::new();
@@ -633,9 +634,23 @@ pub(crate) fn get_with_identity(
         }
     }
 
-    let (original_extra_fields, original_values) = capture_pre_transform_state(instance, &view);
+    let (mut original_extra_fields, mut original_values) =
+        capture_pre_transform_state(instance, &view);
+    crate::child_fields::record(
+        instance,
+        &view,
+        &child_fields,
+        &mut original_values,
+        &mut original_extra_fields,
+    );
 
     let arc_edges = undetermined_arc_edges(lens, instance, &view);
+    crate::child_fields::record_shadowed(
+        instance,
+        &view,
+        &mut original_values,
+        &mut original_extra_fields,
+    );
 
     // The source anchor of every surviving node the remap's inverse would
     // not recover: a node whose view anchor has several preimages, or a
@@ -768,18 +783,103 @@ pub(crate) fn put_with_identity(
     envelope: &IdentityEnvelope,
     policy: IdentityPolicy,
 ) -> Result<(WInstance, IdentityStatus), LensError> {
+    put_with_identity_on(
+        lens,
+        view,
+        complement,
+        envelope,
+        policy,
+        &crate::gate::Route::Tree(view),
+    )
+}
+
+/// [`put_with_identity`] ending with the gate of `route`.
+pub(crate) fn put_with_identity_on(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    envelope: &IdentityEnvelope,
+    policy: IdentityPolicy,
+    route: &crate::gate::Route<'_>,
+) -> Result<(WInstance, IdentityStatus), LensError> {
     let status = crate::identity::verify_with_identity(complement, lens, envelope, policy)?;
     if matches!(status, IdentityStatus::Unbound) {
         unbound_provenance(view, complement)?;
     }
-    if let Err(found) = check_put_domain(lens, view, complement)
-        && let Some(first) = found.into_iter().next()
-    {
-        return Err(LensError::PutDomain(Box::new(first)));
-    }
-    let plan = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled)?;
-    let source = reassemble(lens, view, complement, &plan)?;
+    let source = put_on_route(lens, view, complement, route)?;
     Ok((source, status))
+}
+
+/// Put `view` through `complement`, returning the source the gate admits on
+/// `route` among the candidates put proposes.
+///
+/// The candidates, in order: where a serialized view shows a field written
+/// over a source child on the child, the view read with every child the
+/// complement records given back (its recorded content on the child, the
+/// shown value as its parent's field), then with only those showing other
+/// than their record given back, each kept only where the source restored
+/// holds, at the nodes given back to, fields of its own the source held;
+/// then the view as it holds it. Which one put returns is the gate's
+/// ([`crate::gate::admit`]): none of these choices bears on the laws.
+pub(crate) fn put_on_route(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    route: &crate::gate::Route<'_>,
+) -> Result<WInstance, LensError> {
+    let mut candidates = Vec::new();
+    let mut tried: Vec<Vec<(u32, String)>> = Vec::new();
+    for mode in [GiveBack::Recorded, GiveBack::Differing] {
+        let (given_back, pairs, changed) = fold_children(lens, view, complement, mode, false);
+        if !changed || (mode == GiveBack::Differing && tried.contains(&pairs)) {
+            continue;
+        }
+        if let Ok(source) = restored_source(lens, &given_back, complement)
+            && pairs
+                .iter()
+                .all(|(parent, _)| holds_only_its_own(&source, view, complement, *parent))
+        {
+            candidates.push(source);
+        }
+        tried.push(pairs);
+    }
+    // A field a rename moves over a key the source has no child at is shown
+    // by a serialization as a child: read it as the field, with the children
+    // given back as above and without, keeping the source only where it holds
+    // no field of its own the source did not.
+    for mode in [GiveBack::Recorded, GiveBack::Differing, GiveBack::None] {
+        let (folded, _, _) = fold_children(lens, view, complement, mode, true);
+        let (unrenamed, _, _) = fold_children(lens, view, complement, mode, false);
+        if folded.nodes.len() == unrenamed.nodes.len() {
+            continue;
+        }
+        if let Ok(source) = restored_source(lens, &folded, complement)
+            && source
+                .nodes
+                .keys()
+                .all(|id| holds_only_its_own(&source, view, complement, *id))
+        {
+            candidates.push(source);
+        }
+    }
+    let refused = match restored_source(lens, view, complement) {
+        Ok(source) => {
+            candidates.push(source);
+            None
+        }
+        Err(found) => Some(found.into_iter().next().map_or_else(
+            || LensError::ComplementMismatch {
+                detail: "the put domain refuses the view and names no violation".to_owned(),
+            },
+            put_domain,
+        )),
+    };
+    if candidates.is_empty() {
+        return Err(refused.unwrap_or_else(|| LensError::ComplementMismatch {
+            detail: "put proposed no source for the view".to_owned(),
+        }));
+    }
+    crate::gate::admit(lens, complement, route, candidates, refused)
 }
 
 /// `view` with every computed field that it presents as a child of its node
@@ -830,8 +930,40 @@ pub fn fold_computed_children_into_fields(
     view: &WInstance,
     complement: &Complement,
 ) -> WInstance {
+    fold_children(lens, view, complement, GiveBack::None, false).0
+}
+
+/// Which source children a field shadows [`fold_children`] gives back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GiveBack {
+    /// None.
+    None,
+    /// Every one the complement records.
+    Recorded,
+    /// Those the complement records that show other than their record.
+    Differing,
+}
+
+/// [`fold_computed_children_into_fields`], and, where `shadows` says so,
+/// with each source child that the complement records, under a key its
+/// parent's program may write a field of by a computation, a default or a
+/// rename and put does not search, given back: the value it shows becomes
+/// the parent's field and the child takes its recorded content. With
+/// [`GiveBack::Differing`], a child showing its record is left as it is, and
+/// one showing it as a serialization does (an absent value as null) takes its
+/// record without giving it back. Where `renamed` says so, a child under a
+/// key a rename may move a field to, with no source arc, is folded too, as
+/// a computed one is. The view, the parents and keys given back, and whether
+/// any child changed.
+fn fold_children(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+    shadows: GiveBack,
+    renamed: bool,
+) -> (WInstance, Vec<(u32, String)>, bool) {
     if lens.compiled.field_transforms.is_empty() && lens.compiled.op_term_assignments.is_empty() {
-        return view.clone();
+        return (view.clone(), Vec::new(), false);
     }
     let reverse_anchors = ReverseAnchors::new(&lens.compiled.vertex_remap);
     let source_arcs: HashSet<(u32, u32)> = complement.arc_order.iter().copied().collect();
@@ -848,6 +980,7 @@ pub fn fold_computed_children_into_fields(
     let mut ids: Vec<u32> = view.nodes.keys().copied().collect();
     ids.sort_unstable();
     let mut folds: Vec<(u32, String, u32, panproto_inst::value::Value)> = Vec::new();
+    let mut shadowed: Vec<Shadowed> = Vec::new();
     for id in ids {
         if complement.synthesized_nodes.contains(&id) {
             continue;
@@ -860,8 +993,10 @@ pub fn fold_computed_children_into_fields(
                 Err(_) => continue,
             },
         };
-        let mut keys = BTreeSet::new();
-        derived_cell_keys(&lens.compiled.value_transforms(anchor), &mut keys);
+        let program = lens.compiled.value_transforms(anchor);
+        let (derived, keys) = foldable_keys(&program);
+        let mut searched = BTreeSet::new();
+        crate::child_fields::rewritable_keys(&program, &mut searched);
         for key in keys {
             if node.extra_fields.contains_key(&key) {
                 continue;
@@ -875,20 +1010,79 @@ pub fn fold_computed_children_into_fields(
             let Some(child_node) = view.nodes.get(&child) else {
                 continue;
             };
-            let folds_here = !children.contains_key(&child)
+            let leaf = !children.contains_key(&child)
                 && !fanned.contains(&child)
-                && !source_arcs.contains(&(id, child))
                 && !complement.synthesized_nodes.contains(&child);
-            if folds_here && let Some(value) = presented_cell(child_node) {
-                folds.push((id, key, child, value));
+            let Some(value) = presented_cell(child_node).filter(|_| leaf) else {
+                continue;
+            };
+            if !source_arcs.contains(&(id, child)) {
+                if derived.contains(&key) || renamed {
+                    folds.push((id, key, child, value));
+                }
+            } else if shadows != GiveBack::None
+                && !searched.contains(&key)
+                && runs_nothing(lens, &reverse_anchors, complement, child, child_node)
+                && complement.original_parent.get(&child) == Some(&id)
+                && let Some(held) = complement.original_values.get(&child)
+            {
+                let fields = complement
+                    .original_extra_fields
+                    .get(&child)
+                    .cloned()
+                    .unwrap_or_default();
+                // A child showing its recorded content gives it either way,
+                // and one a serialization shows alike (an absent value read
+                // back as null) takes its record without giving it back.
+                let recorded = same_canonical_presence(child_node.value.as_ref(), held.as_ref())
+                    && same_canonical_fields(&child_node.extra_fields, &fields);
+                let alike = fields.is_empty()
+                    && child_node.extra_fields.is_empty()
+                    && matches!(
+                        (&child_node.value, held),
+                        (
+                            Some(panproto_inst::value::FieldPresence::Null),
+                            Some(panproto_inst::value::FieldPresence::Absent)
+                        )
+                    );
+                if shadows == GiveBack::Recorded || !(recorded || alike) {
+                    shadowed.push((id, key, child, Some(value), held.clone(), fields));
+                } else if alike {
+                    shadowed.push((id, key, child, None, held.clone(), fields));
+                }
             }
         }
     }
-    if folds.is_empty() {
-        return view.clone();
+    if folds.is_empty() && shadowed.is_empty() {
+        return (view.clone(), Vec::new(), false);
     }
+    let changed = !shadowed.is_empty();
+    let gave_back: Vec<(u32, String)> = shadowed
+        .iter()
+        .filter(|(_, _, _, value, ..)| value.is_some())
+        .map(|(parent, key, ..)| (*parent, key.clone()))
+        .collect();
 
+    (folded_view(view, folds, shadowed), gave_back, changed)
+}
+
+/// `view` with the children of `folds` folded into their parents' fields and
+/// the children of `shadowed` given back.
+fn folded_view(
+    view: &WInstance,
+    folds: Vec<(u32, String, u32, panproto_inst::value::Value)>,
+    shadowed: Vec<Shadowed>,
+) -> WInstance {
     let mut nodes = view.nodes.clone();
+    for (parent, key, child, value, held, fields) in shadowed {
+        if let Some(node) = nodes.get_mut(&child) {
+            node.value = held;
+            node.extra_fields = fields;
+        }
+        if let (Some(value), Some(parent)) = (value, nodes.get_mut(&parent)) {
+            parent.extra_fields.insert(key, value);
+        }
+    }
     let mut folded = HashSet::new();
     for (parent, key, child, value) in folds {
         nodes.remove(&child);
@@ -912,6 +1106,38 @@ pub fn fold_computed_children_into_fields(
     )
 }
 
+/// Whether no value transform runs at `child` itself, so that get leaves its
+/// own content as the source holds it and a record of it is one get took of
+/// a child a field shadows.
+fn runs_nothing(
+    lens: &Lens,
+    reverse_anchors: &ReverseAnchors,
+    complement: &Complement,
+    child: u32,
+    node: &Node,
+) -> bool {
+    let anchor = match complement.original_anchors.get(&child) {
+        Some(anchor) => anchor,
+        None => match reverse_anchors.source_anchor(&node.anchor) {
+            Ok(anchor) => anchor,
+            Err(_) => return false,
+        },
+    };
+    lens.compiled.value_transforms(anchor).is_empty()
+}
+
+/// A field a serialized view presents on the source child it shadows: the
+/// parent, the key, the child, the value shown, and the child's recorded
+/// value and fields.
+type Shadowed = (
+    u32,
+    String,
+    u32,
+    Option<panproto_inst::value::Value>,
+    Option<panproto_inst::value::FieldPresence>,
+    HashMap<String, panproto_inst::value::Value>,
+);
+
 /// The cell value a leaf child presents: its own scalar, or null, when it
 /// holds no fields; the record of its fields when it holds no value of its
 /// own. A serialized record read back at a vertex whose protocol classifies
@@ -925,6 +1151,120 @@ fn presented_cell(child: &Node) -> Option<panproto_inst::value::Value> {
         Some(FieldPresence::Null) if child.extra_fields.is_empty() => Some(Value::Null),
         None if !child.extra_fields.is_empty() => Some(Value::Unknown(child.extra_fields.clone())),
         _ => None,
+    }
+}
+
+/// Whether node `id` of the restored `source` holds only fields of its own
+/// the source held: those the complement records of it, or, where it
+/// records none, those `view` shows on it.
+fn holds_only_its_own(
+    source: &WInstance,
+    view: &WInstance,
+    complement: &Complement,
+    id: u32,
+) -> bool {
+    let Some(node) = source.nodes.get(&id) else {
+        return true;
+    };
+    let held = complement
+        .original_extra_fields
+        .get(&id)
+        .or_else(|| view.nodes.get(&id).map(|node| &node.extra_fields));
+    node.extra_fields
+        .keys()
+        .all(|key| held.is_some_and(|held| held.contains_key(key)))
+}
+
+/// The fields renames of `transforms` move a field to, in every case branch
+/// and under an empty path.
+fn renamed_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BTreeSet<String>) {
+    use panproto_inst::FieldTransform;
+
+    for transform in transforms {
+        match transform {
+            FieldTransform::RenameField { new_key, .. } => {
+                keys.insert(new_key.clone());
+            }
+            FieldTransform::PathTransform { path, inner } if path.is_empty() => {
+                renamed_keys(std::slice::from_ref(inner), keys);
+            }
+            FieldTransform::Case { branches } => {
+                for branch in branches {
+                    renamed_keys(&branch.transforms, keys);
+                }
+            }
+            FieldTransform::ComputeField { .. }
+            | FieldTransform::AddField { .. }
+            | FieldTransform::ApplyExpr { .. }
+            | FieldTransform::PathTransform { .. }
+            | FieldTransform::DropField { .. }
+            | FieldTransform::KeepFields { .. }
+            | FieldTransform::MapReferences { .. } => {}
+        }
+    }
+}
+
+/// The fields `program` derives at its node, and those it writes by a
+/// computation, a default or a rename and leaves there, the keys a view's
+/// child may present as a field. A field the program writes and then drops
+/// is never shown, so no child of its name presents it.
+fn foldable_keys(
+    program: &[panproto_inst::FieldTransform],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut derived = BTreeSet::new();
+    derived_cell_keys(program, &mut derived);
+    let mut keys = derived.clone();
+    renamed_keys(program, &mut keys);
+    let mut shown = BTreeSet::new();
+    written_and_kept(program, &mut shown);
+    keys.retain(|key| shown.contains(key));
+    (derived, keys)
+}
+
+/// The fields `transforms` write at the node they run on by a computation, a
+/// default or a rename and leave there: `written` holds, on entry, the
+/// fields written so far, and, on return, those a later `DropField` or
+/// `KeepFields` has not removed. A field a branch of a `Case` leaves is
+/// counted as left.
+fn written_and_kept(transforms: &[panproto_inst::FieldTransform], written: &mut BTreeSet<String>) {
+    use panproto_inst::FieldTransform;
+
+    for transform in transforms {
+        match transform {
+            FieldTransform::ComputeField { target_key, .. } => {
+                written.insert(target_key.clone());
+            }
+            FieldTransform::AddField { key, .. } => {
+                written.insert(key.clone());
+            }
+            FieldTransform::RenameField { old_key, new_key } => {
+                written.remove(old_key);
+                written.insert(new_key.clone());
+            }
+            FieldTransform::DropField { key } => {
+                written.remove(key);
+            }
+            FieldTransform::KeepFields { keys } => {
+                written.retain(|key| keys.contains(key));
+            }
+            FieldTransform::PathTransform { path, inner } if path.is_empty() => {
+                written_and_kept(std::slice::from_ref(inner), written);
+            }
+            FieldTransform::Case { branches } => {
+                let mut left = BTreeSet::new();
+                for branch in branches {
+                    let mut taken = written.clone();
+                    written_and_kept(&branch.transforms, &mut taken);
+                    left.extend(taken);
+                }
+                // No branch may run, which leaves the fields as they were.
+                left.extend(written.iter().cloned());
+                *written = left;
+            }
+            FieldTransform::ApplyExpr { .. }
+            | FieldTransform::PathTransform { .. }
+            | FieldTransform::MapReferences { .. } => {}
+        }
     }
 }
 
@@ -1037,6 +1377,16 @@ pub fn check_put_domain(
     view: &WInstance,
     complement: &Complement,
 ) -> Result<(), Vec<PutDomainError>> {
+    restored_source(lens, view, complement).map(|_| ())
+}
+
+/// The source that put restores from `view` and `complement`, or every
+/// reason the view is outside the domain of put, in report order.
+pub(crate) fn restored_source(
+    lens: &Lens,
+    view: &WInstance,
+    complement: &Complement,
+) -> Result<WInstance, Vec<PutDomainError>> {
     let plan = match RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled) {
         Ok(plan) => plan,
         Err(error) => {
@@ -1054,21 +1404,14 @@ pub fn check_put_domain(
     let (view, complement) = restorable
         .as_ref()
         .map_or((view, complement), |(view, complement)| (view, complement));
-    match reassemble(lens, view, complement, &plan) {
-        Ok(source) => found.extend(value_violations(lens, view, complement, &source, &plan)),
-        Err(LensError::PutDomain(error)) => found.push(*error),
-        Err(LensError::Restrict(error)) => {
-            found.extend(put_refusal_from_restrict(lens, view, error));
+    match crate::child_fields::solve(lens, view, complement, &plan) {
+        Ok(source) if found.is_empty() => Ok(source),
+        Ok(_) => Err(in_report_order(found)),
+        Err(violations) => {
+            found.extend(violations);
+            Err(in_report_order(found))
         }
-        Err(error) => found.push(PutDomainError::SurvivalPredicateRefused {
-            elem: ViewRef::Node(view.root),
-            refusal: panproto_inst::PredicateRefusal::EvaluationFailed {
-                message: error.to_string(),
-            },
-        }),
     }
-    let found = in_report_order(found);
-    if found.is_empty() { Ok(()) } else { Err(found) }
 }
 
 /// The part of `view` and `complement` that `put` can still restore given
@@ -1521,22 +1864,15 @@ fn produced_by_get(
 
 /// Survival predicates that are not true after writing the view back.
 fn survival_violations(
-    lens: &Lens,
+    plan: &RestrictPlan,
     view: &WInstance,
     complement: &Complement,
     source: &WInstance,
 ) -> Vec<PutDomainError> {
-    if lens.compiled.conditional_survival.is_empty() {
-        return Vec::new();
-    }
-    let Ok(plan) = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled) else {
-        return Vec::new();
-    };
-
     // Every predicate is evaluated on the restored source exactly as the
     // next `get` evaluates it: over the node's fields and its children
     // bound by column name.
-    let verdicts = panproto_inst::tree_survival_verdicts(source, &plan);
+    let verdicts = panproto_inst::tree_survival_verdicts(source, plan);
     let mut found = Vec::new();
     for &id in view.nodes.keys() {
         if complement.synthesized_nodes.contains(&id) {
@@ -1555,16 +1891,6 @@ fn survival_violations(
     found
 }
 
-/// The violations found by writing the view back and running the forward
-/// direction again on the result: every restored node whose survival
-/// predicate is not true, and every computed field whose recomputed value is
-/// not the value the view holds.
-///
-/// The forward transforms are recomputed with the survival predicates
-/// lifted, so a node whose predicate fails is still checked on its fields
-/// and its failure hides no derived-cell edit, on it or on any other node.
-/// A lens with no field transforms and no survival predicates has none, and
-/// is not run again.
 /// The dropped arcs that `source` holds at a view node whose anchor is not the
 /// endpoint of the arc's edge.
 fn moved_residue(
@@ -1594,12 +1920,28 @@ fn moved_residue(
         .collect()
 }
 
-fn value_violations(
+/// The violations found by writing the view back and running the forward
+/// direction again on the result: every restored node whose survival
+/// predicate is not true, and every computed field whose recomputed value is
+/// not the value the view holds.
+///
+/// The forward transforms are recomputed with the survival predicates
+/// lifted, so a node whose predicate fails is still checked on its fields
+/// and its failure hides no derived-cell edit, on it or on any other node.
+/// A lens with no field transforms and no survival predicates has none, and
+/// is not run again.
+///
+/// `traces` holds the runs of the transforms in the baseline `source` was
+/// restored from, and `replay` what get of `source` gives at the fields that
+/// children hold.
+pub(crate) fn value_violations(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
-    source: &WInstance,
     plan: &RestrictPlan,
+    source: &WInstance,
+    traces: &HashMap<u32, TransformTrace>,
+    replay: &crate::child_fields::Replay,
 ) -> Vec<PutDomainError> {
     let compiled = &lens.compiled;
     let mut found = tree_schema_violations(source, &lens.src_schema, view);
@@ -1609,26 +1951,30 @@ fn value_violations(
     let rewrites_fields =
         !compiled.field_transforms.is_empty() || !compiled.op_term_assignments.is_empty();
     if !rewrites_fields && compiled.conditional_survival.is_empty() {
-        return in_report_order(found);
+        return found;
     }
-    found.extend(survival_violations(lens, view, complement, source));
+    found.extend(survival_violations(plan, view, complement, source));
     if !rewrites_fields {
-        return in_report_order(found);
+        return found;
     }
 
     let unconditional;
     let forward = if compiled.conditional_survival.is_empty() {
-        compiled
+        Ok(plan)
     } else {
-        unconditional = panproto_inst::CompiledMigration {
+        let lifted = panproto_inst::CompiledMigration {
             conditional_survival: HashMap::new(),
             ..compiled.clone()
         };
-        &unconditional
+        match RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lifted) {
+            Ok(plan) => {
+                unconditional = plan;
+                Ok(&unconditional)
+            }
+            Err(error) => Err(error),
+        }
     };
-    let recomputed = match RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, forward)
-        .and_then(|plan| wtype_restrict_with_plan(source, &plan))
-    {
+    let recomputed = match forward.and_then(|plan| wtype_restrict_with_plan(source, plan)) {
         Ok((recomputed, _)) => recomputed,
         Err(error) => {
             // An arc at a moved endpoint gives a contraction pair that the
@@ -1636,86 +1982,79 @@ fn value_violations(
             if !(has_moved && crate::graph_lens::is_unresolved_pair(&error)) {
                 found.extend(put_refusal_from_restrict(lens, source, error));
             }
-            return in_report_order(found);
+            return found;
         }
     };
-    // Reassembly already validated this baseline; report any discrepancy
-    // instead of treating a failed trace as an empty footprint.
-    let (baseline, mut writes) = match reassemble_baseline(lens, view, complement, plan) {
-        Ok(baseline) => baseline,
-        Err(error) => {
-            found.push(PutDomainError::SurvivalPredicateRefused {
-                elem: ViewRef::Node(view.root),
-                refusal: panproto_inst::PredicateRefusal::EvaluationFailed {
-                    message: error.to_string(),
-                },
-            });
-            return in_report_order(found);
+    for &child in &replay.refused {
+        found.push(PutDomainError::TransformNotInvertible {
+            elem: ViewRef::Node(child),
+            field: TransformCoordinate::OwnValue.label().to_owned(),
+        });
+    }
+    let runs = panproto_inst::TreeRuns::new(source, plan);
+    let none = BTreeMap::new();
+    let mut below: HashMap<u32, Vec<(&Edge, &Node)>> = HashMap::new();
+    for (parent, child, edge) in &view.arcs {
+        if let Some(node) = view.nodes.get(child) {
+            below.entry(*parent).or_default().push((edge, node));
         }
-    };
-    // A child's value that the baseline run or the replay writes is a
-    // coordinate of the child, written by its parent's rewrites.
-    let parents = view.nodes.keys().copied().collect();
-    match panproto_inst::tree_child_writes(source, plan, &parents) {
-        Ok(replayed) => writes.extend(replayed),
-        Err(error) => found.extend(put_refusal_from_restrict(lens, source, error)),
     }
     for (&id, view_node) in &view.nodes {
         if complement.synthesized_nodes.contains(&id) {
             continue;
         }
-        if writes.contains_key(&id)
-            && recomputed.nodes.get(&id).is_some_and(|again| {
-                !presence_equiv(view_node.value.as_ref(), again.value.as_ref())
-            })
-        {
-            found.push(PutDomainError::TransformNotInvertible {
-                elem: ViewRef::Node(id),
-                field: TransformCoordinate::OwnValue.label().to_owned(),
-            });
-        }
         let (Some(_), Some(again)) = (source.nodes.get(&id), recomputed.nodes.get(&id)) else {
             continue;
         };
-        let mut transforms = match tree_transform_trace(lens, &baseline, id) {
-            Ok(trace) => trace.operations,
-            Err(error) => {
-                found.extend(put_refusal_from_restrict(lens, &baseline, error));
-                continue;
-            }
-        };
-        match tree_transform_trace(lens, source, id) {
-            Ok(trace) => transforms.extend(trace.operations),
-            Err(error) => {
-                found.extend(put_refusal_from_restrict(lens, source, error));
-                continue;
-            }
+        let mut transforms = traces
+            .get(&id)
+            .map_or_else(Vec::new, |trace| trace.operations.clone());
+        let run = runs.run(id);
+        if let Some(error) = run.error {
+            found.extend(put_refusal_from_restrict(lens, source, error));
+            continue;
         }
+        transforms.extend(run.operations);
+        let on_children = replay.on_children.get(&id).unwrap_or(&none);
         found.extend(replay_disagreements(
-            view,
             id,
+            below.get(&id).map_or(&[], Vec::as_slice),
             view_node,
             again,
             &transforms,
+            on_children,
         ));
     }
-    in_report_order(found)
+    found
 }
 
 /// The coordinates of node `id` that a transform writes and whose shown
-/// value differs from the forward replay `again`, each refused under the
-/// last transform writing it.
+/// value differs from the forward replay `again`. Each is refused as a
+/// derived cell when the value the replay shows there was made from a
+/// computation or a default, which the rewrites after it carry on, and as
+/// a value whose transform has no inverse otherwise. `on_children` says of
+/// each field that the view holds on a child alone whether the replay shows
+/// the same.
 fn replay_disagreements(
-    view: &WInstance,
     id: u32,
+    children: &[(&Edge, &Node)],
     view_node: &Node,
     again: &Node,
     transforms: &[panproto_inst::FieldTransform],
+    on_children: &BTreeMap<String, bool>,
 ) -> Vec<PutDomainError> {
     let mut found = Vec::new();
     let mut written =
         transformed_coordinates(transforms, &view_node.extra_fields, &again.extra_fields);
-    // The last transform writing a key decides what the key is.
+    // The value of a key comes from the last transform writing it that is
+    // not a rewrite of the value it reads.
+    let mut origin: HashMap<TransformCoordinate<'_>, &panproto_inst::FieldTransform> =
+        HashMap::new();
+    for (coordinate, transform) in &written {
+        if !matches!(transform, panproto_inst::FieldTransform::ApplyExpr { .. }) {
+            origin.insert(*coordinate, transform);
+        }
+    }
     written.reverse();
     let mut seen = HashSet::new();
     for (coordinate, transform) in written {
@@ -1729,16 +2068,13 @@ fn replay_disagreements(
             TransformCoordinate::Field(key) => {
                 match (view_node.extra_fields.get(key), again.extra_fields.get(key)) {
                     (Some(shown), Some(recomputed)) => !value_equiv(shown, recomputed),
-                    (None, Some(recomputed)) => inverse_child_output(
-                        transform,
-                        key,
-                        view.arcs.iter().filter_map(|(parent, child, edge)| {
-                            (*parent == id)
-                                .then(|| view.nodes.get(child).map(|node| (edge, node)))
-                                .flatten()
-                        }),
-                    )
-                    .is_none_or(|shown| !value_equiv(shown, recomputed)),
+                    (None, Some(recomputed)) => on_children.get(key).map_or_else(
+                        || {
+                            inverse_child_output(transform, key, children.iter().copied())
+                                .is_none_or(|shown| !value_equiv(shown, recomputed))
+                        },
+                        |reproduced| !reproduced,
+                    ),
                     (Some(_), None) => true,
                     (None, None) => false,
                 }
@@ -1749,13 +2085,23 @@ fn replay_disagreements(
         }
         let field = coordinate.label().to_owned();
         let elem = ViewRef::Node(id);
-        found.push(match transform {
-            panproto_inst::FieldTransform::AddField { .. }
-            | panproto_inst::FieldTransform::ComputeField { .. } => {
-                PutDomainError::DerivedCellEdited { elem, field }
-            }
-            _ => PutDomainError::TransformNotInvertible { elem, field },
-        });
+        found.push(
+            match origin.get(&coordinate).copied().unwrap_or(transform) {
+                panproto_inst::FieldTransform::AddField { .. }
+                | panproto_inst::FieldTransform::ComputeField { .. } => {
+                    PutDomainError::DerivedCellEdited { elem, field }
+                }
+                panproto_inst::FieldTransform::RenameField { .. }
+                | panproto_inst::FieldTransform::DropField { .. }
+                | panproto_inst::FieldTransform::KeepFields { .. }
+                | panproto_inst::FieldTransform::ApplyExpr { .. }
+                | panproto_inst::FieldTransform::PathTransform { .. }
+                | panproto_inst::FieldTransform::Case { .. }
+                | panproto_inst::FieldTransform::MapReferences { .. } => {
+                    PutDomainError::TransformNotInvertible { elem, field }
+                }
+            },
+        );
     }
     found
 }
@@ -1897,7 +2243,7 @@ fn reserved_vocabulary_violation(fanless: &WInstance) -> Option<PutDomainError> 
 
 /// Translate a forward refusal on the reconstructed source into the typed
 /// put-domain reason that prevents `PutGet` from attempting that source.
-fn put_refusal_from_restrict(
+pub(crate) fn put_refusal_from_restrict(
     lens: &Lens,
     source: &WInstance,
     error: panproto_inst::RestrictError,
@@ -2237,7 +2583,7 @@ fn restored_anchor<'a>(
     )
 }
 
-fn put_domain(error: PutDomainError) -> LensError {
+pub(crate) fn put_domain(error: PutDomainError) -> LensError {
     LensError::PutDomain(Box::new(error))
 }
 
@@ -2334,147 +2680,15 @@ fn unbound_provenance(view: &WInstance, complement: &Complement) -> Result<(), L
     Ok(())
 }
 
-/// The backward direction proper, once the complement's identity is
-/// accepted.
-fn reassemble(
-    lens: &Lens,
-    view: &WInstance,
-    complement: &Complement,
-    plan: &RestrictPlan,
-) -> Result<WInstance, LensError> {
-    let (baseline, writes) = reassemble_baseline(lens, view, complement, plan)?;
-    let mut source = baseline.clone();
-    let mut traces = HashMap::new();
-    let mut ids: Vec<_> = view.nodes.keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
-        if complement.synthesized_nodes.contains(&id) {
-            continue;
-        }
-        let trace = tree_transform_trace(lens, &baseline, id)?;
-        if let Some(node) = source.nodes.get_mut(&id) {
-            restore_traced_fields(
-                node,
-                &view.nodes[&id],
-                &trace,
-                complement.original_extra_fields.contains_key(&id) || complement.identity.is_some(),
-            );
-        }
-        traces.insert(id, trace);
-    }
-    invert_computations_on_child_scalars(view, &traces, &baseline, &writes, &mut source.nodes);
-    for (child, write) in &writes {
-        if let (Some(shown), Some(original)) = (view.nodes.get(child), baseline.nodes.get(child))
-            && let Some(node) = source.nodes.get_mut(child)
-        {
-            node.value = restored_child_value(view, write, shown, original);
-        }
-    }
-    Ok(source)
-}
-
-/// The source value of a child whose value the baseline run of its parent
-/// wrote.
-///
-/// An unchanged output keeps the original value exactly, even when an
-/// inverse chooses a different representative of its fiber. A changed one is
-/// carried through the inverses of the parent's rewrites in reverse order.
-/// When a rewrite has no inverse, or an inverse does not evaluate, the
-/// original value remains, and the forward replay decides whether the view
-/// is admitted.
-fn restored_child_value(
-    view: &WInstance,
-    write: &panproto_inst::ChildWrite,
-    shown: &Node,
-    original: &Node,
-) -> Option<panproto_inst::FieldPresence> {
-    use panproto_inst::FieldPresence;
-
-    let output = Some(FieldPresence::Present(write.value.clone()));
-    if same_canonical_presence(shown.value.as_ref(), output.as_ref()) {
-        return original.value.clone();
-    }
-    let Some(FieldPresence::Present(shown)) = &shown.value else {
-        return original.value.clone();
-    };
-    // The scalars the view shows beside the child, under which an inverse
-    // is evaluated.
-    let mut scalars: HashMap<String, panproto_inst::Value> = view
-        .arcs
-        .iter()
-        .filter(|(parent, _, _)| *parent == write.parent)
-        .filter_map(
-            |(_, child, edge)| match view.nodes.get(child)?.value.as_ref()? {
-                FieldPresence::Present(value) => Some((
-                    edge.name.as_deref().unwrap_or(&edge.tgt).to_owned(),
-                    value.clone(),
-                )),
-                _ => None,
-            },
-        )
-        .collect();
-    scalars.insert(write.key.clone(), shown.clone());
-    for rewrite in write.rewrites.iter().rev() {
-        let panproto_inst::FieldTransform::ApplyExpr {
-            inverse: Some(inverse),
-            ..
-        } = rewrite
-        else {
-            return original.value.clone();
-        };
-        let env = panproto_inst::build_env_from_extra_fields(&scalars);
-        let Ok(value) = panproto_expr::eval(inverse, &env, &panproto_expr::EvalConfig::default())
-        else {
-            return original.value.clone();
-        };
-        scalars.insert(
-            write.key.clone(),
-            panproto_inst::expr_literal_to_value(&value),
-        );
-    }
-    scalars.remove(&write.key).map(FieldPresence::Present)
-}
-
+/// One run of a node's transforms: the operations that executed, and the
+/// fields and own value they left.
 #[derive(Default)]
 pub(crate) struct TransformTrace {
     pub(crate) operations: Vec<panproto_inst::FieldTransform>,
     pub(crate) fields: HashMap<String, panproto_inst::value::Value>,
     pub(crate) value: Option<panproto_inst::FieldPresence>,
-}
-
-fn tree_transform_trace(
-    lens: &Lens,
-    source: &WInstance,
-    id: u32,
-) -> Result<TransformTrace, panproto_inst::RestrictError> {
-    let Some(node) = source.nodes.get(&id) else {
-        return Ok(TransformTrace::default());
-    };
-    let transforms = lens.compiled.value_transforms(&node.anchor);
-    if transforms.is_empty() {
-        return Ok(TransformTrace {
-            operations: Vec::new(),
-            fields: HashMap::new(),
-            value: node.value.clone(),
-        });
-    }
-    let mut node = node.clone();
-    let ctx = panproto_inst::TransformContext::new(Some(&lens.src_schema), source, id, &transforms);
-    let operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)
-        .map_err(|error| panproto_inst::RestrictError::At {
-            key: panproto_inst::segment::ErrorKey {
-                stage: 0,
-                id,
-                id2: 0,
-                kind: error.kind_index(),
-            },
-            error: Box::new(error),
-        })?;
-    Ok(TransformTrace {
-        operations,
-        fields: node.extra_fields,
-        value: node.value,
-    })
+    /// The names of the node's children in the baseline.
+    pub(crate) columns: BTreeSet<String>,
 }
 
 /// Inputs newly supplied by the edited view can seed a baseline when no
@@ -2505,7 +2719,12 @@ pub(crate) fn restore_traced_fields(
 ) {
     let transforms = &trace.operations;
     if stamped {
-        propagate_field_differences(node, &shown.extra_fields, transforms, Some(&trace.fields));
+        propagate_field_differences(
+            node,
+            &shown.extra_fields,
+            transforms,
+            Some((&trace.fields, &trace.columns)),
+        );
     } else {
         apply_inverse_transforms(node, transforms);
     }
@@ -2551,48 +2770,19 @@ pub(crate) fn restore_traced_fields(
     node.value = working;
 }
 
-/// The values get writes onto children of a tree, by the child written.
-type ChildWrites = BTreeMap<u32, panproto_inst::ChildWrite>;
-
-/// The baseline source, and the writes its get makes onto children.
+/// The source structure of `view`: its nodes under their source anchors with
+/// the recorded fields, and the recorded values of the nodes whose own
+/// transforms write their value, with the dropped nodes, the arcs and the
+/// fans of the source.
 ///
-/// The baseline holds the recorded source value of every node whose value
-/// get wrote: by the node's own transforms, or by its parent's. Which
-/// children a parent writes depends on the values it reads, so a recorded
-/// child is taken first and given up again when the baseline's get does not
-/// write it, until none is left to give up; its value is then the view's,
-/// as that of any coordinate no operation writes.
-fn reassemble_baseline(
+/// # Errors
+///
+/// [`LensError::PutDomain`] for a node with no single source anchor or an id
+/// that collides with a dropped node's.
+pub(crate) fn restored_structure(
     lens: &Lens,
     view: &WInstance,
     complement: &Complement,
-    plan: &RestrictPlan,
-) -> Result<(WInstance, ChildWrites), LensError> {
-    let parents: BTreeSet<u32> = view
-        .nodes
-        .keys()
-        .copied()
-        .filter(|id| !complement.synthesized_nodes.contains(id))
-        .collect();
-    let mut recorded: BTreeSet<u32> = complement.original_values.keys().copied().collect();
-    loop {
-        let baseline = baseline_with(lens, view, complement, &recorded)?;
-        let writes = panproto_inst::tree_child_writes(&baseline, plan, &parents)?;
-        let before = recorded.len();
-        recorded.retain(|id| writes.contains_key(id));
-        if recorded.len() == before {
-            return Ok((baseline, writes));
-        }
-    }
-}
-
-/// The baseline source in which the nodes `recorded` names, beside those
-/// whose own transforms write their value, hold their recorded values.
-fn baseline_with(
-    lens: &Lens,
-    view: &WInstance,
-    complement: &Complement,
-    recorded: &BTreeSet<u32>,
 ) -> Result<WInstance, LensError> {
     // Start with all nodes from the view (un-remap anchors back to source).
     // Skip nodes that were synthesized during forward eval by the
@@ -2638,11 +2828,11 @@ fn baseline_with(
             restored_node.extra_fields.clone_from(original_fields);
             seed_new_baseline_inputs(&mut restored_node, node, &transforms);
         }
-        // Restore the value the node's own transforms or its parent's wrote.
+        // Restore the value the node's own transforms wrote.
         if let Some(original_val) = complement
             .original_values
             .get(&id)
-            .filter(|_| recorded.contains(&id) || transforms.iter().any(transforms_node_value))
+            .filter(|_| transforms.iter().any(transforms_node_value))
         {
             restored_node.value.clone_from(original_val);
         }
@@ -2741,7 +2931,7 @@ fn capture_pre_transform_state(
 
 /// Whether two field maps hold the same keys with values of equal canonical
 /// bytes.
-fn same_canonical_fields(
+pub(crate) fn same_canonical_fields(
     a: &HashMap<String, panproto_inst::value::Value>,
     b: &HashMap<String, panproto_inst::value::Value>,
 ) -> bool {
@@ -2753,7 +2943,7 @@ fn same_canonical_fields(
 }
 
 /// Whether two node values are equal, a present value by canonical bytes.
-fn same_canonical_presence(
+pub(crate) fn same_canonical_presence(
     a: Option<&panproto_inst::value::FieldPresence>,
     b: Option<&panproto_inst::value::FieldPresence>,
 ) -> bool {
@@ -2959,35 +3149,52 @@ fn rebuild_source_arcs(
 /// `extra_fields` comes back empty and the child holds the *computed*
 /// value. `propagate_view_edits_through_inverse` looks only at
 /// `extra_fields`, finds nothing to invert, and the computed value would
-/// survive into the reconstruction. A child that get itself writes
-/// (`writes`) is restored from its baseline instead.
+/// survive into the reconstruction.
 ///
-/// This pass covers that shape. For each `ComputeField` or field-level
-/// `ApplyExpr` carrying an inverse whose output names a child scalar and
-/// whose expression reads only that same coordinate, it evaluates the
-/// inverse against the view's own child values and writes the result back
-/// to that child. A computation reading a distinct child leaves that child
-/// as the view shows it.
-fn invert_computations_on_child_scalars(
+/// This pass covers that shape. For each `ComputeField` carrying an inverse
+/// whose output names a child scalar and whose expression reads only that
+/// same coordinate, it evaluates the inverse against the view's own child
+/// values and writes the result back to that child. A computation reading a
+/// distinct child leaves that child as the view shows it, and the children
+/// in `rewritten`, whose fields an `ApplyExpr` may rewrite or a computation
+/// with an inverse compute from themselves, are restored by
+/// [`child_fields`](crate::child_fields) through the operations get runs on
+/// each source it tries.
+pub(crate) fn invert_computations_on_child_scalars(
     view: &WInstance,
     traces: &HashMap<u32, TransformTrace>,
-    baseline: &WInstance,
-    writes: &ChildWrites,
+    rewritten: &BTreeSet<u32>,
     nodes: &mut HashMap<u32, Node>,
 ) {
     use panproto_inst::value::{FieldPresence, Value};
 
-    for (&parent_id, parent) in &view.nodes {
-        let Some(trace) = traces.get(&parent_id) else {
+    let mut computing: HashMap<u32, Vec<(u32, &Edge)>> = traces
+        .iter()
+        .filter(|(_, trace)| {
+            trace.operations.iter().any(|transform| {
+                matches!(
+                    transform,
+                    panproto_inst::FieldTransform::ComputeField { .. }
+                )
+            })
+        })
+        .map(|(&id, _)| (id, Vec::new()))
+        .collect();
+    for (parent, child, edge) in &view.arcs {
+        if let Some(children) = computing.get_mut(parent) {
+            children.push((*child, edge));
+        }
+    }
+
+    for (parent_id, children) in computing {
+        let (Some(parent), Some(trace)) = (view.nodes.get(&parent_id), traces.get(&parent_id))
+        else {
             continue;
         };
 
         // The view's child scalars for this parent, keyed by edge name.
         let mut child_of: HashMap<String, (u32, Value)> = HashMap::new();
-        for (p, child, edge) in &view.arcs {
-            if *p != parent_id {
-                continue;
-            }
+        for (child, edge) in &children {
             if let Some(child_node) = view.nodes.get(child)
                 && let Some(FieldPresence::Present(value)) = &child_node.value
             {
@@ -3005,7 +3212,13 @@ fn invert_computations_on_child_scalars(
             .collect();
 
         for transform in &trace.operations {
-            let Some((target_key, expr, inv_expr)) = invertible_field_output(transform) else {
+            let panproto_inst::FieldTransform::ComputeField {
+                target_key,
+                expr,
+                inverse: Some(inv_expr),
+                ..
+            } = transform
+            else {
                 continue;
             };
             // A result the program moved or dropped is on no child.
@@ -3029,22 +3242,13 @@ fn invert_computations_on_child_scalars(
             // A distinct source shown in the view stays authoritative, as
             // for a field source: forward replay checks the shown output
             // against it, so only a self-reading computation is inverted.
-            if source_key != target_key {
+            if source_key != *target_key {
                 continue;
             }
             let Some(&(target_child, _)) = child_of.get(&source_key) else {
                 continue;
             };
-            // A value get writes onto the child is restored with its own
-            // baseline. A rewrite whose result get leaves on the node read
-            // the child without writing it, unless the node held the field.
-            let rewrites_a_child =
-                matches!(transform, panproto_inst::FieldTransform::ApplyExpr { .. })
-                    && baseline
-                        .nodes
-                        .get(&parent_id)
-                        .is_none_or(|node| !node.extra_fields.contains_key(target_key));
-            if rewrites_a_child || writes.contains_key(&target_child) {
+            if rewritten.contains(&target_child) {
                 continue;
             }
 
@@ -3144,9 +3348,14 @@ fn propagate_field_differences(
     node: &mut Node,
     view_fields: &HashMap<String, panproto_inst::value::Value>,
     transforms: &[panproto_inst::FieldTransform],
-    baseline_fields: Option<&HashMap<String, panproto_inst::value::Value>>,
+    baseline: Option<(
+        &HashMap<String, panproto_inst::value::Value>,
+        &BTreeSet<String>,
+    )>,
 ) {
     use panproto_inst::FieldTransform;
+
+    let (baseline_fields, columns) = baseline.unzip();
 
     let mut changed = baseline_fields.map(|baseline| {
         baseline
@@ -3183,7 +3392,13 @@ fn propagate_field_differences(
                 if changed.as_ref().is_none_or(|keys| keys.contains(new_key)) =>
             {
                 if let Some(val) = working.remove(new_key) {
-                    node.extra_fields.insert(old_key.clone(), val.clone());
+                    // A value a child of that name held is the child's: a
+                    // field of the node would shadow it.
+                    if node.extra_fields.contains_key(old_key)
+                        || !columns.is_some_and(|columns| columns.contains(old_key))
+                    {
+                        node.extra_fields.insert(old_key.clone(), val.clone());
+                    }
                     working.insert(old_key.clone(), val);
                     if let Some(keys) = &mut changed {
                         keys.remove(new_key);
@@ -4643,6 +4858,8 @@ mod tests {
         fn assert_roundtrip(lens: &Lens, source: &Node, edit: impl Fn(&mut Node)) {
             let (mut view, complement) = get(lens, &tree(source.clone())).unwrap();
             edit(view.nodes.get_mut(&0).unwrap());
+            // The edited node is the root, whose vertex is the schema root.
+            view.schema_root = view.nodes[&0].anchor.clone();
             assert_eq!(check_put_domain(lens, &view, &complement), Ok(()));
             let restored = put(lens, &view, &complement).unwrap();
             let (again, next) = get(lens, &restored).unwrap();
@@ -4937,7 +5154,13 @@ mod tests {
                 .unwrap();
             view.nodes.get_mut(&1).unwrap().value = Some(FieldPresence::Present(output.clone()));
             assert_eq!(check_put_domain(lens, &view, &complement), Ok(()));
-            let restored = put(lens, &view, &complement).unwrap();
+            // In memory, get of no source shows the output on the child.
+            assert!(matches!(
+                put(lens, &view, &complement),
+                Err(LensError::PutDomain(_))
+            ));
+            // Written as JSON, it is the view get shows.
+            let restored = put_through_json(lens, &view, &complement);
             assert!(node_equiv(&restored.nodes[&0], &source.nodes[&0]));
             assert!(node_equiv(&restored.nodes[&1], &source.nodes[&1]));
             let (again, _) = get(lens, &restored).unwrap();
@@ -4946,22 +5169,68 @@ mod tests {
             let source = GInstance::from_wtype(&source).unwrap();
             let (mut view, complement) = crate::graph_lens::get(lens, &source).unwrap();
             let output = view.node_mut(0).unwrap().extra_fields.remove("f").unwrap();
-            view.node_mut(1).unwrap().value = Some(FieldPresence::Present(output.clone()));
+            view.node_mut(1).unwrap().value = Some(FieldPresence::Present(output));
             assert_eq!(
                 crate::graph_lens::check_put_domain(lens, &view, &complement),
                 Ok(())
             );
-            let restored = crate::graph_lens::put(lens, &view, &complement).unwrap();
-            assert!(node_equiv(
-                restored.node(0).unwrap(),
-                source.node(0).unwrap()
-            ));
-            assert!(node_equiv(
-                restored.node(1).unwrap(),
-                source.node(1).unwrap()
-            ));
-            let (again, _) = crate::graph_lens::get(lens, &restored).unwrap();
-            assert_eq!(again.node(0).unwrap().extra_fields.get("f"), Some(&output));
+            assert_graph_refuses_output_on_child(&crate::graph_lens::put(lens, &view, &complement));
+        }
+
+        /// Put `view` as every serialized entry point puts one, and read the
+        /// source it returns back with each node numbered as the view's node
+        /// of its column.
+        fn put_through_json(lens: &Lens, view: &WInstance, complement: &Complement) -> WInstance {
+            let protocol = panproto_schema::Protocol::default();
+            let written = panproto_inst::to_json(&lens.tgt_schema, view).unwrap();
+            let source =
+                crate::gate::put_serialized(lens, &protocol, &protocol, &written, complement)
+                    .unwrap();
+            let read =
+                panproto_inst::parse_json(&lens.src_schema, &protocol, &view.schema_root, &source)
+                    .unwrap();
+            let mut ids = HashMap::from([(read.root, view.root)]);
+            for (_, child, edge) in &read.arcs {
+                let (_, id, _) = view
+                    .arcs
+                    .iter()
+                    .find(|(_, _, column)| column.name == edge.name)
+                    .unwrap();
+                ids.insert(*child, *id);
+            }
+            let nodes = read
+                .nodes
+                .values()
+                .map(|node| {
+                    let mut node = node.clone();
+                    node.id = ids[&node.id];
+                    (node.id, node)
+                })
+                .collect();
+            let arcs = read
+                .arcs
+                .iter()
+                .map(|(parent, child, edge)| (ids[parent], ids[child], edge.clone()))
+                .collect();
+            WInstance::new(nodes, arcs, Vec::new(), view.root, read.schema_root)
+        }
+
+        /// A graph view holds no field on a child: get of any source shows
+        /// the output `f` among the root's fields, so the gate refuses the
+        /// view that moved it onto the child.
+        fn assert_graph_refuses_output_on_child(result: &Result<GInstance, LensError>) {
+            assert!(
+                matches!(
+                    result,
+                    Err(LensError::PutDomain(error))
+                        if matches!(
+                            error.as_ref(),
+                            PutDomainError::TransformNotInvertible { elem: ViewRef::Node(0), field }
+                                if field == "f"
+                        )
+                ),
+                "{result:?}"
+            );
         }
 
         #[test]
@@ -5056,9 +5325,11 @@ mod tests {
                 .f
                 .map_or_else(|| view.nodes[&0].extra_fields["f"].clone(), Value::Int);
             // A serialized view shows the output on `f`'s child, shadowing that
-            // child's own value, so the child takes the shown output; in memory
-            // the child keeps its source value.
-            let expected_f_child = |source_child: &Node| {
+            // child's own value. Tree get records the child, so put of the
+            // view written as JSON gives it back; in memory, and in a graph,
+            // no source's get shows the output on the child.
+            let expected_f_child = |source_child: &Node| source_child.value.clone();
+            let expected_graph_f_child = |source_child: &Node| {
                 if edit.serialized {
                     Some(FieldPresence::Present(shown.clone()))
                 } else {
@@ -5074,7 +5345,14 @@ mod tests {
             let tree_result = put(lens, &view, &complement);
             if let Some(expected_g) = &expected_g {
                 assert_eq!(check_put_domain(lens, &view, &complement), Ok(()));
-                let restored = tree_result.unwrap();
+                let restored = if edit.serialized {
+                    // In memory, get of no source shows the output on the
+                    // child; written as JSON, it is the view get shows.
+                    assert!(matches!(tree_result, Err(LensError::PutDomain(_))));
+                    put_through_json(lens, &view, &complement)
+                } else {
+                    tree_result.unwrap()
+                };
                 assert_eq!(restored_g(&restored.nodes[&2]).as_ref(), Some(expected_g));
                 assert!(node_equiv(&restored.nodes[&0], &source.nodes[&0]));
                 assert_eq!(
@@ -5104,7 +5382,9 @@ mod tests {
             *view.node_mut(1).unwrap() = f_child;
             *view.node_mut(2).unwrap() = g_child;
             let graph_result = crate::graph_lens::put(lens, &view, &complement);
-            if let Some(expected_g) = &expected_g {
+            if edit.serialized && expected_g.is_some() {
+                assert_graph_refuses_output_on_child(&graph_result);
+            } else if let Some(expected_g) = &expected_g {
                 assert_eq!(
                     crate::graph_lens::check_put_domain(lens, &view, &complement),
                     Ok(())
@@ -5120,7 +5400,7 @@ mod tests {
                 ));
                 assert_eq!(
                     restored.node(1).unwrap().value,
-                    expected_f_child(source.node(1).unwrap())
+                    expected_graph_f_child(source.node(1).unwrap())
                 );
                 let (again, _) = crate::graph_lens::get(lens, &restored).unwrap();
                 assert_eq!(again.node(0).unwrap().extra_fields.get("f"), Some(&shown));

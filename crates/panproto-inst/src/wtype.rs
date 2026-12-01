@@ -1383,10 +1383,10 @@ fn failing_predicates(
         {
             continue;
         }
-        let ctx = TransformContext::bound(
+        let ctx = TransformContext::bound_tree(
             Some(plan.source()),
             children,
-            InstanceRef::Tree(instance, id),
+            id,
             &plan.demand(&node.anchor),
         );
         if !plan.passes_predicate(&node.anchor, &ctx, &node.extra_fields)? {
@@ -1423,10 +1423,10 @@ pub fn tree_survival_verdicts(
         {
             continue;
         }
-        let ctx = TransformContext::bound(
+        let ctx = TransformContext::bound_tree(
             Some(plan.source()),
             &children,
-            InstanceRef::Tree(instance, id),
+            id,
             &plan.demand(&node.anchor),
         );
         verdicts.insert(
@@ -1608,127 +1608,259 @@ fn refuse_merged_fields(
     }
 }
 
-/// A value the transforms of a node write onto one of its children: the
-/// attribute is the child's own value, so the rewritten value is too.
+/// A field of a tree node that one child of the node holds, as a run of the
+/// node's value transforms leaves it: the coordinate `(parent, key)`, with
+/// the child whose column the key names.
 #[derive(Clone, Debug)]
-pub struct ChildWrite {
-    /// The node whose transforms write the child.
+pub struct ChildField<'p> {
+    /// The node whose transforms ran.
     pub parent: u32,
-    /// The key the transforms rewrite, which names the child's column.
+    /// The key, which names the child's column.
     pub key: String,
-    /// The value written.
-    pub value: Value,
-    /// The `ApplyExpr` operations that ran on the key from the one that read
-    /// the child's value on, in order; the last one's result is `value`,
-    /// before any coercion to a declared column.
-    pub rewrites: Vec<FieldTransform>,
+    /// The child.
+    pub child: u32,
+    /// What the run made of the field.
+    pub result: ChildFieldResult,
+    /// The operations that made a [`Written`](ChildFieldResult::Written) or
+    /// [`OnParent`](ChildFieldResult::OnParent) result out of the child's
+    /// value, in order, from the one that read it on: every `ApplyExpr` on
+    /// the key and, in a run of [`TreeRuns`], every `ComputeField` with an
+    /// inverse that computes the key from its own value. Empty when the
+    /// result is not made of the child's value.
+    pub rewrites: Vec<&'p FieldTransform>,
+    /// In a run of [`TreeRuns`], every operation with an inverse that ran on
+    /// the key, in order, whether or not the result is made of the child's
+    /// value.
+    pub inverted: Vec<&'p FieldTransform>,
 }
 
-/// Take off `node` the values its transforms rewrote from a child scalar
-/// (`on_child`, the keys [`RestrictPlan::transform`] reports), each with the
-/// id of the one child of `parent` whose column the key names and whose
-/// value is a present scalar. Such an attribute lives on that child, not in
-/// the parent's fields, so the computed value is written there
-/// ([`write_back_to_children`]) and the node keeps no second value for it.
-/// A key whose child holds no scalar stays a field of the node.
+/// What a run of a node's value transforms makes of a field one of the
+/// node's children holds.
+#[derive(Clone, Debug)]
+pub enum ChildFieldResult {
+    /// The value is written onto the child, which holds a scalar.
+    Written(Value),
+    /// The value is left among the node's own fields, where it shadows the
+    /// child.
+    OnParent(Value),
+    /// Neither: the result was renamed or dropped, and the child alone shows
+    /// the field.
+    Passed,
+}
+
+/// Take off `node`, a node the value transforms of `parent` have run on, the
+/// values they rewrote from a child scalar, and report what they made of
+/// each field that an `ApplyExpr` ran on and one child holds.
 ///
-/// [`RestrictPlan::transform`]: crate::restrict_plan::RestrictPlan
-fn take_child_writes(
+/// A value rewritten from a child whose column the key names and whose value
+/// is a present scalar lives on that child, not in the parent's fields, so
+/// it is written there ([`write_back_to_children`]) and the node keeps no
+/// second value for it. A key whose child holds no scalar stays a field of
+/// the node.
+fn take_child_fields<'p>(
     node: &mut Node,
     children: &TreeChildren<'_>,
     parent: u32,
-    on_child: BTreeMap<String, Vec<FieldTransform>>,
-) -> Vec<(u32, ChildWrite)> {
-    if on_child.is_empty() {
+    track: KeyTrack<'p>,
+) -> Vec<ChildField<'p>> {
+    let KeyTrack {
+        on_child,
+        mut rewrites,
+        rewritten: mut keys,
+        mut inverted,
+        ..
+    } = track;
+    keys.extend(rewrites.keys().cloned());
+    keys.extend(inverted.keys().cloned());
+    if keys.is_empty() {
         return Vec::new();
     }
     let candidates = children.children_of(parent);
-    let mut writes = Vec::with_capacity(on_child.len());
-    for (key, rewrites) in on_child {
+    let mut fields = Vec::with_capacity(keys.len());
+    for key in keys {
         let mut named = candidates.iter().filter(|child| child.column() == key);
         let (Some(child), None) = (named.next(), named.next()) else {
             continue;
         };
-        if !matches!(
+        let scalar = matches!(
             children.presence(child.target),
             Some(crate::value::FieldPresence::Present(_))
-        ) {
-            continue;
-        }
-        if let Some(value) = node.extra_fields.remove(&key) {
-            writes.push((
-                child.target,
-                ChildWrite {
-                    parent,
-                    key,
-                    value,
-                    rewrites,
-                },
-            ));
-        }
+        );
+        let rewrites = rewrites.remove(&key).unwrap_or_default();
+        let result = match node.extra_fields.get(&key).cloned() {
+            None => ChildFieldResult::Passed,
+            Some(value) if scalar && on_child.contains(&key) => {
+                node.extra_fields.remove(&key);
+                ChildFieldResult::Written(value)
+            }
+            Some(value) => ChildFieldResult::OnParent(value),
+        };
+        fields.push(ChildField {
+            parent,
+            child: child.target,
+            result,
+            rewrites,
+            inverted: inverted.remove(&key).unwrap_or_default(),
+            key,
+        });
     }
-    writes
+    fields
 }
 
 /// Write each computed attribute value onto its child, when that child is
 /// in the view. A child the restrict dropped takes nothing: its value is
 /// gone from the view with it.
-fn write_back_to_children(nodes: &mut HashMap<u32, Node>, writes: Vec<(u32, ChildWrite)>) {
-    for (child, write) in writes {
-        if let Some(node) = nodes.get_mut(&child) {
-            node.value = Some(crate::value::FieldPresence::Present(write.value));
+fn write_back_to_children(nodes: &mut HashMap<u32, Node>, fields: &[ChildField<'_>]) {
+    for field in fields {
+        if let ChildFieldResult::Written(value) = &field.result
+            && let Some(node) = nodes.get_mut(&field.child)
+        {
+            node.value = Some(crate::value::FieldPresence::Present(value.clone()));
         }
     }
 }
 
 /// The node `id` of `instance` as the plan's transforms leave it, under its
-/// target anchor, with the writes they make onto its children.
-fn transformed_tree_node(
+/// target anchor, with what they made of the fields its children hold.
+fn transformed_tree_node<'p>(
     instance: &WInstance,
-    plan: &crate::restrict_plan::RestrictPlan,
+    plan: &'p crate::restrict_plan::RestrictPlan,
     children: &TreeChildren<'_>,
     id: u32,
-) -> Result<(Node, Vec<(u32, ChildWrite)>), RestrictError> {
+) -> Result<(Node, Vec<ChildField<'p>>), RestrictError> {
     let source = &instance.nodes[&id];
     let mut node = source.clone();
     node.anchor.clone_from(plan.target_anchor(&source.anchor));
-    if plan.migration().value_transforms(&source.anchor).is_empty() {
+    if plan.program(&source.anchor).is_empty() {
         return Ok((node, Vec::new()));
     }
-    let ctx = TransformContext::bound(
+    let ctx = TransformContext::bound_tree(
         Some(plan.source()),
         children,
-        InstanceRef::Tree(instance, id),
+        id,
         &plan.demand(&source.anchor),
     );
-    let on_child = plan.transform(&mut node, &source.anchor, &ctx, false)?;
-    let writes = take_child_writes(&mut node, children, id, on_child);
-    Ok((node, writes))
+    let mut track = KeyTrack::default();
+    plan.transform_tracked(&mut node, &source.anchor, &ctx, false, &mut track, None)?;
+    let fields = take_child_fields(&mut node, children, id, track);
+    Ok((node, fields))
 }
 
-/// The writes that restricting `instance` along `plan` makes onto the
-/// children of the nodes `parents` names, by the child written. A node of
-/// `parents` that `instance` does not hold writes none.
-///
-/// # Errors
-///
-/// The refusal of the first of `parents`, in ascending order, whose
-/// transforms refuse, located at that node.
-pub fn tree_child_writes(
-    instance: &WInstance,
-    plan: &crate::restrict_plan::RestrictPlan,
-    parents: &BTreeSet<u32>,
-) -> Result<BTreeMap<u32, ChildWrite>, RestrictError> {
-    let children = TreeChildren::new(instance);
-    let mut writes = BTreeMap::new();
-    for &id in parents {
-        if instance.nodes.contains_key(&id) {
-            let (_, written) = transformed_tree_node(instance, plan, &children, id)
-                .map_err(|error| error.at(0, id, 0))?;
-            writes.extend(written);
+/// Runs of the value transforms of a tree's nodes, with the tree's arcs
+/// indexed once for all of them.
+pub struct TreeRuns<'t, 'p> {
+    plan: &'p crate::restrict_plan::RestrictPlan,
+    children: TreeChildren<'t>,
+    outside: Option<&'t crate::element_ops::OutsideTree<'t>>,
+}
+
+/// One run of a node's value transforms.
+#[derive(Debug, Default)]
+pub struct NodeRun<'p> {
+    /// The operations that executed, in order, as
+    /// [`apply_field_transforms_traced`] reports them.
+    pub operations: Vec<FieldTransform>,
+    /// The node's fields as the transforms left them, before the coercion to
+    /// declared columns and with the values taken from children in place.
+    pub fields: HashMap<String, Value>,
+    /// The node's own value as the transforms left it.
+    pub value: Option<crate::value::FieldPresence>,
+    /// The node's fields in the view.
+    pub shown: HashMap<String, Value>,
+    /// What the run made of each field that one child holds and that an
+    /// `ApplyExpr` ran on, or a `ComputeField` with an inverse computed from
+    /// its own value, in ascending key.
+    pub child_fields: Vec<ChildField<'p>>,
+    /// The keys on which an `ApplyExpr` did not evaluate.
+    pub failing: BTreeSet<String>,
+    /// Why the run ended before its last operation, if it did.
+    pub error: Option<RestrictError>,
+}
+
+impl<'t, 'p> TreeRuns<'t, 'p> {
+    /// The runs of `plan`'s transforms on the nodes of `instance`.
+    #[must_use]
+    pub fn new(instance: &'t WInstance, plan: &'p crate::restrict_plan::RestrictPlan) -> Self {
+        Self {
+            plan,
+            children: TreeChildren::new(instance),
+            outside: None,
         }
     }
-    Ok(writes)
+
+    /// The runs of `plan`'s transforms on the nodes of `instance`, a subtree
+    /// of `outside`, with the graph builtins reading `outside` where they
+    /// name a node `instance` does not hold, and the arcs out of it.
+    #[must_use]
+    pub fn with_outside(
+        instance: &'t WInstance,
+        outside: &'t crate::element_ops::OutsideTree<'t>,
+        plan: &'p crate::restrict_plan::RestrictPlan,
+    ) -> Self {
+        Self {
+            outside: Some(outside),
+            ..Self::new(instance, plan)
+        }
+    }
+
+    /// The run of the transforms of node `id` (no operation for a node the
+    /// tree does not hold), without regard to whether the node survives.
+    ///
+    /// An `ApplyExpr` that does not evaluate on a value a child holds is
+    /// listed in [`NodeRun::failing`], counts as having run and leaves the
+    /// value as it is. Any other operation that fails ends the run with its
+    /// error, located at the node, and the rest of the result is what the
+    /// run left so far.
+    #[must_use]
+    pub fn run(&self, id: u32) -> NodeRun<'p> {
+        let instance = self.children.tree();
+        let Some(source) = instance.nodes.get(&id) else {
+            return NodeRun::default();
+        };
+        if self.plan.program(&source.anchor).is_empty() {
+            return NodeRun {
+                fields: source.extra_fields.clone(),
+                value: source.value.clone(),
+                shown: source.extra_fields.clone(),
+                ..NodeRun::default()
+            };
+        }
+        let mut node = source.clone();
+        node.anchor
+            .clone_from(self.plan.target_anchor(&source.anchor));
+        let mut ctx = TransformContext::bound_tree(
+            Some(self.plan.source()),
+            &self.children,
+            id,
+            &self.plan.demand(&source.anchor),
+        );
+        ctx.outside = self.outside;
+        let mut track = KeyTrack {
+            failing: Some(BTreeSet::new()),
+            ..KeyTrack::default()
+        };
+        let mut ran = TransformTrace::default();
+        let outcome = self.plan.transform_tracked(
+            &mut node,
+            &source.anchor,
+            &ctx,
+            false,
+            &mut track,
+            Some(&mut ran),
+        );
+        let failing = track.failing.take().unwrap_or_default();
+        let fields = ran.fields.unwrap_or_else(|| node.extra_fields.clone());
+        let child_fields = take_child_fields(&mut node, &self.children, id, track);
+        NodeRun {
+            operations: ran.operations,
+            fields,
+            value: node.value,
+            shown: node.extra_fields,
+            child_fields,
+            failing,
+            error: outcome.err().map(|error| error.at(0, id, 0)),
+        }
+    }
 }
 
 /// The path joining a surviving node to its nearest surviving ancestor
@@ -1815,6 +1947,20 @@ pub fn wtype_restrict_with_plan(
     instance: &WInstance,
     plan: &crate::restrict_plan::RestrictPlan,
 ) -> Result<(WInstance, TreeSynthesis), RestrictError> {
+    wtype_restrict_with_child_fields(instance, plan).map(|(view, synthesis, _)| (view, synthesis))
+}
+
+/// [`wtype_restrict_with_plan`], with what the transforms of each surviving
+/// node made of the fields that an `ApplyExpr` ran on and one child of the
+/// node holds, in ascending node id and key.
+///
+/// # Errors
+///
+/// As [`wtype_restrict_with_plan`].
+pub fn wtype_restrict_with_child_fields<'p>(
+    instance: &WInstance,
+    plan: &'p crate::restrict_plan::RestrictPlan,
+) -> Result<(WInstance, TreeSynthesis, Vec<ChildField<'p>>), RestrictError> {
     use crate::view_ref::SynthKey;
 
     let migration = plan.migration();
@@ -1851,13 +1997,13 @@ pub fn wtype_restrict_with_plan(
 
     // The surviving nodes, re-anchored and transformed, in ascending id.
     let mut new_nodes: HashMap<u32, Node> = HashMap::with_capacity(surviving.len());
-    let mut child_writes = Vec::new();
+    let mut child_fields = Vec::new();
     for &id in &surviving {
-        let (node, writes) = transformed_tree_node(instance, plan, &children, id)?;
-        child_writes.extend(writes);
+        let (node, fields) = transformed_tree_node(instance, plan, &children, id)?;
+        child_fields.extend(fields);
         new_nodes.insert(id, node);
     }
-    write_back_to_children(&mut new_nodes, child_writes);
+    write_back_to_children(&mut new_nodes, &child_fields);
     let mut synthesized_keys = BTreeMap::new();
     for (key, anchor) in &synthesized_anchors {
         let id = synthesized_ids[key];
@@ -1899,6 +2045,7 @@ pub fn wtype_restrict_with_plan(
             id_floor,
             synthesized_keys,
         },
+        child_fields,
     ))
 }
 
@@ -2131,15 +2278,34 @@ pub fn apply_field_transforms_traced(
 /// and a rename itself writes its new key. The empty track (`KeyTrack::default()`) is that of a run
 /// that touched no key.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct KeyTrack {
+pub(crate) struct KeyTrack<'t> {
     /// The keys a transform wrote.
     pub(crate) written: BTreeSet<String>,
     /// The written keys whose value an `ApplyExpr` read from a child the
     /// key names, not from the node's own fields: the attribute lives on
     /// that child, so the engine writes the result back there rather than
-    /// leave it as a second value for the field on the node. Each has the
-    /// rewrites that ran on it, from the one that read the child on.
-    pub(crate) on_child: BTreeMap<String, Vec<FieldTransform>>,
+    /// leave it as a second value for the field on the node.
+    pub(crate) on_child: BTreeSet<String>,
+    /// The operations that made the value of a key out of the value of the
+    /// child the key names, in order, while it is still under that key.
+    pub(crate) rewrites: BTreeMap<String, Vec<&'t FieldTransform>>,
+    /// Every key an `ApplyExpr` ran on.
+    pub(crate) rewritten: BTreeSet<String>,
+    /// In a run that passes over failures, every operation with an inverse
+    /// that ran on a key, in order.
+    pub(crate) inverted: BTreeMap<String, Vec<&'t FieldTransform>>,
+    /// The keys on which an `ApplyExpr` of a value a child holds did not
+    /// evaluate, when the run passes over such an operation; `None` when the
+    /// operation's error ends the run.
+    pub(crate) failing: Option<BTreeSet<String>>,
+}
+
+/// What a traced run records: the operations that executed, in order, and
+/// the fields they left, before any coercion to declared columns.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TransformTrace {
+    pub(crate) operations: Vec<FieldTransform>,
+    pub(crate) fields: Option<HashMap<String, Value>>,
 }
 
 /// A key's state taken off a [`KeyTrack`] when its value moves: whether a
@@ -2149,11 +2315,11 @@ pub(crate) struct KeyState {
     written: bool,
 }
 
-impl KeyTrack {
+impl<'t> KeyTrack<'t> {
     /// Take the state of `key`, whose value is leaving it: afterwards the
     /// key is unwritten.
     pub(crate) fn take(&mut self, key: &str) -> KeyState {
-        self.on_child.remove(key);
+        self.forget_child(key);
         KeyState {
             written: self.written.remove(key),
         }
@@ -2162,7 +2328,7 @@ impl KeyTrack {
     /// Put a taken state on `to`, whose value is now the one the state was
     /// taken with, replacing what `to` held.
     pub(crate) fn put(&mut self, to: &str, state: KeyState) {
-        self.on_child.remove(to);
+        self.forget_child(to);
         if state.written {
             self.written.insert(to.to_owned());
         } else {
@@ -2179,52 +2345,151 @@ impl KeyTrack {
     /// The key was removed.
     pub(crate) fn removed(&mut self, key: &str) {
         self.written.remove(key);
+        self.forget_child(key);
+    }
+
+    /// Note `operation`, which ran on `key`, when it has an inverse and the
+    /// run passes over failures.
+    fn ran_with_inverse(&mut self, key: &str, operation: &'t FieldTransform) {
+        let inverse = matches!(
+            operation,
+            FieldTransform::ApplyExpr {
+                inverse: Some(_),
+                ..
+            } | FieldTransform::ComputeField {
+                inverse: Some(_),
+                ..
+            }
+        );
+        if inverse && self.failing.is_some() {
+            self.inverted
+                .entry(key.to_owned())
+                .or_default()
+                .push(operation);
+        }
+    }
+
+    /// The value under `key` is no longer made of the value of a child.
+    fn forget_child(&mut self, key: &str) {
         self.on_child.remove(key);
+        self.rewrites.remove(key);
     }
 
     /// The key was written: with a fresh value, or changed in place. The
     /// value is the node's own field from here on.
     fn wrote(&mut self, key: &str) {
         self.written.insert(key.to_owned());
-        self.on_child.remove(key);
+        self.forget_child(key);
+    }
+
+    /// The key was written by `computation`, with a value that becomes the
+    /// node's own field. `reads` is the one name the expression reads, when
+    /// it has an inverse and reads one name, and `from_child` says that the
+    /// node had no field of that name. A computation of a key from its own
+    /// value keeps what its value was made of.
+    fn computed(
+        &mut self,
+        key: &str,
+        computation: &'t FieldTransform,
+        reads: Option<&str>,
+        from_child: bool,
+    ) {
+        let mut rewrites = self.rewrites.remove(key);
+        self.wrote(key);
+        self.ran_with_inverse(key, computation);
+        if reads != Some(key) {
+            return;
+        }
+        if from_child {
+            rewrites = Some(Vec::new());
+        }
+        if let Some(mut rewrites) = rewrites {
+            rewrites.push(computation);
+            self.rewrites.insert(key.to_owned(), rewrites);
+        }
     }
 
     /// The key was rewritten in place by `rewrite`, an expression over its
     /// own value, which `from_child` says was read from the child the key
     /// names. A key already living on its child stays there.
-    fn rewrote(&mut self, key: &str, rewrite: &FieldTransform, from_child: bool) {
+    fn rewrote(&mut self, key: &str, rewrite: &'t FieldTransform, from_child: bool) {
         self.written.insert(key.to_owned());
+        self.rewritten.insert(key.to_owned());
+        self.ran_with_inverse(key, rewrite);
         if from_child {
-            self.on_child.insert(key.to_owned(), vec![rewrite.clone()]);
-        } else if let Some(rewrites) = self.on_child.get_mut(key) {
-            rewrites.push(rewrite.clone());
+            self.on_child.insert(key.to_owned());
+            self.rewrites.insert(key.to_owned(), vec![rewrite]);
+        } else if let Some(rewrites) = self.rewrites.get_mut(key) {
+            rewrites.push(rewrite);
         }
+    }
+
+    /// Pass over an `ApplyExpr` on `key` that failed with `error`, its
+    /// rewritten value being one a child holds: the value stays as it is and
+    /// the operation counts as having run.
+    ///
+    /// # Errors
+    ///
+    /// `error`, when the run does not pass over it: the operation does not
+    /// rewrite a value a child holds, the value could not be read, or the
+    /// run ends at the first error.
+    fn pass_over(
+        &mut self,
+        node: &mut Node,
+        key: &str,
+        rewrite: &'t FieldTransform,
+        ctx: &TransformContext<'_>,
+        error: RestrictError,
+    ) -> Result<(), RestrictError> {
+        let from_child = !node.extra_fields.contains_key(key);
+        let held = match (from_child, ctx.child_values.get(key)) {
+            (true, Some(value)) => Some(value),
+            (true, None) => return Err(error),
+            (false, _) => None,
+        };
+        let Some(failing) = self.failing.as_mut().filter(|_| {
+            (from_child || self.rewrites.contains_key(key))
+                && matches!(
+                    error,
+                    RestrictError::FieldTransformFailed { .. }
+                        | RestrictError::ValueNotExpressible { .. }
+                )
+        }) else {
+            return Err(error);
+        };
+        failing.insert(key.to_owned());
+        if let Some(value) = held {
+            node.extra_fields.insert(key.to_owned(), value.clone());
+        }
+        self.rewrote(key, rewrite, from_child);
+        Ok(())
     }
 
     /// Only the keys in `keys` were kept.
     fn kept(&mut self, keys: &HashSet<&str>) {
         self.written.retain(|k| keys.contains(k.as_str()));
-        self.on_child.retain(|k, _| keys.contains(k.as_str()));
+        self.on_child.retain(|k| keys.contains(k.as_str()));
+        self.rewrites.retain(|k, _| keys.contains(k.as_str()));
     }
 }
 
 /// [`apply_field_transforms`], recording in `track` what each transform
 /// did to the node's keys.
-pub(crate) fn apply_transforms_tracked(
+pub(crate) fn apply_transforms_tracked<'t>(
     node: &mut Node,
-    transforms: &[FieldTransform],
+    transforms: &'t [FieldTransform],
     ctx: &TransformContext<'_>,
-    track: &mut KeyTrack,
+    track: &mut KeyTrack<'t>,
 ) -> Result<(), RestrictError> {
     apply_transforms_observed(node, transforms, ctx, track, None)
 }
 
 /// Execute transforms, optionally recording the operations that actually ran.
-fn apply_transforms_observed(
+pub(crate) fn apply_transforms_observed<'t>(
     node: &mut Node,
-    transforms: &[FieldTransform],
+    transforms: &'t [FieldTransform],
     ctx: &TransformContext<'_>,
-    written_keys: &mut KeyTrack,
+    written_keys: &mut KeyTrack<'t>,
     mut trace: Option<&mut Vec<FieldTransform>>,
 ) -> Result<(), RestrictError> {
     for transform in transforms {
@@ -2261,25 +2526,20 @@ fn apply_transforms_observed(
             FieldTransform::ApplyExpr { key, expr, .. } => {
                 executed = key == "__value__"
                     && matches!(node.value, Some(crate::value::FieldPresence::Present(_)));
-                if let Some(read) = apply_expr_transform(node, key, expr, ctx)? {
-                    executed = true;
-                    written_keys.rewrote(key, transform, read == ExprRead::Child);
+                match apply_expr_transform(node, key, expr, ctx) {
+                    Ok(Some(read)) => {
+                        executed = true;
+                        written_keys.rewrote(key, transform, read == ExprRead::Child);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        written_keys.pass_over(node, key, transform, ctx, error)?;
+                        executed = true;
+                    }
                 }
             }
-            FieldTransform::ComputeField {
-                target_key, expr, ..
-            } => {
-                let env = ctx.environment(expr, &node.extra_fields)?;
-                let config = panproto_expr::EvalConfig::default();
-                let result = ctx.eval(expr, &env, &config).map_err(|source| {
-                    RestrictError::FieldTransformFailed {
-                        key: target_key.clone(),
-                        source,
-                    }
-                })?;
-                node.extra_fields
-                    .insert(target_key.clone(), expr_literal_to_value(&result));
-                written_keys.wrote(target_key);
+            FieldTransform::ComputeField { .. } => {
+                apply_compute_field(node, transform, ctx, written_keys)?;
                 executed = true;
             }
             FieldTransform::PathTransform { path, inner } => {
@@ -2331,12 +2591,50 @@ fn apply_transforms_observed(
     Ok(())
 }
 
-/// Execute the first matching case branch in the current full fiber.
-fn apply_case_observed(
+/// Apply `computation`, a `ComputeField`, recording in `written_keys` what it
+/// wrote.
+fn apply_compute_field<'t>(
     node: &mut Node,
-    branches: &[CaseBranch],
+    computation: &'t FieldTransform,
     ctx: &TransformContext<'_>,
-    written_keys: &mut KeyTrack,
+    written_keys: &mut KeyTrack<'t>,
+) -> Result<(), RestrictError> {
+    let FieldTransform::ComputeField {
+        target_key,
+        expr,
+        inverse,
+        ..
+    } = computation
+    else {
+        return Ok(());
+    };
+    let env = ctx.environment(expr, &node.extra_fields)?;
+    let config = panproto_expr::EvalConfig::default();
+    let result =
+        ctx.eval(expr, &env, &config)
+            .map_err(|source| RestrictError::FieldTransformFailed {
+                key: target_key.clone(),
+                source,
+            })?;
+    let reads = inverse
+        .is_some()
+        .then(|| panproto_expr::free_vars(expr))
+        .filter(|names| names.len() == 1)
+        .and_then(|names| names.into_iter().next());
+    let from_child =
+        !node.extra_fields.contains_key(target_key) && ctx.child_values.contains_key(target_key);
+    node.extra_fields
+        .insert(target_key.clone(), expr_literal_to_value(&result));
+    written_keys.computed(target_key, computation, reads.as_deref(), from_child);
+    Ok(())
+}
+
+/// Execute the first matching case branch in the current full fiber.
+fn apply_case_observed<'t>(
+    node: &mut Node,
+    branches: &'t [CaseBranch],
+    ctx: &TransformContext<'_>,
+    written_keys: &mut KeyTrack<'t>,
     trace: Option<&mut Vec<FieldTransform>>,
 ) -> Result<(), RestrictError> {
     // Case predicates see extra fields and schema-defined child values.
@@ -2666,6 +2964,7 @@ impl Child<'_> {
 
 /// A tree with its arcs indexed by parent, so that each node's children
 /// are found without a scan of every arc.
+#[derive(Debug)]
 pub(crate) struct TreeChildren<'a> {
     tree: &'a WInstance,
     by_parent: HashMap<u32, Vec<usize>>,
@@ -2688,6 +2987,23 @@ impl<'a> TreeChildren<'a> {
     /// The number of arcs whose parent is `id`, loops included.
     pub(crate) fn arc_count(&self, id: u32) -> usize {
         self.by_parent.get(&id).map_or(0, Vec::len)
+    }
+}
+
+impl crate::element_ops::BuiltinTree for TreeChildren<'_> {
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.tree.nodes.get(&id)
+    }
+
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &Edge)> {
+        self.by_parent.get(&id).map_or_else(Vec::new, |arcs| {
+            arcs.iter()
+                .map(|&at| {
+                    let (_, tgt, edge) = &self.tree.arcs[at];
+                    (*tgt, edge)
+                })
+                .collect()
+        })
     }
 }
 
@@ -3018,6 +3334,12 @@ pub struct TransformContext<'a> {
     repeated: BTreeSet<String>,
     /// The child names whose structural target is no tree.
     not_trees: BTreeSet<String>,
+    /// The tree around a subtree the instance is, which the graph builtins
+    /// read where they name a node the subtree does not hold.
+    outside: Option<&'a crate::element_ops::OutsideTree<'a>>,
+    /// The arcs of the tree the instance is, indexed by parent, which the
+    /// graph builtins read where it is given.
+    index: Option<&'a TreeChildren<'a>>,
 }
 
 impl Default for TransformContext<'_> {
@@ -3036,6 +3358,8 @@ impl<'a> TransformContext<'a> {
             instance: None,
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
+            outside: None,
+            index: None,
         }
     }
 
@@ -3110,7 +3434,27 @@ impl<'a> TransformContext<'a> {
             instance: Some(at),
             repeated: bindings.repeated,
             not_trees: bindings.not_trees,
+            outside: None,
+            index: None,
         }
+    }
+
+    /// A context at node `id` of the tree `children` indexes, with the
+    /// children bound under `demand` and the graph builtins reading the index.
+    pub(crate) fn bound_tree(
+        schema: Option<&Schema>,
+        children: &'a TreeChildren<'a>,
+        id: u32,
+        demand: &Demand,
+    ) -> Self {
+        let mut ctx = Self::bound(
+            schema,
+            children,
+            InstanceRef::Tree(children.tree(), id),
+            demand,
+        );
+        ctx.index = Some(children);
+        ctx
     }
 
     /// A context carrying pre-collected child values and no instance.
@@ -3121,6 +3465,8 @@ impl<'a> TransformContext<'a> {
             instance: None,
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
+            outside: None,
+            index: None,
         }
     }
 
@@ -3132,6 +3478,8 @@ impl<'a> TransformContext<'a> {
             instance: self.instance,
             repeated: BTreeSet::new(),
             not_trees: BTreeSet::new(),
+            outside: self.outside,
+            index: self.index,
         }
     }
 
@@ -3156,7 +3504,23 @@ impl<'a> TransformContext<'a> {
         use crate::instance_env::eval_with_element_ops;
         match self.instance {
             Some(InstanceRef::Tree(instance, node)) => {
-                eval_with_element_ops(expr, env, config, instance, Some(node))
+                let inner: &dyn crate::element_ops::BuiltinTree = match self.index {
+                    Some(index) => index,
+                    None => instance,
+                };
+                match self.outside {
+                    Some(outer) => crate::instance_env::eval_in_tree(
+                        expr,
+                        env,
+                        config,
+                        &crate::element_ops::Overlaid { inner, outer },
+                        node,
+                    ),
+                    None if self.index.is_some() => {
+                        crate::instance_env::eval_in_tree(expr, env, config, inner, node)
+                    }
+                    None => eval_with_element_ops(expr, env, config, instance, Some(node)),
+                }
             }
             Some(InstanceRef::Graph(instance, node)) => {
                 eval_with_element_ops(expr, env, config, instance, Some(node))
@@ -3300,14 +3664,13 @@ fn demand_env(
     };
     let mut bindings: BTreeMap<String, (String, &Value)> = BTreeMap::new();
     for (key, val) in &combined {
-        bindings.insert(key.clone(), (key.clone(), val));
-        if key != "attrs" && key != "name" && key != "$type" && key != "parents" {
-            bindings.insert(format!("attrs.{key}"), (key.clone(), val));
+        for name in names_of_field(key) {
+            bindings.insert(name, (key.clone(), val));
         }
     }
     if let Some(Value::Unknown(attrs)) = combined.get("attrs") {
         for (key, val) in attrs {
-            let qualified = format!("attrs.{key}");
+            let qualified = qualified_attrs_entry(key);
             bindings.insert(qualified.clone(), (qualified.clone(), val));
             if !combined.contains_key(key) {
                 bindings.insert(key.clone(), (qualified, val));
@@ -3387,6 +3750,464 @@ fn collect_referenced_names(
             }
             _ => {}
         }
+    }
+}
+
+/// What one operation of a value program reads and may change among the
+/// fields of the element it runs at, read off its expressions.
+///
+/// An operation's effect on the fields in [`writes`](Self::writes) (and, with
+/// [`writes_others`](Self::writes_others), on every other field) is a
+/// function of the values of the fields in [`reads`](Self::reads) (every
+/// field, with [`reads_element`](Self::reads_element)) and of nothing else at
+/// the element. With [`reads_instance`](Self::reads_instance) it also reads
+/// other elements, through a graph builtin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldFootprint {
+    /// The fields whose values the effect depends on.
+    pub reads: BTreeSet<String>,
+    /// The fields the operation may write, rename or remove.
+    pub writes: BTreeSet<String>,
+    /// Whether an expression reads `self`, every field of the element.
+    pub reads_element: bool,
+    /// Whether the operation may remove fields it does not name, as
+    /// `KeepFields` removes every field it does not keep.
+    pub writes_others: bool,
+    /// Whether an expression reads other elements of the instance.
+    pub reads_instance: bool,
+    /// What an expression reads of elements it names otherwise than as
+    /// `"self"`.
+    pub by_id: ReadsById,
+}
+
+/// What expressions read of elements they name otherwise than as `"self"`
+/// ([`FieldFootprint::by_id`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadsById {
+    /// Whether an expression reads such an element: a graph builtin applied
+    /// to another argument, or named as a value, whose arguments are not
+    /// known.
+    pub any: bool,
+    /// The nodes, named by a literal id, whose children's fields an
+    /// expression reads (`edge`, `edges` or `children` of the node).
+    pub fields_below: BTreeSet<u32>,
+    /// Whether an expression reads the children's fields of a node it names
+    /// by anything but a literal id or `"self"`, or names a graph builtin as
+    /// a value: those of any node.
+    pub fields_below_any: bool,
+}
+
+impl FieldFootprint {
+    /// What a survival predicate reads at the element it is evaluated at.
+    #[must_use]
+    pub fn of_predicate(predicate: &panproto_expr::Expr) -> Self {
+        Self::default().reading(predicate)
+    }
+
+    /// The fields of an element holding the fields `present` says it holds
+    /// that the names this operation reads bind.
+    #[must_use]
+    pub fn fields_read(&self, present: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+        self.reads
+            .iter()
+            .flat_map(|name| fields_named(name, present))
+            .collect()
+    }
+
+    fn reading(mut self, expr: &panproto_expr::Expr) -> Self {
+        for name in panproto_expr::free_vars(expr) {
+            if &*name == "self" {
+                self.reads_element = true;
+            } else {
+                self.reads.insert(name.to_string());
+            }
+        }
+        self.reads_instance |= reads_the_instance(expr);
+        let named = named_graph_builtin(expr);
+        self.by_id.any |= named;
+        self.by_id.fields_below_any |= named;
+        self.reading_by_id(expr);
+        self
+    }
+
+    /// Add what `expr` reads of elements it names otherwise than as
+    /// `"self"`.
+    fn reading_by_id(&mut self, expr: &panproto_expr::Expr) {
+        use panproto_expr::{BuiltinOp, Expr, Literal};
+        match expr {
+            Expr::Var(_) | Expr::Lit(_) => {}
+            Expr::Lam(_, body) | Expr::Field(body, _) => self.reading_by_id(body),
+            Expr::App(left, right) | Expr::Index(left, right) => {
+                self.reading_by_id(left);
+                self.reading_by_id(right);
+            }
+            Expr::Record(fields) => {
+                for (_, value) in fields {
+                    self.reading_by_id(value);
+                }
+            }
+            Expr::List(items) => {
+                for item in items {
+                    self.reading_by_id(item);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.reading_by_id(scrutinee);
+                for (_, body) in arms {
+                    self.reading_by_id(body);
+                }
+            }
+            Expr::Let { value, body, .. } => {
+                self.reading_by_id(value);
+                self.reading_by_id(body);
+            }
+            Expr::Builtin(op, arguments) => {
+                let at = arguments.first();
+                let elsewhere = crate::instance_env::is_graph_builtin(*op)
+                    && !matches!(at, Some(Expr::Lit(Literal::Str(name))) if name == "self");
+                if elsewhere {
+                    self.by_id.any = true;
+                    if matches!(op, BuiltinOp::Edge | BuiltinOp::Edges | BuiltinOp::Children) {
+                        let id = match at {
+                            Some(Expr::Lit(Literal::Int(id))) => u32::try_from(*id).ok(),
+                            _ => None,
+                        };
+                        match id {
+                            Some(id) => {
+                                self.by_id.fields_below.insert(id);
+                            }
+                            None => self.by_id.fields_below_any = true,
+                        }
+                    }
+                }
+                for argument in arguments {
+                    self.reading_by_id(argument);
+                }
+            }
+        }
+    }
+
+    fn with(mut self, other: Self) -> Self {
+        self.reads.extend(other.reads);
+        self.writes.extend(other.writes);
+        self.reads_element |= other.reads_element;
+        self.writes_others |= other.writes_others;
+        self.reads_instance |= other.reads_instance;
+        self.by_id.any |= other.by_id.any;
+        self.by_id.fields_below.extend(other.by_id.fields_below);
+        self.by_id.fields_below_any |= other.by_id.fields_below_any;
+        self
+    }
+}
+
+impl FieldTransform {
+    /// What the operation reads and may change at the element it runs at.
+    ///
+    /// The names read are the free variables of its expressions (an
+    /// inverse is not run forward and reads nothing here), with the key an
+    /// `ApplyExpr` binds, the field a rename moves, and the field whose
+    /// presence decides whether `AddField` writes. A `Case` reads what its
+    /// predicates and branches read and writes what its branches write. A
+    /// `PathTransform` below the element's own fields reads and writes the
+    /// field its path starts at.
+    #[must_use]
+    pub fn footprint(&self) -> FieldFootprint {
+        let named = |reads: &[&String], writes: &[&String]| FieldFootprint {
+            reads: reads.iter().map(|name| (*name).clone()).collect(),
+            writes: writes.iter().map(|name| (*name).clone()).collect(),
+            ..FieldFootprint::default()
+        };
+        match self {
+            Self::RenameField { old_key, new_key } => named(&[old_key], &[old_key, new_key]),
+            Self::DropField { key } => named(&[], &[key]),
+            Self::AddField { key, .. } => named(&[key], &[key]),
+            Self::KeepFields { .. } => FieldFootprint {
+                writes_others: true,
+                ..FieldFootprint::default()
+            },
+            Self::ApplyExpr { key, expr, .. } => named(&[key], &[key]).reading(expr),
+            Self::ComputeField {
+                target_key, expr, ..
+            } => named(&[], &[target_key]).reading(expr),
+            Self::PathTransform { path, inner } => path.first().map_or_else(
+                || inner.footprint(),
+                |field| {
+                    let inner = inner.footprint();
+                    FieldFootprint {
+                        reads_instance: inner.reads_instance,
+                        by_id: inner.by_id,
+                        ..named(&[field], &[field])
+                    }
+                },
+            ),
+            Self::Case { branches } => {
+                branches
+                    .iter()
+                    .fold(FieldFootprint::default(), |all, branch| {
+                        branch
+                            .transforms
+                            .iter()
+                            .fold(all.reading(&branch.predicate), |all, transform| {
+                                all.with(transform.footprint())
+                            })
+                    })
+            }
+            Self::MapReferences { field, .. } => named(&[field], &[field]),
+        }
+    }
+}
+
+/// Whether `expr` reads elements other than the one it runs at, through a
+/// graph builtin.
+///
+/// That is one it applies, or a free variable the evaluator resolves to one
+/// ([`panproto_expr::BuiltinOp::from_name`]), as `let f = edge in f "self"
+/// "b"` does. A builtin is a graph builtin when the instance resolver that
+/// evaluates expressions over an instance answers it.
+#[must_use]
+pub fn reads_the_instance(expr: &panproto_expr::Expr) -> bool {
+    named_graph_builtin(expr) || applies_graph_builtin(expr)
+}
+
+fn named_graph_builtin(expr: &panproto_expr::Expr) -> bool {
+    panproto_expr::free_vars(expr).iter().any(|name| {
+        panproto_expr::BuiltinOp::from_name(name).is_some_and(crate::instance_env::is_graph_builtin)
+    })
+}
+
+fn applies_graph_builtin(expr: &panproto_expr::Expr) -> bool {
+    use panproto_expr::Expr;
+    match expr {
+        Expr::Var(_) | Expr::Lit(_) => false,
+        Expr::Lam(_, body) | Expr::Field(body, _) => applies_graph_builtin(body),
+        Expr::App(left, right) | Expr::Index(left, right) => {
+            applies_graph_builtin(left) || applies_graph_builtin(right)
+        }
+        Expr::Record(fields) => fields.iter().any(|(_, value)| applies_graph_builtin(value)),
+        Expr::List(items) => items.iter().any(applies_graph_builtin),
+        Expr::Match { scrutinee, arms } => {
+            applies_graph_builtin(scrutinee)
+                || arms.iter().any(|(_, body)| applies_graph_builtin(body))
+        }
+        Expr::Let { value, body, .. } => {
+            applies_graph_builtin(value) || applies_graph_builtin(body)
+        }
+        Expr::Builtin(op, arguments) => {
+            crate::instance_env::is_graph_builtin(*op)
+                || arguments.iter().any(applies_graph_builtin)
+        }
+    }
+}
+
+/// The field names the qualified alias leaves out: a field of one of these
+/// names is bound under its own name alone.
+const UNQUALIFIED: [&str; 4] = ["attrs", "name", "$type", "parents"];
+
+/// The names an expression reads an element's field `key` under: its own,
+/// and `attrs.{key}` unless `key` is one of [`UNQUALIFIED`].
+fn names_of_field(key: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(key.to_owned())
+        .chain((!UNQUALIFIED.contains(&key)).then(|| format!("attrs.{key}")))
+}
+
+/// The qualified name an expression reads the entry `key` of the record an
+/// element's field `attrs` holds under; it reads the entry under `key` too
+/// where the element holds no field `key`.
+fn qualified_attrs_entry(key: &str) -> String {
+    format!("attrs.{key}")
+}
+
+/// The fields of an element that a free variable `name` of an expression
+/// binds.
+///
+/// The element holds the fields (and children) `present` says it holds.
+/// This is the inverse of the rules by which every binding of an
+/// expression's environment is built ([`build_env_from_extra_fields`] and
+/// the transform contexts). A name binds the field of that name, the field it qualifies
+/// under `attrs.`, and the field `attrs` itself, whose entries are bound
+/// under their qualified names and under their own where no field has it.
+#[must_use]
+pub fn fields_named(name: &str, present: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    if present(name) {
+        fields.insert(name.to_owned());
+    }
+    let qualified = name.strip_prefix("attrs.");
+    if let Some(key) = qualified
+        && present(key)
+        && names_of_field(key).any(|bound| bound == name)
+    {
+        fields.insert(key.to_owned());
+    }
+    if present("attrs") && (qualified.is_some() || !present(name)) && name != "attrs" {
+        fields.insert("attrs".to_owned());
+    }
+    fields
+}
+
+#[cfg(test)]
+mod footprint_routes {
+    //! Every route by which an expression of a program reads the element it
+    //! runs at, and what the footprint makes of it.
+
+    use std::sync::Arc;
+
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+
+    use super::{CaseBranch, FieldFootprint, FieldTransform};
+
+    fn var(name: &str) -> Expr {
+        Expr::Var(Arc::from(name))
+    }
+
+    fn is_one(expr: Expr) -> Expr {
+        Expr::Builtin(BuiltinOp::Eq, vec![expr, Expr::Lit(Literal::Int(1))])
+    }
+
+    /// The footprint of a guard reading `predicate` that rewrites `a`.
+    fn guarded(predicate: Expr) -> FieldFootprint {
+        FieldTransform::Case {
+            branches: vec![CaseBranch {
+                predicate,
+                transforms: vec![FieldTransform::ApplyExpr {
+                    key: "a".into(),
+                    expr: var("a"),
+                    inverse: Some(var("a")),
+                    coercion_class: panproto_gat::CoercionClass::Iso,
+                }],
+            }],
+        }
+        .footprint()
+    }
+
+    /// The fields `footprint` reads at an element holding `fields`.
+    fn read(footprint: &FieldFootprint, fields: &[&str]) -> Vec<String> {
+        footprint
+            .fields_read(&|name| fields.contains(&name))
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn a_name_reads_the_field_of_that_name() {
+        let footprint = guarded(is_one(var("b")));
+        assert_eq!(read(&footprint, &["a", "b", "c"]), ["a", "b"]);
+        assert!(footprint.writes.contains("a"));
+        assert!(!footprint.reads_instance && !footprint.reads_element);
+    }
+
+    #[test]
+    fn a_qualified_name_reads_the_field_it_qualifies() {
+        let footprint = guarded(is_one(var("attrs.b")));
+        assert_eq!(read(&footprint, &["a", "b"]), ["a", "b"]);
+        assert_eq!(read(&footprint, &["a", "attrs"]), ["a", "attrs"]);
+    }
+
+    #[test]
+    fn a_name_may_read_an_entry_of_the_attrs_field() {
+        let footprint = guarded(is_one(var("level")));
+        assert_eq!(read(&footprint, &["a", "level"]), ["a", "level"]);
+        assert_eq!(read(&footprint, &["a", "attrs"]), ["a", "attrs"]);
+    }
+
+    #[test]
+    fn a_name_reserved_from_qualification_reads_only_itself_qualified() {
+        let footprint = guarded(is_one(var("attrs.name")));
+        assert_eq!(read(&footprint, &["a", "name"]), ["a"]);
+        assert_eq!(read(&footprint, &["a", "name", "attrs"]), ["a", "attrs"]);
+    }
+
+    #[test]
+    fn self_reads_the_whole_element() {
+        assert!(guarded(is_one(var("self"))).reads_element);
+        assert!(guarded(is_one(Expr::Field(Box::new(var("self")), Arc::from("b")))).reads_element);
+    }
+
+    #[test]
+    fn a_projection_reads_the_field_it_projects_from() {
+        let footprint = guarded(is_one(Expr::Field(Box::new(var("r")), Arc::from("b"))));
+        assert_eq!(read(&footprint, &["a", "b", "r"]), ["a", "r"]);
+        let indexed = guarded(is_one(Expr::Index(
+            Box::new(var("xs")),
+            Box::new(Expr::Lit(Literal::Int(0))),
+        )));
+        assert_eq!(read(&indexed, &["a", "xs"]), ["a", "xs"]);
+    }
+
+    #[test]
+    fn a_name_bound_in_the_expression_reads_nothing() {
+        let bound = Expr::Let {
+            name: Arc::from("x"),
+            value: Box::new(var("b")),
+            body: Box::new(is_one(var("x"))),
+        };
+        let footprint = guarded(bound);
+        assert_eq!(read(&footprint, &["a", "b", "x"]), ["a", "b"]);
+        let shadowed = Expr::Let {
+            name: Arc::from("edge"),
+            value: Box::new(Expr::Lit(Literal::Int(1))),
+            body: Box::new(is_one(var("edge"))),
+        };
+        assert!(!guarded(shadowed).reads_instance);
+    }
+
+    #[test]
+    fn a_graph_builtin_on_an_element_named_by_id_reads_by_id() {
+        let counted = |at: Expr| guarded(is_one(Expr::Builtin(BuiltinOp::EdgeCount, vec![at])));
+        assert!(counted(Expr::Lit(Literal::Int(0))).by_id.any);
+        assert!(counted(var("b")).by_id.any);
+        assert!(!counted(Expr::Lit(Literal::Str("self".into()))).by_id.any);
+        assert!(guarded(is_one(var("edge"))).by_id.any);
+        assert!(!guarded(is_one(var("b"))).by_id.any);
+        let below = |at: Expr| guarded(is_one(Expr::Builtin(BuiltinOp::Children, vec![at])));
+        assert_eq!(
+            below(Expr::Lit(Literal::Int(3))).by_id.fields_below,
+            std::collections::BTreeSet::from([3])
+        );
+        assert!(!below(Expr::Lit(Literal::Int(3))).by_id.fields_below_any);
+        assert!(below(var("b")).by_id.fields_below_any);
+        assert!(
+            !below(Expr::Lit(Literal::Str("self".into())))
+                .by_id
+                .fields_below_any
+        );
+        assert!(counted(var("b")).by_id.fields_below.is_empty());
+        assert!(!counted(var("b")).by_id.fields_below_any);
+        assert!(guarded(is_one(var("edge"))).by_id.fields_below_any);
+    }
+
+    #[test]
+    fn a_graph_builtin_applied_reads_the_instance() {
+        let anchor = Expr::Builtin(
+            BuiltinOp::Anchor,
+            vec![Expr::Lit(Literal::Str("self".into()))],
+        );
+        assert!(guarded(is_one(anchor)).reads_instance);
+    }
+
+    #[test]
+    fn a_graph_builtin_named_as_a_value_reads_the_instance() {
+        let applied = Expr::Let {
+            name: Arc::from("f"),
+            value: Box::new(var("edge")),
+            body: Box::new(is_one(Expr::App(
+                Box::new(Expr::App(
+                    Box::new(var("f")),
+                    Box::new(Expr::Lit(Literal::Str("self".into()))),
+                )),
+                Box::new(Expr::Lit(Literal::Str("b".into()))),
+            ))),
+        };
+        let footprint = guarded(applied);
+        assert!(footprint.reads_instance, "{footprint:?}");
+        assert!(guarded(is_one(var("children"))).reads_instance);
+    }
+
+    #[test]
+    fn a_survival_predicate_reads_by_the_same_routes() {
+        let footprint = FieldFootprint::of_predicate(&is_one(var("attrs.b")));
+        assert_eq!(read(&footprint, &["b"]), ["b"]);
+        assert!(FieldFootprint::of_predicate(&is_one(var("edge_count"))).reads_instance);
     }
 }
 
@@ -3560,12 +4381,10 @@ pub fn extend_env_from_extra_fields(
         let Ok(lit) = value_to_expr_literal(val) else {
             continue;
         };
-        // Bind flat key
-        env = env.extend(std::sync::Arc::from(key.as_str()), lit.clone());
-        // Also bind as attrs.key (so predicates work regardless of nesting style)
-        if key != "attrs" && key != "name" && key != "$type" && key != "parents" {
-            let qualified = format!("attrs.{key}");
-            env = env.extend(std::sync::Arc::from(qualified.as_str()), lit);
+        // The flat key, and attrs.key so predicates work regardless of
+        // nesting style.
+        for name in names_of_field(key) {
+            env = env.extend(std::sync::Arc::from(name.as_str()), lit.clone());
         }
     }
     // Also bind nested "attrs" entries as both qualified and flat
@@ -3574,7 +4393,7 @@ pub fn extend_env_from_extra_fields(
             let Ok(lit) = value_to_expr_literal(val) else {
                 continue;
             };
-            let qualified = format!("attrs.{key}");
+            let qualified = qualified_attrs_entry(key);
             env = env.extend(std::sync::Arc::from(qualified.as_str()), lit.clone());
             // Also bind as flat key if not already present
             if !fields.contains_key(key) {
@@ -4065,7 +4884,7 @@ fn wtype_extend_inner(
 
     let children = TreeChildren::new(instance);
     let mut new_nodes: HashMap<u32, Node> = HashMap::with_capacity(instance.nodes.len());
-    let mut child_writes = Vec::new();
+    let mut child_fields = Vec::new();
     let mut ids: Vec<u32> = instance.nodes.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
@@ -4082,22 +4901,23 @@ fn wtype_extend_inner(
             });
         };
         new_node.anchor = image;
-        let transforms = migration.value_transforms(&node.anchor);
+        let transforms = plan.program(&node.anchor);
         let ctx = if transforms.is_empty() {
             TransformContext::detached()
         } else {
-            TransformContext::bound(
+            TransformContext::bound_tree(
                 Some(plan.source()),
                 &children,
-                InstanceRef::Tree(instance, id),
-                &transform_demand(&transforms),
+                id,
+                &transform_demand(transforms),
             )
         };
-        let on_child = plan.transform(&mut new_node, &node.anchor, &ctx, true)?;
-        child_writes.extend(take_child_writes(&mut new_node, &children, id, on_child));
+        let mut track = KeyTrack::default();
+        plan.transform_tracked(&mut new_node, &node.anchor, &ctx, true, &mut track, None)?;
+        child_fields.extend(take_child_fields(&mut new_node, &children, id, track));
         new_nodes.insert(id, new_node);
     }
-    write_back_to_children(&mut new_nodes, child_writes);
+    write_back_to_children(&mut new_nodes, &child_fields);
 
     let mut new_arcs: Vec<(u32, u32, Edge)> = Vec::with_capacity(instance.arcs.len());
     for &(parent, child, ref edge) in &instance.arcs {

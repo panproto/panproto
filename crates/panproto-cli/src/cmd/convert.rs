@@ -79,7 +79,7 @@ pub fn cmd_convert(
     // Helper closure to convert a single record.
     let convert_one = |data_json: &serde_json::Value| -> Result<String> {
         let data_protocol = super::helpers::schema_protocol(forward_schema);
-        let output_instance = match direction {
+        let output = match direction {
             "forward" => {
                 let root_vertex = infer_root_vertex(forward_schema)?;
                 let instance = inst::parse_json(
@@ -94,15 +94,14 @@ pub fn cmd_convert(
                     .get(&instance)
                     .into_diagnostic()
                     .wrap_err("lens get (forward) failed")?;
-                view
+                inst::to_json(backward_schema, &view)
+                    .into_diagnostic()
+                    .wrap_err("failed to write the instance as JSON")?
             }
             "backward" => put_json_view(&the_lens, &data_protocol, data_json, None)?,
             _ => unreachable!(),
         };
 
-        let output = inst::to_json(backward_schema, &output_instance)
-            .into_diagnostic()
-            .wrap_err("failed to write the instance as JSON")?;
         serde_json::to_string_pretty(&output)
             .into_diagnostic()
             .wrap_err("failed to serialize output")

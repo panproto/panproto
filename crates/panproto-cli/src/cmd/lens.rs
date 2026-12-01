@@ -756,10 +756,7 @@ pub fn cmd_lens_apply(
         "backward" => {
             let complement = complement_path.map(load_complement).transpose()?;
 
-            let restored = put_json_view(&the_lens, &protocol, &data_json, complement.as_deref())?;
-            let output = inst::to_json(the_lens.src_schema(), &restored)
-                .into_diagnostic()
-                .wrap_err("failed to write the instance as JSON")?;
+            let output = put_json_view(&the_lens, &protocol, &data_json, complement.as_deref())?;
             let pretty = serde_json::to_string_pretty(&output)
                 .into_diagnostic()
                 .wrap_err("failed to serialize output")?;

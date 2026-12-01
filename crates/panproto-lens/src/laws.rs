@@ -770,6 +770,11 @@ pub fn check_get_put(lens: &Lens, instance: &WInstance) -> Result<(), LawViolati
 /// Verify strict `PutGet`, `get(put(s, v, c)) = v`, on the original view and
 /// every admitted positive view in the deterministic single-step basis.
 ///
+/// A field that a rewrite may change and that a child of its node holds is
+/// one coordinate, which get may leave among the node's own fields and a
+/// serialized view holds on the child. A view holding such a field on the
+/// child is compared by the value it shows there.
+///
 /// Success means that there was no counterexample found in that finite basis; it
 /// is not a proof over arbitrary views.
 ///

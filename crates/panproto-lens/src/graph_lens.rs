@@ -263,10 +263,36 @@ pub fn put_checked(
     if let Err(found) = check_put_domain(lens, view, complement) {
         return Err(LensError::PutDomain(Box::new(found[0].clone())));
     }
-    Ok((
-        restore(lens, view, complement).map_err(first_put_error)?,
-        status,
-    ))
+    let source = restore(lens, view, complement).map_err(first_put_error)?;
+    #[cfg(any(test, feature = "fault-injection"))]
+    let source = crate::fault::apply_graph(source);
+    check_put_get_of(lens, view, complement, &source)?;
+    Ok((source, status))
+}
+
+/// Refuse `source`, restored from `view`, unless get of it shows `view`,
+/// naming the first node and field at which it does not, as tree put does.
+/// This is the last step of graph put, so every source it returns is one
+/// whose get shows the view.
+fn check_put_get_of(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    source: &GInstance,
+) -> Result<(), LensError> {
+    use crate::lens_shape::{GraphShape, LensShape};
+    let (again, taken) = get(lens, source)?;
+    let difference = crate::lens_shape::graph_difference(
+        view,
+        &GraphShape::synth_index(view, complement),
+        &again,
+        &GraphShape::synth_index(&again, &taken),
+        None,
+    );
+    difference.map_or(Ok(()), |difference| {
+        let whole = view.nodes().keys().copied().min().unwrap_or(0);
+        Err(crate::gate::refusal(whole, difference))
+    })
 }
 
 /// Reconstruct a graph through an isomorphism without a complement.
@@ -1229,16 +1255,29 @@ fn graph_transform_trace(
             operations: Vec::new(),
             fields: HashMap::new(),
             value: node.value.clone(),
+            columns: BTreeSet::new(),
         });
     }
     let mut node = node.clone();
     let ctx =
         panproto_inst::TransformContext::for_graph(Some(&lens.src_schema), source, id, &transforms);
     let operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?;
+    let columns = source
+        .out_edges(id)
+        .iter()
+        .filter_map(|edge| source.edge(*edge))
+        .map(|edge| {
+            edge.edge
+                .name
+                .as_ref()
+                .map_or_else(|| edge.edge.tgt.to_string(), ToString::to_string)
+        })
+        .collect();
     Ok(crate::asymmetric::TransformTrace {
         operations,
         fields: node.extra_fields,
         value: node.value,
+        columns,
     })
 }
 
@@ -2529,9 +2568,35 @@ mod tests {
     use panproto_inst::identity::{ComplementShape, IdentityCarrier};
     use panproto_inst::{GInstance, GraphComplement, PutDomainError};
 
-    use super::{check_put_domain, put};
+    use super::{check_put_domain, get, put};
     use crate::LensError;
     use crate::tests::{identity_lens, three_node_schema};
+
+    /// Graph put with every candidate corrupted, its first integer moved:
+    /// the check graph put ends with refuses the source, since get of it
+    /// shows another value; unedited and uncorrupted, the source comes
+    /// back.
+    #[test]
+    fn graph_put_ends_with_its_check_under_an_injected_fault() {
+        let schema = three_node_schema();
+        let lens = identity_lens(&schema);
+        let source = GInstance::new()
+            .with_node(panproto_inst::Node::new(0, "post:body"))
+            .with_node(panproto_inst::Node::new(1, "post:body.text"))
+            .with_value(1, panproto_inst::Value::Int(3));
+        let (view, complement) = get(&lens, &source).unwrap_or_else(|error| panic!("{error}"));
+        let back = put(&lens, &view, &complement).unwrap_or_else(|error| panic!("{error}"));
+        assert!(GInstance::identical(&back, &source));
+        let corrupted =
+            crate::fault::with_graph_fault(crate::fault::faults::moved_graph_integer, || {
+                put(&lens, &view, &complement)
+            });
+        assert!(
+            matches!(&corrupted, Err(LensError::PutDomain(violation))
+                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
+            "{corrupted:?}"
+        );
+    }
 
     #[test]
     fn a_plan_compilation_failure_is_outside_the_graph_put_domain() {

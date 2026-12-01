@@ -359,7 +359,7 @@ static BUILT_PROTOCOLS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, sch
 
 /// Record `protocol` as the protocol a schema was built with, so every
 /// later operation on a schema naming it reads values under it.
-fn record_built_protocol(protocol: &schema::Protocol) {
+pub(crate) fn record_built_protocol(protocol: &schema::Protocol) {
     BUILT_PROTOCOLS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

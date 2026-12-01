@@ -270,18 +270,21 @@ pub fn load_schema_from_store(store: &dyn vcs::Store, id: vcs::ObjectId) -> Resu
         .wrap_err_with(|| format!("failed to resolve schema at {}", id.short()))
 }
 
-/// Put a JSON view back through `the_lens`.
+/// Put a JSON view back through `the_lens`, returning the source as JSON.
 ///
-/// The view is read under the lens's target schema, the schema `get` wrote
-/// it in, with `protocol`; `parse_json` numbers its nodes afresh. With a
-/// complement, [`align_view`](lens::StagedLens::align_view) first gives every
-/// node at a position `get` produced the id `get` gave it, which the
-/// complement's residue is keyed by, and a node the view adds a fresh id, and
-/// moves each computed field that `to_json` wrote as a child back among its
-/// node's fields, where `get` wrote it and where `put` reads it. Without a
-/// complement, the view is put through
-/// [`put_without_complement`](lens::StagedLens::put_without_complement), which
-/// succeeds exactly for the lenses it certifies as isomorphisms.
+/// With a complement this is
+/// [`StagedLens::put_serialized`](lens::StagedLens::put_serialized), which
+/// puts each stage as [`put_serialized`](lens::gate::put_serialized) does:
+/// the view is read under the lens's target schema with `protocol` at the
+/// root the complement records, aligned to the complement, its computed
+/// fields folded, and put, and the source is returned only once its JSON,
+/// read back, has a `get` whose JSON is the view's. Without a complement it
+/// is [`StagedLens::put_serialized_without_complement`](lens::StagedLens::put_serialized_without_complement),
+/// which succeeds exactly for the lenses whose every stage
+/// [`put_without_complement`](lens::put_without_complement) certifies as an
+/// isomorphism, with the same check. A schema of the lens is read under
+/// `protocol` where it names that protocol, and under the protocol it names
+/// otherwise.
 ///
 /// # Errors
 ///
@@ -292,19 +295,21 @@ pub fn put_json_view(
     protocol: &Protocol,
     view_json: &serde_json::Value,
     complement: Option<&[lens::Complement]>,
-) -> Result<inst::WInstance> {
-    let tgt_schema = the_lens.tgt_schema();
-    let root_vertex = infer_root_vertex(tgt_schema)?;
-    let view = inst::parse_json(tgt_schema, protocol, root_vertex.as_str(), view_json)
-        .into_diagnostic()
-        .wrap_err("failed to parse the view under the lens target schema")?;
-    complement
-        .map_or_else(
-            || the_lens.put_without_complement(&view),
-            |complement| the_lens.put(&the_lens.align_view(&view, complement)?, complement),
-        )
-        .into_diagnostic()
-        .wrap_err("lens put (backward) failed")
+) -> Result<serde_json::Value> {
+    let protocol_of = |schema: &Schema| {
+        if schema.protocol == protocol.name {
+            protocol.clone()
+        } else {
+            schema_protocol(schema)
+        }
+    };
+    let put = if let Some(complement) = complement {
+        the_lens.put_serialized(&protocol_of, view_json, complement)
+    } else {
+        let root_vertex = infer_root_vertex(the_lens.tgt_schema())?;
+        the_lens.put_serialized_without_complement(&protocol_of, root_vertex.as_str(), view_json)
+    };
+    put.into_diagnostic().wrap_err("lens put (backward) failed")
 }
 
 /// Read all *.json files from a directory, sorted by filename.
@@ -332,7 +337,7 @@ pub fn convert_single_file(
     let forward_schema = if is_forward { src_schema } else { tgt_schema };
     let backward_schema = if is_forward { tgt_schema } else { src_schema };
 
-    let output_instance = if is_forward {
+    let output = if is_forward {
         let root_vertex = infer_root_vertex(forward_schema)?;
         let instance = inst::parse_json(
             forward_schema,
@@ -346,14 +351,12 @@ pub fn convert_single_file(
             .get(&instance)
             .into_diagnostic()
             .wrap_err("lens get (forward) failed")?;
-        view
+        inst::to_json(backward_schema, &view)
+            .into_diagnostic()
+            .wrap_err("failed to write the instance as JSON")?
     } else {
         put_json_view(the_lens, &schema_protocol(forward_schema), &data_json, None)?
     };
-
-    let output = inst::to_json(backward_schema, &output_instance)
-        .into_diagnostic()
-        .wrap_err("failed to write the instance as JSON")?;
     serde_json::to_string_pretty(&output)
         .into_diagnostic()
         .wrap_err("failed to serialize output")

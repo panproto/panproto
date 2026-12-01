@@ -546,12 +546,11 @@ pub fn pp_lens_put_record(
 /// (not CBOR), as `pp_inst_to_json` writes the view; `complement` is the
 /// CBOR-encoded `Complement` from [`pp_lens_get_record`]. The view is read
 /// under the lens's target schema, rooted at the vertex the complement
-/// records for the root of the view `get` returned; aligned to the
-/// complement with `lens::align_view_to_complement`, so that each node at a
-/// position `get` produced takes back the id `get` gave it and a node the
-/// view adds takes a fresh one; its computed fields are folded back among
-/// their nodes' fields with `lens::fold_computed_children_into_fields`; and
-/// it is put with `lens::put`. On success, `out` receives the restored
+/// records for the root of the view `get` returned and put with
+/// `lens::StagedLens::put_serialized`, which aligns it to the complement,
+/// folds its computed fields back among their nodes' fields, puts it, and
+/// returns the source only once the source's JSON, read back, has a `get`
+/// whose JSON is the view's. On success, `out` receives the restored
 /// record as JSON bytes.
 ///
 /// A complement that records no view positions, a view that does not
@@ -571,27 +570,9 @@ pub fn pp_lens_put_json(
             .map_err(|e| FfiError::Serialization(e.to_string()))?;
         let lens_obj = lens_from_handle(migration)?;
         let comp = decode_staged_complement(complement.as_slice(), lens_obj.stage_count())?;
-        let root = lens::recorded_view_root(&comp).ok_or_else(|| {
-            FfiError::Operation(format!(
-                "put_json: {}",
-                lens::ViewAlignmentError::PositionsNotRecorded
-            ))
-        })?;
-        let parsed = panproto_core::inst::parse_json(
-            lens_obj.tgt_schema(),
-            &protocol_for_schema(lens_obj.tgt_schema()),
-            root,
-            &json,
-        )
-        .map_err(|e| FfiError::Operation(format!("parse_json: {e}")))?;
-        let view = lens_obj
-            .align_view(&parsed, &comp)
-            .map_err(|e| FfiError::Operation(format!("align_view: {e}")))?;
-        let restored = lens_obj
-            .put(&view, &comp)
+        let restored_json = lens_obj
+            .put_serialized(&protocol_for_schema, &json, &comp)
             .map_err(|e| FfiError::Operation(format!("put: {e}")))?;
-        let restored_json = panproto_core::inst::to_json(lens_obj.src_schema(), &restored)
-            .map_err(|e| FfiError::Operation(format!("to_json: {e}")))?;
         *out = serde_json::to_vec(&restored_json)
             .map_err(|e| FfiError::Serialization(e.to_string()))?
             .into();
@@ -1763,6 +1744,91 @@ mod tests {
         (serde_json::from_slice(&view_json).unwrap(), comp_cbor)
     }
 
+    /// A schema under `protocol` holding `text` and, with `record`, a
+    /// record `g` whose field `a` is at a union vertex.
+    fn cross_protocol_schema(protocol: &panproto_core::schema::Protocol, record: bool) -> Schema {
+        let mut builder = SchemaBuilder::new(protocol)
+            .vertex("post", "record", None::<&str>)
+            .unwrap()
+            .vertex("post.text", "string", None::<&str>)
+            .unwrap()
+            .edge("post", "post.text", "prop", Some("text"))
+            .unwrap();
+        if record {
+            builder = builder
+                .vertex("post.g", "object", None::<&str>)
+                .unwrap()
+                .edge("post", "post.g", "prop", Some("g"))
+                .unwrap()
+                .vertex("post.g.a", "union", None::<&str>)
+                .unwrap()
+                .edge("post.g", "post.g.a", "prop", Some("a"))
+                .unwrap()
+                .vertex("post.g.a.x", "string", None::<&str>)
+                .unwrap()
+                .variant("post.g.a", "post.g.a.x", Some("x"));
+        }
+        builder.entry("post").build().unwrap()
+    }
+
+    /// `pp_lens_put_json` of a lens whose source schema is read under a
+    /// protocol that holds the record `g` whole and whose target schema is
+    /// read under one that does not: the source put restores is read back
+    /// under the source schema's protocol, so the unedited view puts back.
+    #[test]
+    fn put_json_reads_the_source_back_under_the_source_schemas_protocol() {
+        let protocol = |name: &str, whole: bool| panproto_core::schema::Protocol {
+            value_kinds: if whole {
+                std::collections::BTreeMap::from([(
+                    "object".to_owned(),
+                    panproto_core::schema::ScalarKind::Any,
+                )])
+            } else {
+                std::collections::BTreeMap::new()
+            },
+            obj_kinds: ["record", "string", "object", "union"]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            ..crate::api::helpers::default_protocol(name)
+        };
+        let source_protocol = protocol("c-cross-source", true);
+        let target_protocol = protocol("c-cross-target", false);
+        crate::api::helpers::record_built_protocol(&source_protocol);
+        crate::api::helpers::record_built_protocol(&target_protocol);
+        let src = cross_protocol_schema(&source_protocol, true);
+        let tgt = cross_protocol_schema(&target_protocol, false);
+        let compiled = panproto_core::inst::CompiledMigration {
+            surviving_verts: tgt.vertices.keys().cloned().collect(),
+            surviving_edges: tgt.edges.keys().cloned().collect(),
+            ..panproto_core::inst::CompiledMigration::default()
+        };
+        let src_h = schema_handle(&src);
+        let tgt_h = schema_handle(&tgt);
+        let lens_h = handle::alloc(Resource::MigrationWithSchemas {
+            compiled: Box::new(compiled),
+            src_schema: Arc::new(src),
+            tgt_schema: Arc::new(tgt),
+        });
+        let source = serde_json::json!({ "text": "hello", "g": { "a": "kept" } });
+        let (view, complement) = get_nested(lens_h, src_h, tgt_h, &source);
+        assert_eq!(view, serde_json::json!({ "text": "hello" }));
+        let restored = out_bytes(|out| {
+            pp_lens_put_json(
+                lens_h,
+                slice(view.to_string().as_bytes()).as_ref(),
+                slice(&complement).as_ref(),
+                out,
+            )
+        })
+        .unwrap_or_else(|status| panic!("put_json refused with status {status}"));
+        let restored: serde_json::Value = serde_json::from_slice(&restored).unwrap();
+        assert_eq!(restored, source);
+        for h in [lens_h, src_h, tgt_h] {
+            assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
+        }
+    }
+
     /// `pp_lens_put_json` reads a view that went through JSON, aligns it
     /// to the complement and puts it, so the field the lens dropped from
     /// `obj` comes back: unedited, with a kept field edited, and with a
@@ -1807,6 +1873,43 @@ mod tests {
             assert_eq!(restored, expected, "put_json of {shown}");
         }
 
+        for h in [lens_h, src_h, tgt_h] {
+            assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
+        }
+    }
+
+    /// `pp_lens_put_json` ends with put's gate: with every candidate
+    /// source put proposes corrupted, it returns only a source whose JSON,
+    /// read back and got, shows the view it was given, or refuses.
+    #[test]
+    fn put_json_ends_with_the_gate_under_injected_faults() {
+        use panproto_core::lens::fault::{Fault, faults, with_fault};
+        let (lens_h, src_h, tgt_h) = nested_drop_lens();
+        let source = serde_json::json!({ "text": "hello", "obj": { "k": "1", "d": "2" } });
+        let (view, complement) = get_nested(lens_h, src_h, tgt_h, &source);
+        let shown = view.to_string();
+        let injected: [Fault; 3] = [
+            faults::moved_integer,
+            faults::added_field,
+            faults::dropped_child,
+        ];
+        for fault in injected {
+            let found = with_fault(fault, || {
+                out_bytes(|out| {
+                    pp_lens_put_json(
+                        lens_h,
+                        slice(shown.as_bytes()).as_ref(),
+                        slice(&complement).as_ref(),
+                        out,
+                    )
+                })
+            });
+            if let Ok(found) = found {
+                let found: serde_json::Value = serde_json::from_slice(&found).unwrap();
+                let (again, _) = get_nested(lens_h, src_h, tgt_h, &found);
+                assert_eq!(again, view, "put_json returned {found}");
+            }
+        }
         for h in [lens_h, src_h, tgt_h] {
             assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
         }

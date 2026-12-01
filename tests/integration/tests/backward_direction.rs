@@ -354,8 +354,8 @@ fn an_inverse_runs_when_the_value_crossed_the_json_boundary() {
     let view_json = to_json(&schema, &view).unwrap();
     assert_eq!(view_json["confidence"], 800);
 
-    // The WASM `put_json` re-parses the view rather than using the
-    // in-memory one, which moves the computed value from the parent's
+    // The JSON put every binding calls re-parses the view rather than using
+    // the in-memory one, which moves the computed value from the parent's
     // extra_fields onto the child node.
     let reparsed: WInstance = parse_json(
         &schema,
@@ -369,10 +369,12 @@ fn an_inverse_runs_when_the_value_crossed_the_json_boundary() {
         "re-parsing puts the value on the child, not in extra_fields"
     );
 
-    let restored = put(&lens, &reparsed, &comp).expect("put");
+    let protocol = panproto_schema::Protocol::default();
+    let restored =
+        panproto_lens::gate::put_serialized(&lens, &protocol, &protocol, &view_json, &comp)
+            .expect("put");
     assert_eq!(
-        to_json(&schema, &restored).unwrap()["confidence"],
-        0.8,
+        restored["confidence"], 0.8,
         "the inverse still has to run when the value arrives on the child"
     );
 }
