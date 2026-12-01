@@ -9151,11 +9151,13 @@ mod tests {
             GraphShape::check_put_domain(&lens, &replacement, &stripped, &()),
             Ok(())
         );
-        let restored = GraphShape::put(&lens, &replacement, &stripped, &())?;
-        assert_eq!(
-            panproto_inst::validate_graph(&restored, &lens.src_schema, &Protocol::default()).status,
-            panproto_gat::CheckStatus::Failed,
-            "the checker-admitted counterfactual violates the source schema"
+        // The checker admits the counterfactual, and graph put refuses it at
+        // its last step: get of the source it restores does not show it.
+        let refused = GraphShape::put(&lens, &replacement, &stripped, &());
+        assert!(
+            matches!(&refused, Err(crate::LensError::PutDomain(violation))
+                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
+            "{refused:?}"
         );
         Ok(())
     }

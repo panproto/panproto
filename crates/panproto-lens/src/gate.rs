@@ -109,17 +109,15 @@ fn verdict(
     };
     let put_get = match route {
         Route::Tree(view) => {
-            let synthesized = |complement: &Complement| -> BTreeSet<u32> {
-                complement.synthesized_nodes.iter().copied().collect()
-            };
-            tree_divergence(view, &again, &synthesized(complement), &synthesized(&taken)).map(
-                |(id, field)| {
-                    crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
-                        elem: ViewRef::Node(id),
-                        field,
-                    })
-                },
-            )
+            use crate::lens_shape::{LensShape, TreeShape};
+            let view_index = TreeShape::synth_index(view, complement);
+            let again_index = TreeShape::synth_index(&again, &taken);
+            tree_divergence(view, &view_index, &again, &again_index).map(|(id, field)| {
+                crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+                    elem: ViewRef::Node(id),
+                    field,
+                })
+            })
         }
         Route::Json { protocol, view } => json_divergence(lens, protocol, view, candidate),
     };
@@ -131,33 +129,55 @@ fn verdict(
 }
 
 /// The first node of `view`, and field of it, at which `again` shows
-/// something else, or `None`: the two hold the same nodes, but for a child
-/// one holds where the other holds a field of its parent under the child's
-/// column, and the same arcs between them, and
-/// [`crate::child_fields::put_get_divergence`] finds no field or value that
-/// differs, a null value held as null and as the null value alike, and a
-/// record value held as the node's value and as its fields alike. The
-/// nodes `get` synthesized, in the view (`synthesized`) and in the view it
-/// shows again (`resynthesized`), are left out.
+/// something else, or `None`: the two views are equal as definition 10 of
+/// the lens chapter of the book states it.
+///
+/// The nodes `get` synthesized are matched by their synthesis keys
+/// (`view_index` and `again_index`), since each `get` numbers them afresh;
+/// every other node by its id. Matched, the two views hold the same nodes,
+/// but for a childless child one holds where the other holds a field of its
+/// parent under the child's column; the same root; each node the same
+/// anchor, discriminator, position, shape and annotations; each parent the
+/// same children in the same order, each under the same column, but for
+/// those childless children; and the same fans. Their values and fields
+/// are those [`crate::child_fields::put_get_divergence`] finds no
+/// difference in, a null value held as null and as the null value alike, and
+/// a record value held as the node's value and as its fields alike.
 fn tree_divergence(
     view: &WInstance,
+    view_index: &panproto_inst::SynthIndex,
     again: &WInstance,
-    synthesized: &BTreeSet<u32>,
-    resynthesized: &BTreeSet<u32>,
+    again_index: &panproto_inst::SynthIndex,
 ) -> Option<(u32, String)> {
     let (view, again) = (presented_alike(view), presented_alike(again));
-    let either: BTreeSet<u32> = synthesized.union(resynthesized).copied().collect();
-    if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, &either) {
+    let Some((view, again)) =
+        crate::lens_shape::tree_normalized(&view, view_index, &again, again_index)
+    else {
+        return Some((view.root, "__synthesized__".to_owned()));
+    };
+    if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, &BTreeSet::new()) {
         return Some(found);
     }
+    if view.root != again.root {
+        return Some((view.root, "__root__".to_owned()));
+    }
+    let column = |edge: &panproto_schema::Edge| {
+        edge.name
+            .as_deref()
+            .unwrap_or_else(|| edge.tgt.as_str())
+            .to_owned()
+    };
+    // A childless child of `tree` whose parent holds in `other` the field
+    // the child shows: one field, held by the child in the one view and by
+    // its parent in the other.
     let folded = |tree: &WInstance, other: &WInstance, id: u32| -> bool {
         let leaf = !tree.arcs.iter().any(|(parent, _, _)| *parent == id);
         leaf && tree.arcs.iter().any(|(parent, child, edge)| {
             *child == id
-                && other.nodes.get(parent).is_some_and(|node| {
-                    node.extra_fields
-                        .contains_key(edge.name.as_deref().unwrap_or_else(|| edge.tgt.as_str()))
-                })
+                && other
+                    .nodes
+                    .get(parent)
+                    .is_some_and(|node| node.extra_fields.contains_key(&column(edge)))
         })
     };
     let mut ids: Vec<u32> = view
@@ -168,40 +188,67 @@ fn tree_divergence(
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    for id in ids {
-        let missing = match (view.nodes.contains_key(&id), again.nodes.contains_key(&id)) {
-            (true, false) => !synthesized.contains(&id) && !folded(&view, &again, id),
-            (false, true) => !resynthesized.contains(&id) && !folded(&again, &view, id),
-            _ => false,
-        };
-        if missing {
-            return Some((id, "__node__".to_owned()));
+    let mut set_aside = BTreeSet::new();
+    for &id in &ids {
+        match (view.nodes.get(&id), again.nodes.get(&id)) {
+            (Some(_), None) if folded(&view, &again, id) => {
+                set_aside.insert(id);
+            }
+            (None, Some(_)) if folded(&again, &view, id) => {
+                set_aside.insert(id);
+            }
+            (Some(put), Some(got)) => {
+                if let Some(part) = node_parts_differ(put, got) {
+                    return Some((id, part.to_owned()));
+                }
+            }
+            _ => return Some((id, "__node__".to_owned())),
         }
     }
-    let arcs = |tree: &WInstance, other: &WInstance| -> BTreeSet<(u32, u32, String)> {
-        tree.arcs
-            .iter()
-            .filter(|(parent, child, _)| {
-                other.nodes.contains_key(parent)
-                    && other.nodes.contains_key(child)
-                    && !either.contains(child)
-            })
-            .map(|(parent, child, edge)| {
-                (
-                    *parent,
-                    *child,
-                    edge.name
-                        .as_deref()
-                        .unwrap_or_else(|| edge.tgt.as_str())
-                        .to_owned(),
-                )
-            })
-            .collect()
+    let children = |tree: &WInstance| {
+        let mut by_parent: std::collections::BTreeMap<u32, Vec<(u32, String)>> =
+            std::collections::BTreeMap::new();
+        for (parent, child, edge) in &tree.arcs {
+            if !set_aside.contains(child) {
+                by_parent
+                    .entry(*parent)
+                    .or_default()
+                    .push((*child, column(edge)));
+            }
+        }
+        by_parent
     };
-    arcs(&view, &again)
-        .symmetric_difference(&arcs(&again, &view))
-        .next()
-        .map(|(_, child, _)| (*child, "__arc__".to_owned()))
+    let (put_children, got_children) = (children(&view), children(&again));
+    if let Some(parent) = put_children
+        .keys()
+        .chain(got_children.keys())
+        .find(|parent| put_children.get(parent) != got_children.get(parent))
+    {
+        return Some((*parent, "__children__".to_owned()));
+    }
+    (view.fans != again.fans).then(|| (view.root, "__fans__".to_owned()))
+}
+
+/// The first part of a node, other than its value and fields, that two
+/// views hold otherwise: its anchor, discriminator, position, shape or
+/// annotations.
+pub(crate) fn node_parts_differ(
+    put: &panproto_inst::Node,
+    got: &panproto_inst::Node,
+) -> Option<&'static str> {
+    if put.anchor != got.anchor {
+        Some("__anchor__")
+    } else if put.discriminator != got.discriminator {
+        Some("__discriminator__")
+    } else if put.position != got.position {
+        Some("__position__")
+    } else if put.shape != got.shape {
+        Some("__shape__")
+    } else if !crate::asymmetric::extra_fields_equiv(&put.annotations, &got.annotations) {
+        Some("__annotations__")
+    } else {
+        None
+    }
 }
 
 /// `tree` with every value present as the null value held as null, and

@@ -873,7 +873,9 @@ fn graph_congruence_witness(
     Some((graph, next))
 }
 
-fn tree_normalized(
+/// `a`, and `b` with each node it synthesized numbered as `a`'s node of the
+/// same synthesis key, or `None` where the two synthesized different keys.
+pub(crate) fn tree_normalized(
     a: &WInstance,
     ia: &SynthIndex,
     b: &WInstance,

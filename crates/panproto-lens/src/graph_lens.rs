@@ -271,19 +271,20 @@ pub fn put_checked(
 }
 
 /// Refuse `source`, restored from `view`, unless get of it shows `view`,
-/// naming the first node and field at which it does not
-/// (`child_fields::put_get_divergence`), as tree put does. This is the last
-/// step of graph put, so every source it returns is one whose get shows
-/// the view.
+/// naming the first node and field at which it does not, as tree put does.
+/// This is the last step of graph put, so every source it returns is one
+/// whose get shows the view.
 fn check_put_get_of(
     lens: &Lens,
     view: &GInstance,
     complement: &GraphComplement,
     source: &GInstance,
 ) -> Result<(), LensError> {
-    let (again, _) = get(lens, source)?;
-    let synthesized: BTreeSet<u32> = complement.synthesized_nodes.keys().copied().collect();
-    match crate::child_fields::put_get_divergence(view, &again, &synthesized) {
+    use crate::lens_shape::{GraphShape, LensShape};
+    let (again, taken) = get(lens, source)?;
+    let view_index = GraphShape::synth_index(view, complement);
+    let again_index = GraphShape::synth_index(&again, &taken);
+    match graph_divergence(view, &view_index, &again, &again_index) {
         None => Ok(()),
         Some((id, field)) => Err(LensError::PutDomain(Box::new(
             PutDomainError::TransformNotInvertible {
@@ -292,6 +293,114 @@ fn check_put_get_of(
             },
         ))),
     }
+}
+
+/// The first node of `view`, and field of it, at which `again` shows
+/// something else, or `None`: the two graphs are equal as definition 10 of
+/// the lens chapter of the book states it.
+///
+/// The nodes and edges `get` synthesized are matched by their synthesis
+/// keys, since each `get` numbers them afresh; every other node and edge by
+/// its id. Matched, the two graphs hold the same nodes, each with the same
+/// anchor, discriminator, position, shape and annotations, and the same
+/// edges, each between the same nodes under the same schema edge at the
+/// same position. Their values and fields are those
+/// [`crate::child_fields::put_get_divergence`] finds no difference in, and
+/// a synthesized node's value and fields those of its match.
+fn graph_divergence(
+    view: &GInstance,
+    view_index: &panproto_inst::SynthIndex,
+    again: &GInstance,
+    again_index: &panproto_inst::SynthIndex,
+) -> Option<(u32, String)> {
+    let first = || view.nodes().keys().copied().min().unwrap_or(0);
+    let keys = |index: &panproto_inst::SynthIndex| {
+        (
+            index.nodes.values().cloned().collect::<BTreeSet<_>>(),
+            index.edges.values().cloned().collect::<BTreeSet<_>>(),
+        )
+    };
+    if keys(view_index) != keys(again_index) {
+        return Some((first(), "__synthesized__".to_owned()));
+    }
+    let synthesized: BTreeSet<u32> = view_index.nodes.keys().copied().collect();
+    if let Some(found) = crate::child_fields::put_get_divergence(view, again, &synthesized) {
+        return Some(found);
+    }
+    let again_nodes: BTreeMap<&panproto_inst::SynthKey, u32> = again_index
+        .nodes
+        .iter()
+        .map(|(&id, key)| (key, id))
+        .collect();
+    let node_match = |id: u32| {
+        view_index
+            .nodes
+            .get(&id)
+            .and_then(|key| again_nodes.get(key).copied())
+            .unwrap_or(id)
+    };
+    let mut ids: Vec<u32> = view.nodes().keys().copied().collect();
+    ids.sort_unstable();
+    let mut matched = BTreeSet::new();
+    for id in ids {
+        let other = node_match(id);
+        let (Some(put), Some(got)) = (view.node(id), again.node(other)) else {
+            return Some((id, "__node__".to_owned()));
+        };
+        if let Some(part) = crate::gate::node_parts_differ(put, got) {
+            return Some((id, part.to_owned()));
+        }
+        matched.insert(other);
+        if !synthesized.contains(&id) {
+            continue;
+        }
+        if !presence_equiv(put.value.as_ref(), got.value.as_ref()) {
+            return Some((id, "__value__".to_owned()));
+        }
+        if let Some(key) =
+            put.extra_fields
+                .keys()
+                .chain(got.extra_fields.keys())
+                .find(
+                    |key| match (put.extra_fields.get(*key), got.extra_fields.get(*key)) {
+                        (Some(a), Some(b)) => !crate::asymmetric::value_equiv(a, b),
+                        _ => true,
+                    },
+                )
+        {
+            return Some((id, key.clone()));
+        }
+    }
+    if let Some(id) = again.nodes().keys().find(|id| !matched.contains(id)) {
+        return Some((*id, "__node__".to_owned()));
+    }
+    let again_edges: BTreeMap<&panproto_inst::SynthKey, panproto_inst::EdgeId> = again_index
+        .edges
+        .iter()
+        .map(|(&id, key)| (key, id))
+        .collect();
+    let mut matched_edges = BTreeSet::new();
+    for (id, put) in view.edges_sorted() {
+        let other = view_index
+            .edges
+            .get(&id)
+            .and_then(|key| again_edges.get(key).copied())
+            .unwrap_or(id);
+        let same = again.edge(other).is_some_and(|got| {
+            node_match(put.src) == got.src
+                && node_match(put.tgt) == got.tgt
+                && put.edge == got.edge
+                && put.position == got.position
+        });
+        if !same {
+            return Some((put.src, "__edge__".to_owned()));
+        }
+        matched_edges.insert(other);
+    }
+    again
+        .edges_sorted()
+        .find(|(id, _)| !matched_edges.contains(id))
+        .map(|(_, got)| (got.src, "__edge__".to_owned()))
 }
 
 /// Reconstruct a graph through an isomorphism without a complement.
