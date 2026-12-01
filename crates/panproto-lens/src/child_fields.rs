@@ -1039,6 +1039,16 @@ pub struct Search<'a> {
     /// search by parts left out.
     #[cfg(test)]
     together: std::cell::Cell<bool>,
+    /// How many sources the searches have tried.
+    #[cfg(test)]
+    sources: std::cell::Cell<usize>,
+    /// For each search, the sources it tried and the most definition 7.3
+    /// or 7.4 lets it try.
+    #[cfg(test)]
+    searches: std::cell::RefCell<Vec<(usize, usize)>>,
+    /// The most sources a search may try, in place of definition 7.3's.
+    #[cfg(test)]
+    most: std::cell::Cell<Option<usize>>,
 }
 
 impl<'a> Search<'a> {
@@ -1089,6 +1099,12 @@ impl<'a> Search<'a> {
             runs: std::cell::Cell::new(0),
             #[cfg(test)]
             together: std::cell::Cell::new(false),
+            #[cfg(test)]
+            sources: std::cell::Cell::new(0),
+            #[cfg(test)]
+            searches: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            most: std::cell::Cell::new(None),
         })
     }
 
@@ -2029,6 +2045,47 @@ impl<'a> Search<'a> {
         one_at_a_time: bool,
         others: &mut BTreeSet<usize>,
     ) -> Option<Tried<'a>> {
+        #[cfg(test)]
+        let before = self.sources.get();
+        let found = self.rounds(scope, edited, one_at_a_time, others);
+        #[cfg(test)]
+        self.searches.borrow_mut().push((
+            self.sources.get() - before,
+            self.most_sources(edited, one_at_a_time),
+        ));
+        found
+    }
+
+    /// The most sources a search over the candidates of `edited` tries:
+    /// `(m + 2) e + 2` (definition 7.3), and `e + 1` times as many when it
+    /// moves one coordinate a round (definition 7.4), for `e` edited
+    /// coordinates whose keys at most `m` operations with an inverse write.
+    fn most_sources(&self, edited: &BTreeSet<usize>, one_at_a_time: bool) -> usize {
+        #[cfg(test)]
+        if let Some(most) = self.most.get() {
+            return most;
+        }
+        let widest = edited
+            .iter()
+            .map(|&at| self.coordinates[at].candidates_at_most)
+            .max()
+            .unwrap_or(2);
+        let first = widest * edited.len() + 2;
+        if one_at_a_time {
+            first * (edited.len() + 1)
+        } else {
+            first
+        }
+    }
+
+    /// The rounds of [`Self::search`].
+    fn rounds(
+        &self,
+        scope: &Scope<'_, 'a>,
+        edited: &BTreeSet<usize>,
+        one_at_a_time: bool,
+        others: &mut BTreeSet<usize>,
+    ) -> Option<Tried<'a>> {
         let Scope {
             world,
             part,
@@ -2046,6 +2103,8 @@ impl<'a> Search<'a> {
             .max()
             .unwrap_or(2);
         let rounds = widest * edited.len() * if one_at_a_time { edited.len() + 1 } else { 1 } + 2;
+        #[cfg(test)]
+        let rounds = self.most.get().unwrap_or(rounds);
         for _ in 0..rounds {
             let missed = self.missed(part, &last);
             if missed.is_empty() && last.attempt.error.is_none() && admits(&last) {
@@ -2088,6 +2147,8 @@ impl<'a> Search<'a> {
     }
 
     fn tried(&self, world: &World<'_>, part: &[usize], contents: Vec<Content>) -> Tried<'a> {
+        #[cfg(test)]
+        self.sources.set(self.sources.get() + 1);
         Tried {
             attempt: self.attempt(world, part, &contents),
             contents,

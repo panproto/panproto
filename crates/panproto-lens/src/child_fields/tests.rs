@@ -1093,3 +1093,33 @@ fn a_part_whose_view_child_holds_fields_a_reader_by_id_sees_is_searched_on_the_w
     );
     assert!(apart.is_some());
 }
+
+/// A search tries at most the sources its bound allows, the first among
+/// them: with the bound lowered to two, an unreachable edit, whose searches
+/// would otherwise run more rounds, tries two sources a search.
+#[test]
+fn a_search_tries_no_more_sources_than_its_bound() {
+    let (schema, source) = list(3);
+    let lens = lens(schema, "r", vec![doubled("n"), doubled("n")]);
+    let (mut view, complement) = crate::get(&lens, &source).unwrap();
+    view.nodes.get_mut(&2).unwrap().value = Some(FieldPresence::Present(Value::Int(7)));
+    let plan = RestrictPlan::compile(&lens.src_schema, &lens.tgt_schema, &lens.compiled).unwrap();
+    let natural = Search::new(&lens, &view, &complement, &plan).unwrap();
+    assert!(natural.source().is_err());
+    let searches = natural.searches.borrow().clone();
+    assert!(
+        searches.iter().all(|(tried, most)| tried <= most),
+        "{searches:?}"
+    );
+    assert!(searches.iter().any(|(tried, _)| *tried > 2), "{searches:?}");
+    let capped = Search::new(&lens, &view, &complement, &plan).unwrap();
+    capped.most.set(Some(2));
+    assert!(capped.source().is_err());
+    let searches = capped.searches.borrow().clone();
+    assert!(
+        searches
+            .iter()
+            .all(|(tried, most)| *most == 2 && *tried <= 2),
+        "{searches:?}"
+    );
+}
