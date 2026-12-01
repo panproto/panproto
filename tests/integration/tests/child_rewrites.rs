@@ -1285,26 +1285,20 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
         let view_index = TreeShape::synth_index(&view, &complement);
         for (fault, corrupt) in injected {
             let in_memory = with_fault(corrupt, || put(&case.lens, &view, &complement));
-            match in_memory {
-                Ok(found) => {
-                    let (again, taken) = get(&case.lens, &found).unwrap();
-                    let again_index = TreeShape::synth_index(&again, &taken);
-                    if TreeShape::divergence(&view, &view_index, &again, &again_index).is_some() {
-                        failures.push(format!(
-                            "{name}, {fault}, in memory: put {}",
-                            case.write(&found)
-                        ));
-                    }
-                    *counts
-                        .entry(format!("{fault}: in memory, put back"))
-                        .or_default() += 1;
+            let outcome = in_memory.map_or("refused", |found| {
+                let (again, taken) = get(&case.lens, &found).unwrap();
+                let again_index = TreeShape::synth_index(&again, &taken);
+                if TreeShape::divergence(&view, &view_index, &again, &again_index).is_some() {
+                    failures.push(format!(
+                        "{name}, {fault}, in memory: put {}",
+                        case.write(&found)
+                    ));
                 }
-                Err(_) => {
-                    *counts
-                        .entry(format!("{fault}: in memory, refused"))
-                        .or_default() += 1;
-                }
-            }
+                "put back"
+            });
+            *counts
+                .entry(format!("{fault}: in memory, {outcome}"))
+                .or_default() += 1;
             match with_fault(corrupt, || case.put_json(&shown, &complement)) {
                 Ok(found) => {
                     let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
@@ -1391,22 +1385,18 @@ fn graph_route_under_injected_faults(
         let found = with_graph_fault(corrupt, || {
             lens::graph_lens::put(&case.lens, &view, &complement)
         });
-        let outcome = match found {
-            Ok(found) => {
-                let shown =
-                    lens::graph_lens::get(&case.lens, &found).is_ok_and(|(again, taken)| {
-                        let again_index = GraphShape::synth_index(&again, &taken);
-                        GraphShape::divergence(&view, &view_index, &again, &again_index).is_none()
-                    });
-                if !shown {
-                    failures.push(format!(
-                        "{name}, {fault}, graph: put a source not showing the view"
-                    ));
-                }
-                "put back"
+        let outcome = found.map_or("refused", |found| {
+            let shown = lens::graph_lens::get(&case.lens, &found).is_ok_and(|(again, taken)| {
+                let again_index = GraphShape::synth_index(&again, &taken);
+                GraphShape::divergence(&view, &view_index, &again, &again_index).is_none()
+            });
+            if !shown {
+                failures.push(format!(
+                    "{name}, {fault}, graph: put a source not showing the view"
+                ));
             }
-            Err(_) => "refused",
-        };
+            "put back"
+        });
         *counts
             .entry(format!("{fault}: graph, {outcome}"))
             .or_default() += 1;

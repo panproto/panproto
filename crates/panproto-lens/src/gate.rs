@@ -501,9 +501,11 @@ pub fn put_serialized(
 }
 
 /// Put a view given as JSON through a lens that is an isomorphism, with no
-/// complement, returning the source as JSON, once `get` of the source read
-/// back from that JSON under `source_protocol` shows the view's JSON, read
-/// under `target_protocol` at `root`.
+/// complement, returning the source as JSON.
+///
+/// The view is read under `target_protocol` at `root`, and the source is
+/// returned once `get` of it, read back from its JSON under
+/// `source_protocol`, shows the view's JSON.
 ///
 /// # Errors
 ///

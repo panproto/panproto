@@ -994,15 +994,7 @@ fn fold_children(
             },
         };
         let program = lens.compiled.value_transforms(anchor);
-        let mut derived = BTreeSet::new();
-        derived_cell_keys(&program, &mut derived);
-        let mut keys = derived.clone();
-        renamed_keys(&program, &mut keys);
-        // A field the program writes and then drops is never shown, so no
-        // child of its name presents it.
-        let mut shown = BTreeSet::new();
-        written_and_kept(&program, &mut shown);
-        keys.retain(|key| shown.contains(key));
+        let (derived, keys) = foldable_keys(&program);
         let mut searched = BTreeSet::new();
         crate::child_fields::rewritable_keys(&program, &mut searched);
         for key in keys {
@@ -1210,6 +1202,23 @@ fn renamed_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BTreeSe
             | FieldTransform::MapReferences { .. } => {}
         }
     }
+}
+
+/// The fields `program` derives at its node, and those it writes by a
+/// computation, a default or a rename and leaves there, the keys a view's
+/// child may present as a field. A field the program writes and then drops
+/// is never shown, so no child of its name presents it.
+fn foldable_keys(
+    program: &[panproto_inst::FieldTransform],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut derived = BTreeSet::new();
+    derived_cell_keys(program, &mut derived);
+    let mut keys = derived.clone();
+    renamed_keys(program, &mut keys);
+    let mut shown = BTreeSet::new();
+    written_and_kept(program, &mut shown);
+    keys.retain(|key| shown.contains(key));
+    (derived, keys)
 }
 
 /// The fields `transforms` write at the node they run on by a computation, a
