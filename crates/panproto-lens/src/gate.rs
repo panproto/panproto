@@ -5,8 +5,7 @@
 //! hides given back), and returns one only once `get` of it, run as the
 //! route hands the source back, shows the view the route was given:
 //!
-//! * a route that puts a tree compares the two views node by node
-//!   ([`crate::child_fields::put_get_divergence`]);
+//! * a route that puts a tree compares the two views node by node;
 //! * a route that puts JSON writes the source as JSON, reads it back as a
 //!   caller would, and compares the JSON `get` of it shows with the view's
 //!   JSON, both written by the target schema's writer.
