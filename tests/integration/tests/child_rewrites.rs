@@ -1448,7 +1448,7 @@ fn put_refuses_a_fold_that_loses_part_of_a_child() {
 fn every_route_ends_with_the_gate_under_injected_faults() {
     use lens::fault::{Fault, faults, with_fault};
     use lens::lens_shape::{LensShape, TreeShape};
-    let injected: [(&str, Fault); 9] = [
+    let injected: [(&str, Fault); 10] = [
         ("moved integer", faults::moved_integer),
         ("added field", faults::added_field),
         ("dropped child", faults::dropped_child),
@@ -1462,6 +1462,7 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             faults::forged_item_discriminator,
         ),
         ("forged schema root", faults::forged_schema_root),
+        ("misplaced schema root", faults::misplaced_schema_root),
         ("folded leaf", faults::folded_leaf),
         ("unfolded field", faults::unfolded_field),
     ];
@@ -1545,6 +1546,10 @@ fn faults_counted() -> std::collections::BTreeMap<String, usize> {
         ("forged root discriminator: serialized, refused", 1_794),
         ("forged schema root: in memory, refused", 1_794),
         ("forged schema root: serialized, refused", 1_794),
+        ("misplaced schema root: in memory, put back", 1_792),
+        ("misplaced schema root: in memory, refused", 2),
+        ("misplaced schema root: serialized, put back", 1_792),
+        ("misplaced schema root: serialized, refused", 2),
         ("moved graph integer: graph, put back", 4),
         ("moved graph integer: graph, refused", 1_790),
         ("moved integer: in memory, put back", 4),
