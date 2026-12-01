@@ -402,7 +402,35 @@ def typecheck_theory(theory: Theory) -> None: ...
 def check_morphism(
     morphism: TheoryMorphism | Mapping[str, JsonValue], domain: Theory, codomain: Theory
 ) -> None: ...
-def migrate_model(morphism: TheoryMorphism | Mapping[str, JsonValue], model: Model) -> Model: ...
+def migrate_model(
+    morphism: TheoryMorphism | Mapping[str, JsonValue],
+    model: Model,
+    domain: Theory | None = ...,
+) -> Model: ...
+def reduct_model(
+    morphism: TheoryMorphism | Mapping[str, JsonValue], domain: Theory, model: Model
+) -> Model: ...
+
+class SigmaResult:
+    model: Model
+    unit: dict[str, list[tuple[ModelValue, ModelValue]]]
+
+def sigma_model(
+    morphism: TheoryMorphism | Mapping[str, JsonValue],
+    domain: Theory,
+    codomain: Theory,
+    model: Model,
+    max_elements: int = ...,
+    max_assignments: int = ...,
+) -> SigmaResult: ...
+def pi_model(
+    morphism: TheoryMorphism | Mapping[str, JsonValue],
+    domain: Theory,
+    codomain: Theory,
+    model: Model,
+    max_elements: int = ...,
+    max_assignments: int = ...,
+) -> Model: ...
 
 # ---------------------------------------------------------------------------
 # Lexicon / schema-document parsing

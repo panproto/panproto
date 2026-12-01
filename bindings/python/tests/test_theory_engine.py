@@ -380,3 +380,96 @@ def test_an_incomplete_check_is_not_a_pass() -> None:
     result = panproto.verify_model(model, monoid(), max_assignments=10)
     assert result.status == "incomplete"
     assert result.incomplete is not None
+
+
+# ---------------------------------------------------------------------------
+# Reducts and their adjoints
+# ---------------------------------------------------------------------------
+
+
+def ints() -> Theory:
+    return (
+        TheoryBuilder("Ints")
+        .sort("Z")
+        .op("add", ["Z", "Z"], "Z", ["a", "b"])
+        .op("zero", [], "Z")
+        .build()
+    )
+
+
+def magma_unit() -> Theory:
+    return (
+        TheoryBuilder("Monoid")
+        .sort("M")
+        .op("mul", ["M", "M"], "M", ["a", "b"])
+        .op("unit", [], "M")
+        .build()
+    )
+
+
+def test_reduct_evaluates_derived_terms_and_migrate_needs_the_domain() -> None:
+    f = TheoryMorphism(
+        "twice", "Monoid", "Ints", {"M": "Z"}, {"unit": "zero"}, {"mul": "add(b, add(a, a))"}
+    )
+    z4 = Model("Ints", {"Z": [0, 1, 2, 3]}, {"add": lambda a, b: (a + b) % 4, "zero": {(): 0}})
+    reduct = panproto.reduct_model(f, magma_unit(), z4)
+    assert reduct.theory_name == "Monoid"
+    assert reduct.eval("mul", [3, 1]) == 3
+    assert panproto.migrate_model(f, z4, domain=magma_unit()).eval("mul", [1, 1]) == 3
+    with pytest.raises(ModelError) as info:
+        panproto.migrate_model(f, z4)
+    assert info.value.kind == "derived_term_needs_domain"
+    assert info.value.detail == {"op": "mul"}
+
+
+def semilattice() -> Theory:
+    return (
+        TheoryBuilder("Semilattice")
+        .sort("L")
+        .op("join", ["L", "L"], "L", ["a", "b"])
+        .op("bottom", [], "L")
+        .eq("assoc", "join(join(x, y), z)", "join(x, join(y, z))")
+        .eq("comm", "join(x, y)", "join(y, x)")
+        .eq("idem", "join(x, x)", "x")
+        .eq("unit", "join(bottom(), x)", "x")
+        .build()
+    )
+
+
+def test_sigma_is_the_free_semilattice_and_infinite_ones_are_refused() -> None:
+    sets = carrier_only("Set", "S")
+    gens = TheoryMorphism("gens", "Set", "Semilattice", {"S": "L"})
+    result = panproto.sigma_model(gens, sets, semilattice(), Model("Set", {"S": [1, 2]}))
+    assert len(result.model.carrier("L")) == 4
+    images = [image for _, image in result.unit["S"]]
+    assert images[0] == Constructor("η[S]", [1])
+    joined = result.model.eval("join", images)
+    assert joined == result.model.eval("join", list(reversed(images)))
+    assert panproto.verify_model(result.model, semilattice()).status == "passed"
+    nat = TheoryBuilder("Nat").sort("N").op("succ", ["N"], "N", ["n"]).build()
+    to_nat = TheoryMorphism("gens", "Set", "Nat", {"S": "N"})
+    with pytest.raises(ModelError) as info:
+        panproto.sigma_model(to_nat, sets, nat, Model("Set", {"S": [0]}), max_elements=50)
+    assert info.value.kind == "model_budget_exhausted"
+    assert isinstance(info.value.detail, dict)
+    assert info.value.detail["limit"] == 50
+
+
+def test_pi_along_an_inclusion_and_its_refusal_of_binary_operations() -> None:
+    sets = carrier_only("Set", "S")
+    arrow = TheoryBuilder("Arrow").sort("U").sort("V").op("h", ["U"], "V", ["x"]).build()
+    into_target = TheoryMorphism("F", "Set", "Arrow", {"S": "V"})
+    pi = panproto.pi_model(into_target, sets, arrow, Model("Set", {"S": [0, 1, 2]}))
+    assert len(pi.carrier("U")) == 3
+    assert len(pi.carrier("V")) == 3
+    family = pi.carrier("U")[0]
+    assert isinstance(family, dict)
+    assert pi.eval("h", [family]) == {"S|x": family["S|h(x)"]}
+    with pytest.raises(ModelError) as info:
+        panproto.pi_model(
+            TheoryMorphism("F", "Set", "Semilattice", {"S": "L"}),
+            sets,
+            semilattice(),
+            Model("Set", {"S": [0]}),
+        )
+    assert info.value.kind == "model_construction_unsupported"

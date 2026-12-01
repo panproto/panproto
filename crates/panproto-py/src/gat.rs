@@ -1556,16 +1556,189 @@ pub fn validate_rewrite_system(theory: &PyTheory) -> PyResult<PyRewriteSystemRep
 }
 
 /// Migrate a model along a theory morphism.
+///
+/// Without ``domain``, the morphism must rename every operation; with
+/// ``domain`` (the morphism's domain theory) this is :func:`reduct_model`,
+/// which also evaluates derived-term assignments.
+///
+/// Raises
+/// ------
+/// `ModelError`
+///     With ``kind == "derived_term_needs_domain"`` when the morphism sends
+///     an operation to a derived term and ``domain`` is not given, or when
+///     the model lacks a carrier or interpretation.
 #[pyfunction]
+#[pyo3(signature = (morphism, model, domain=None))]
 pub fn migrate_model(
     py: Python<'_>,
     morphism: &Bound<'_, PyAny>,
     model: &PyModel,
+    domain: Option<&PyTheory>,
 ) -> PyResult<PyModel> {
     let morph = extract_morphism(morphism)?;
-    let migrated = gat::migrate_model(&morph, &model.inner)
+    let migrated = domain
+        .map_or_else(
+            || gat::migrate_model(&morph, &model.inner),
+            |theory| gat::reduct_model(&morph, &theory.inner, &model.inner),
+        )
         .map_err(|e| model_err(py, "model migration failed", &e))?;
     Ok(PyModel { inner: migrated })
+}
+
+/// The reduct of a model of the morphism's codomain along the morphism.
+///
+/// Each domain sort is interpreted by the carrier of its image, and each
+/// domain operation by its image's interpretation, a derived term being
+/// evaluated with the operation's parameters (read from ``domain``) bound to
+/// the arguments.
+///
+/// Raises
+/// ------
+/// `ModelError`
+///     When the morphism is not total on ``domain`` or the model lacks a
+///     carrier or interpretation.
+#[pyfunction]
+pub fn reduct_model(
+    py: Python<'_>,
+    morphism: &Bound<'_, PyAny>,
+    domain: &PyTheory,
+    model: &PyModel,
+) -> PyResult<PyModel> {
+    let morph = extract_morphism(morphism)?;
+    gat::reduct_model(&morph, &domain.inner, &model.inner)
+        .map(|inner| PyModel { inner })
+        .map_err(|e| model_err(py, "model reduct failed", &e))
+}
+
+/// The unit of a free extension in Python form: per domain sort, each
+/// element paired with its image.
+type UnitPairs = std::collections::BTreeMap<String, Vec<(Py<PyAny>, Py<PyAny>)>>;
+
+/// The free extension of a model along a theory morphism, and its unit.
+#[pyclass(name = "SigmaResult", frozen, module = "panproto._native")]
+pub struct PySigmaResult {
+    model: Py<PyModel>,
+    unit: std::collections::BTreeMap<String, Vec<(ModelValue, ModelValue)>>,
+}
+
+#[pymethods]
+impl PySigmaResult {
+    /// The free extension, a model of the morphism's codomain.
+    #[getter]
+    fn model(&self, py: Python<'_>) -> Py<PyModel> {
+        self.model.clone_ref(py)
+    }
+
+    /// The unit: for each domain sort, each element of the given model
+    /// paired with its image in the free extension.
+    #[getter]
+    fn unit(&self, py: Python<'_>) -> PyResult<UnitPairs> {
+        self.unit
+            .iter()
+            .map(|(sort, pairs)| {
+                pairs
+                    .iter()
+                    .map(|(a, b)| Ok((value_to_py(py, a)?, value_to_py(py, b)?)))
+                    .collect::<PyResult<Vec<_>>>()
+                    .map(|ps| (sort.clone(), ps))
+            })
+            .collect()
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> String {
+        format!("SigmaResult({})", self.model.borrow(py).__repr__())
+    }
+}
+
+/// The free extension (left adjoint of the reduct) of a model of
+/// ``domain`` along ``morphism : domain -> codomain``.
+///
+/// Elements are ``Constructor`` values: ``Constructor("η[s]", [m])`` for the
+/// generator of ``m`` at domain sort ``s``, and ``Constructor(op, args)``
+/// for an application. The construction saturates until a fixed point, and
+/// refuses rather than truncates.
+///
+/// Raises
+/// ------
+/// `ModelError`
+///     With ``kind == "model_budget_exhausted"`` when saturation does not
+///     close within the budget (the free extension may be infinite), or
+///     ``"model_construction_unsupported"`` naming a sort with parameters
+///     or an equation that is not first order.
+#[pyfunction]
+#[pyo3(signature = (morphism, domain, codomain, model, max_elements=10_000, max_assignments=1_000_000))]
+pub fn sigma_model(
+    py: Python<'_>,
+    morphism: &Bound<'_, PyAny>,
+    domain: &PyTheory,
+    codomain: &PyTheory,
+    model: &PyModel,
+    max_elements: usize,
+    max_assignments: usize,
+) -> PyResult<PySigmaResult> {
+    let morph = extract_morphism(morphism)?;
+    let budget = gat::ModelBudget {
+        max_elements,
+        max_assignments,
+    };
+    let result = gat::sigma_model(
+        &morph,
+        &domain.inner,
+        &codomain.inner,
+        &model.inner,
+        &budget,
+    )
+    .map_err(|e| model_err(py, "free extension failed", &e))?;
+    Ok(PySigmaResult {
+        model: Py::new(
+            py,
+            PyModel {
+                inner: result.model,
+            },
+        )?,
+        unit: result.unit,
+    })
+}
+
+/// The right Kan extension (right adjoint of the reduct) of a model of
+/// ``domain`` along ``morphism : domain -> codomain``, defined when every
+/// operation of both theories is unary.
+///
+/// An element at codomain sort ``t`` is a ``dict`` from ``"s|path"`` (a
+/// domain sort and a path from ``t`` written over ``x``) to an element of
+/// the given model.
+///
+/// Raises
+/// ------
+/// `ModelError`
+///     With ``kind == "model_construction_unsupported"`` naming an operation
+///     that is not unary or an equation that is not between paths, or
+///     ``"model_budget_exhausted"``.
+#[pyfunction]
+#[pyo3(signature = (morphism, domain, codomain, model, max_elements=10_000, max_assignments=1_000_000))]
+pub fn pi_model(
+    py: Python<'_>,
+    morphism: &Bound<'_, PyAny>,
+    domain: &PyTheory,
+    codomain: &PyTheory,
+    model: &PyModel,
+    max_elements: usize,
+    max_assignments: usize,
+) -> PyResult<PyModel> {
+    let morph = extract_morphism(morphism)?;
+    let budget = gat::ModelBudget {
+        max_elements,
+        max_assignments,
+    };
+    gat::pi_model(
+        &morph,
+        &domain.inner,
+        &codomain.inner,
+        &model.inner,
+        &budget,
+    )
+    .map(|inner| PyModel { inner })
+    .map_err(|e| model_err(py, "right Kan extension failed", &e))
 }
 
 /// Construct the free (initial) model of a theory.
@@ -1674,5 +1847,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     parent.add_function(wrap_pyfunction!(check_termination_via_lpo, parent)?)?;
     parent.add_function(wrap_pyfunction!(validate_rewrite_system, parent)?)?;
     parent.add_function(wrap_pyfunction!(verify_model, parent)?)?;
+    parent.add_class::<PySigmaResult>()?;
+    parent.add_function(wrap_pyfunction!(reduct_model, parent)?)?;
+    parent.add_function(wrap_pyfunction!(sigma_model, parent)?)?;
+    parent.add_function(wrap_pyfunction!(pi_model, parent)?)?;
     Ok(())
 }
