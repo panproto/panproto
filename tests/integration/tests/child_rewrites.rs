@@ -1087,7 +1087,8 @@ fn corpus() -> Vec<(String, Case, WInstance)> {
 }
 
 /// The restoration lemma, the one proof obligation on `get`: for every
-/// source `get` takes a view and complement of, the source put restores
+/// source that satisfies its schema's declarations and that `get` takes a
+/// view and complement of, the source put restores
 /// from them reading the view as it holds it has a `get` that gives back
 /// both. With the gate, this is what makes put give back every source no
 /// other shares its view and complement with.
@@ -1243,6 +1244,43 @@ fn every_route_refuses_a_fault_in_the_structure_of_the_source() {
         }
     }
     assert_eq!(admitted, Vec::<String>::new());
+}
+
+/// A source that violates its schema's declarations is outside the
+/// restoration lemma and `GetPut` (definition 11 of the lens chapter): get
+/// takes its view, and put, which reads the declarations on the source it
+/// restores, refuses the unedited view, in memory and through JSON.
+#[test]
+fn put_refuses_the_view_of_a_source_that_lacks_a_required_field() {
+    let mut case = Case::new(serde_json::json!({
+        "name": "required",
+        "properties": {"t": {"type": "integer"}, "u": {"type": "integer"}},
+        "programs": {},
+        "source": {"u": 2},
+    }));
+    let lexicon = serde_json::json!({"lexicon": 1, "id": "com.example.note", "defs": {
+        "main": {"type": "record", "key": "any", "record": {
+            "type": "object", "required": ["t"],
+            "properties": {"t": {"type": "integer"}, "u": {"type": "integer"}},
+        }},
+    }});
+    let schema: Schema = panproto_protocols::parse_schema_bundle("atproto", &[lexicon]).unwrap();
+    case.lens.compiled.surviving_verts = schema.vertices.keys().cloned().collect();
+    case.lens.compiled.surviving_edges = schema.edges.keys().cloned().collect();
+    case.lens.src_schema = schema.clone();
+    case.lens.tgt_schema = schema;
+    let (view, complement) = get(&case.lens, &case.source()).unwrap();
+    let missing = |error: &lens::LensError| {
+        matches!(
+            error,
+            lens::LensError::PutDomain(found)
+                if matches!(&**found, PutDomainError::MissingRequiredCell { field, .. } if field == "t")
+        )
+    };
+    let in_memory = put(&case.lens, &view, &complement);
+    assert!(in_memory.as_ref().is_err_and(missing), "{in_memory:?}");
+    let serialized = case.put_json(&case.write(&view), &complement);
+    assert!(serialized.as_ref().is_err_and(missing), "{serialized:?}");
 }
 
 /// A view whose schema root is not its root's vertex is outside the image of
