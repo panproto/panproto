@@ -105,6 +105,124 @@ pub mod faults {
         source
     }
 
+    /// The first two children of one column of the lowest-numbered parent
+    /// that has two, in each other's place in the parent's order.
+    #[must_use]
+    pub fn swapped_arcs(source: WInstance) -> WInstance {
+        let column = |edge: &panproto_schema::Edge| {
+            edge.name
+                .as_deref()
+                .unwrap_or_else(|| edge.tgt.as_str())
+                .to_owned()
+        };
+        let mut seen: std::collections::BTreeMap<(u32, String), usize> =
+            std::collections::BTreeMap::new();
+        let mut pair: Option<(u32, usize, usize)> = None;
+        for (at, (parent, _, edge)) in source.arcs.iter().enumerate() {
+            if let Some(&first) = seen.get(&(*parent, column(edge))) {
+                if pair.is_none_or(|(least, _, _)| *parent < least) {
+                    pair = Some((*parent, first, at));
+                }
+            } else {
+                seen.insert((*parent, column(edge)), at);
+            }
+        }
+        let mut arcs = source.arcs;
+        if let Some((_, first, second)) = pair {
+            arcs.swap(first, second);
+        }
+        WInstance::new(
+            source.nodes,
+            arcs,
+            source.fans,
+            source.root,
+            source.schema_root,
+        )
+    }
+
+    /// The root holding a discriminator no view shows.
+    #[must_use]
+    pub fn forged_root_discriminator(mut source: WInstance) -> WInstance {
+        let root = source.root;
+        if let Some(node) = source.nodes.get_mut(&root) {
+            node.discriminator = Some("forged".into());
+        }
+        source
+    }
+
+    /// The lowest-numbered item of a list of records (a node with children
+    /// of its own whose parent holds two or more children of its column)
+    /// holding a discriminator no view shows.
+    #[must_use]
+    pub fn forged_item_discriminator(mut source: WInstance) -> WInstance {
+        let column = |edge: &panproto_schema::Edge| {
+            edge.name
+                .as_deref()
+                .unwrap_or_else(|| edge.tgt.as_str())
+                .to_owned()
+        };
+        let parents: std::collections::BTreeSet<u32> =
+            source.arcs.iter().map(|(parent, _, _)| *parent).collect();
+        let mut siblings: std::collections::BTreeMap<(u32, String), usize> =
+            std::collections::BTreeMap::new();
+        for (parent, _, edge) in &source.arcs {
+            *siblings.entry((*parent, column(edge))).or_default() += 1;
+        }
+        let item = source
+            .arcs
+            .iter()
+            .filter(|(parent, child, edge)| {
+                parents.contains(child) && siblings[&(*parent, column(edge))] >= 2
+            })
+            .map(|(_, child, _)| *child)
+            .min();
+        if let Some(node) = item.and_then(|id| source.nodes.get_mut(&id)) {
+            node.discriminator = Some("forged".into());
+        }
+        source
+    }
+
+    /// The highest-numbered node of a graph with no edges out of it and
+    /// some into it, removed with the edges into it.
+    #[must_use]
+    pub fn dropped_graph_node(mut source: panproto_inst::GInstance) -> panproto_inst::GInstance {
+        let mut ids: Vec<u32> = source.nodes().keys().copied().collect();
+        ids.sort_unstable();
+        let leaf = ids
+            .into_iter()
+            .rev()
+            .find(|id| source.out_edges(*id).is_empty() && !source.in_edges(*id).is_empty());
+        if let Some(leaf) = leaf {
+            for edge in source.in_edges(leaf).to_vec() {
+                let _ = source.remove_edge(edge);
+            }
+            let _ = source.remove_node(leaf);
+        }
+        source
+    }
+
+    /// The highest-numbered edge of a graph removed.
+    #[must_use]
+    pub fn dropped_graph_edge(mut source: panproto_inst::GInstance) -> panproto_inst::GInstance {
+        if let Some(edge) = source.edges_sorted().map(|(id, _)| id).last() {
+            let _ = source.remove_edge(edge);
+        }
+        source
+    }
+
+    /// The lowest-numbered node of a graph holding a discriminator no view
+    /// shows.
+    #[must_use]
+    pub fn forged_graph_discriminator(
+        mut source: panproto_inst::GInstance,
+    ) -> panproto_inst::GInstance {
+        let least = source.nodes().keys().copied().min();
+        if let Some(node) = least.and_then(|id| source.node_mut(id)) {
+            node.discriminator = Some("forged".into());
+        }
+        source
+    }
+
     /// The highest-numbered childless node and the arc into it removed.
     #[must_use]
     pub fn dropped_child(mut source: WInstance) -> WInstance {

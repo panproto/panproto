@@ -1164,6 +1164,87 @@ fn put_gives_back_every_source_of_the_corpus_on_every_route() {
     );
 }
 
+/// A list of three records whose program carries `a` back through an
+/// inverse, and the view `get` takes of it.
+fn a_list_of_records() -> Case {
+    let item = serde_json::json!({"a": {"type": "integer"}, "b": {"type": "integer"}});
+    Case::new(serde_json::json!({
+        "name": "list",
+        "properties": {
+            "t": {"type": "integer"},
+            "items": {"type": "array", "items": {"type": "ref", "ref": "#it"}},
+        },
+        "defs": {"it": {"type": "object", "properties": item}},
+        "programs": {"com.example.note#it": [{"rewrite": "a", "to": "a + 1", "from": "a - 1"}]},
+        "source": {"t": 1, "items": [{"a": 1, "b": 10}, {"a": 2, "b": 20}, {"a": 3, "b": 30}]},
+    }))
+}
+
+/// A fault in the structure of every candidate put proposes, an arc out of
+/// its order among its siblings, a discriminator no view shows on the root
+/// or on an item, a node or an edge of a graph removed, is refused on every
+/// route: tree put of the view in memory, put of its JSON, and graph put.
+#[test]
+fn every_route_refuses_a_fault_in_the_structure_of_the_source() {
+    use lens::fault::{GraphFault, faults, with_fault, with_graph_fault};
+    let case = a_list_of_records();
+    let source = case.source();
+    let (view, complement) = get(&case.lens, &source).unwrap();
+    let shown = case.write(&view);
+    assert_eq!(
+        put(&case.lens, &view, &complement)
+            .ok()
+            .map(|found| case.write(&found)),
+        Some(case.json["source"].clone())
+    );
+    assert_eq!(
+        case.put_json(&shown, &complement).ok(),
+        Some(case.json["source"].clone())
+    );
+    let mut admitted = Vec::new();
+    let tree_faults: [(&str, lens::fault::Fault); 3] = [
+        ("swapped arcs", faults::swapped_arcs),
+        (
+            "forged root discriminator",
+            faults::forged_root_discriminator,
+        ),
+        (
+            "forged item discriminator",
+            faults::forged_item_discriminator,
+        ),
+    ];
+    for (name, fault) in tree_faults {
+        if let Ok(found) = with_fault(fault, || put(&case.lens, &view, &complement)) {
+            admitted.push(format!("{name}, in memory: {}", case.write(&found)));
+        }
+        if let Ok(found) = with_fault(fault, || case.put_json(&shown, &complement)) {
+            admitted.push(format!("{name}, serialized: {found}"));
+        }
+    }
+    let graph = panproto_core::inst::GInstance::from_wtype(&source).unwrap();
+    let (graph_view, graph_complement) = lens::graph_lens::get(&case.lens, &graph).unwrap();
+    assert!(lens::graph_lens::put(&case.lens, &graph_view, &graph_complement).is_ok());
+    let graph_faults: [(&str, GraphFault); 4] = [
+        ("moved graph integer", faults::moved_graph_integer),
+        ("dropped graph node", faults::dropped_graph_node),
+        ("dropped graph edge", faults::dropped_graph_edge),
+        (
+            "forged graph discriminator",
+            faults::forged_graph_discriminator,
+        ),
+    ];
+    for (name, fault) in graph_faults {
+        if with_graph_fault(fault, || {
+            lens::graph_lens::put(&case.lens, &graph_view, &graph_complement)
+        })
+        .is_ok()
+        {
+            admitted.push(format!("{name}, graph"));
+        }
+    }
+    assert_eq!(admitted, Vec::<String>::new());
+}
+
 /// Faults injected into every candidate put proposes, on every tree route:
 /// a route returns a source only where `get` of it, as the route hands it
 /// back, shows the view the route was given.
