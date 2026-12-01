@@ -295,6 +295,26 @@ fn check_put_get_of(
     }
 }
 
+/// Whether two edges of a graph view carry the same schema edge. A fan
+/// edge (`hyper_label` or `hyper_parent`) is compared by kind and name
+/// alone: its label's vertices are those its endpoints' anchors select, so
+/// put maps it back by those anchors, which the gate compares at the nodes,
+/// and get labels it from them; a view that re-anchors a hyper-edge's member
+/// and keeps the label of the edge into it is the view that relabels it.
+/// Every other edge is compared by its whole label, which put maps back as
+/// it is.
+fn same_edge_label(put: &Edge, got: &Edge) -> bool {
+    let fan = |edge: &Edge| {
+        edge.kind == panproto_inst::HYPER_LABEL_KIND
+            || edge.kind == panproto_inst::HYPER_PARENT_KIND
+    };
+    if fan(put) || fan(got) {
+        put.kind == got.kind && put.name == got.name
+    } else {
+        put == got
+    }
+}
+
 /// The first node of `view`, and field of it, at which `again` shows
 /// something else, or `None`: the two graphs are equal as definition 10 of
 /// the lens chapter of the book states it.
@@ -303,12 +323,8 @@ fn check_put_get_of(
 /// keys, since each `get` numbers them afresh; every other node and edge by
 /// its id. Matched, the two graphs hold the same nodes, each with the same
 /// anchor, discriminator, position, shape and annotations, and the same
-/// edges, each between the same nodes under a schema edge of the same kind
-/// and name at the same position. The vertices a schema edge joins are not
-/// compared: put maps an edge back by its endpoints' anchors, which are
-/// compared at the nodes, and get labels every edge it shows from them, so
-/// a view that re-anchors a node and keeps the labels of the edges at it is
-/// put as the one that relabels them. Their values and fields are those
+/// edges, each between the same nodes under the same schema edge
+/// ([`same_edge_label`]) at the same position. Their values and fields are those
 /// [`crate::child_fields::put_get_divergence`] finds no difference in, and
 /// a synthesized node's value and fields those of its match.
 fn graph_divergence(
@@ -393,8 +409,7 @@ fn graph_divergence(
         let same = again.edge(other).is_some_and(|got| {
             node_match(put.src) == got.src
                 && node_match(put.tgt) == got.tgt
-                && put.edge.kind == got.edge.kind
-                && put.edge.name == got.edge.name
+                && same_edge_label(&put.edge, &got.edge)
                 && put.position == got.position
         });
         if !same {
