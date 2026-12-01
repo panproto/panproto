@@ -1245,6 +1245,36 @@ fn every_route_refuses_a_fault_in_the_structure_of_the_source() {
     assert_eq!(admitted, Vec::<String>::new());
 }
 
+/// A view whose schema root is not its root's vertex is outside the image of
+/// get, and a candidate whose schema root no view shows does not reproduce
+/// the view: put refuses both, in memory and through JSON.
+#[test]
+fn put_refuses_a_schema_root_the_view_does_not_show() {
+    use lens::fault::{faults, with_fault};
+    let case = a_list_of_records();
+    let (view, complement) = get(&case.lens, &case.source()).unwrap();
+    let shown = case.write(&view);
+    let mut admitted = Vec::new();
+    for other in ["com.example.note#it", "nowhere"] {
+        let mut edited = view.clone();
+        edited.schema_root = other.into();
+        if let Ok(found) = put(&case.lens, &edited, &complement) {
+            admitted.push(format!("view at {other}: {}", case.write(&found)));
+        }
+    }
+    if let Ok(found) = with_fault(faults::forged_schema_root, || {
+        put(&case.lens, &view, &complement)
+    }) {
+        admitted.push(format!("forged, in memory: {}", case.write(&found)));
+    }
+    if let Ok(found) = with_fault(faults::forged_schema_root, || {
+        case.put_json(&shown, &complement)
+    }) {
+        admitted.push(format!("forged, serialized: {found}"));
+    }
+    assert_eq!(admitted, Vec::<String>::new());
+}
+
 /// Faults injected into every candidate put proposes, on every route of
 /// put that ends with the gate: a route returns a source only where `get` of
 /// it, as the route hands it back, shows the view the route was given, as
