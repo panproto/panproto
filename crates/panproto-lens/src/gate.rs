@@ -34,11 +34,12 @@ use crate::error::LensError;
 pub(crate) enum Route<'a> {
     /// The tree put was given.
     Tree(&'a WInstance),
-    /// The JSON put was given, written back by the target schema's writer;
-    /// a candidate source is read back from its JSON under
-    /// `source_protocol`, the protocol of the source schema.
+    /// The JSON put was given, read at the vertex `root` and written back
+    /// by the target schema's writer; a candidate source is read back from
+    /// its JSON under `source_protocol`, the protocol of the source schema.
     Json {
         source_protocol: &'a Protocol,
+        root: &'a str,
         view: serde_json::Value,
     },
 }
@@ -124,8 +125,9 @@ fn verdict(
         }
         Route::Json {
             source_protocol,
+            root,
             view,
-        } => json_divergence(lens, source_protocol, view, candidate),
+        } => json_divergence(lens, source_protocol, root, view, candidate),
     };
     let reproduces = put_get.is_none() && same_complement(complement, &taken);
     Verdict {
@@ -290,10 +292,12 @@ fn presented_alike(tree: &WInstance) -> WInstance {
 
 /// Why `candidate`, written as JSON and read back under `protocol`, the
 /// protocol of the source schema, at the candidate's schema root, is not
-/// a source whose `get`, written as JSON, is `view`, or `None` where it is.
+/// a source whose `get` is rooted at `root`, the vertex the view was read
+/// at, and, written as JSON, is `view`, or `None` where it is.
 fn json_divergence(
     lens: &Lens,
     protocol: &Protocol,
+    root: &str,
     view: &serde_json::Value,
     candidate: &WInstance,
 ) -> Option<LensError> {
@@ -321,13 +325,31 @@ fn json_divergence(
             ));
         }
     };
-    let shown = match crate::asymmetric::get(lens, &read)
-        .map_err(|error| error.to_string())
-        .and_then(|(again, _)| {
-            panproto_inst::to_json(&lens.tgt_schema, &again).map_err(|error| error.to_string())
-        }) {
+    let again = match crate::asymmetric::get(lens, &read) {
+        Ok((again, _)) => again,
+        Err(error) => {
+            return Some(unwritable(
+                "read back from its JSON has no view",
+                error.to_string(),
+            ));
+        }
+    };
+    if again.schema_root.as_str() != root {
+        return Some(crate::asymmetric::put_domain(
+            PutDomainError::TransformNotInvertible {
+                elem: ViewRef::Node(read.root),
+                field: "__schema_root__".to_owned(),
+            },
+        ));
+    }
+    let shown = match panproto_inst::to_json(&lens.tgt_schema, &again) {
         Ok(shown) => shown,
-        Err(error) => return Some(unwritable("read back from its JSON has no view", error)),
+        Err(error) => {
+            return Some(unwritable(
+                "read back from its JSON has no view",
+                error.to_string(),
+            ));
+        }
     };
     first_difference(view, &shown, String::new()).map(|at| {
         crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
@@ -507,6 +529,7 @@ pub fn put_serialized(
         panproto_inst::identity::IdentityPolicy::AllowLegacy,
         &Route::Json {
             source_protocol,
+            root: &root,
             view: written,
         },
     )?;
@@ -539,7 +562,7 @@ pub fn put_serialized_without_complement(
     })?;
     let source = crate::asymmetric::put_without_complement(lens, &parsed)?;
     let source = corrupted(source);
-    if let Some(error) = json_divergence(lens, source_protocol, &written, &source) {
+    if let Some(error) = json_divergence(lens, source_protocol, root, &written, &source) {
         return Err(error.into());
     }
     panproto_inst::to_json(&lens.src_schema, &source)
