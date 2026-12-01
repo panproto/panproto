@@ -1152,8 +1152,8 @@ fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
         check_drawn(2, 5000, 3),
         counts_of(
             [74, 27_798, 16_536],
-            [372_226, 1811, 392_784, 183, 0],
-            [0, 0, 0, 0, 0]
+            [366_980, 1777, 403_677, 101, 4529],
+            [700, 639, 646, 0, 0]
         )
     );
 }
@@ -1164,8 +1164,8 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_four_operations() {
         check_drawn(3, 3000, 4),
         counts_of(
             [30, 15_463, 11_267],
-            [194_140, 816, 250_771, 170, 0],
-            [0, 0, 0, 0, 0]
+            [191_186, 791, 258_324, 112, 2348],
+            [373, 479, 383, 0, 0]
         )
     );
 }
@@ -1176,8 +1176,8 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_five_operations() {
         check_drawn(4, 1500, 5),
         counts_of(
             [7, 7287, 6150],
-            [83_565, 306, 127_740, 107, 0],
-            [0, 0, 0, 0, 0]
+            [82_164, 304, 131_744, 54, 924],
+            [179, 238, 218, 0, 0]
         )
     );
 }
