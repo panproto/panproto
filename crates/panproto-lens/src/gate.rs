@@ -135,8 +135,8 @@ fn verdict(
 /// The nodes `get` synthesized are matched by their synthesis keys
 /// (`view_index` and `again_index`), since each `get` numbers them afresh;
 /// every other node by its id. Matched, the two views hold the same nodes,
-/// but for a childless child one holds where the other holds a field of its
-/// parent under the child's column; the same root; each node the same
+/// but for a childless child one holds where the other, and not the one,
+/// holds a field of its parent under the child's column; the same root; each node the same
 /// anchor, discriminator, position, shape and annotations; each parent the
 /// same children in the same order, each under the same column, but for
 /// those childless children; and the same fans. Their values and fields
@@ -168,16 +168,20 @@ fn tree_divergence(
             .to_owned()
     };
     // A childless child of `tree` whose parent holds in `other` the field
-    // the child shows: one field, held by the child in the one view and by
-    // its parent in the other.
+    // the child shows, and in `tree` does not: one field, held by the child
+    // in the one view and by its parent in the other.
     let folded = |tree: &WInstance, other: &WInstance, id: u32| -> bool {
         let leaf = !tree.arcs.iter().any(|(parent, _, _)| *parent == id);
+        let holds = |within: &WInstance, parent: &u32, key: &str| {
+            within
+                .nodes
+                .get(parent)
+                .is_some_and(|node| node.extra_fields.contains_key(key))
+        };
         leaf && tree.arcs.iter().any(|(parent, child, edge)| {
             *child == id
-                && other
-                    .nodes
-                    .get(parent)
-                    .is_some_and(|node| node.extra_fields.contains_key(&column(edge)))
+                && holds(other, parent, &column(edge))
+                && !holds(tree, parent, &column(edge))
         })
     };
     let mut ids: Vec<u32> = view
