@@ -40,7 +40,9 @@ mod mig;
 mod parse;
 mod project;
 mod protocols;
+mod protolens_fleet;
 mod schema;
+mod theory_identity;
 mod vcs;
 
 use pyo3::prelude::*;
@@ -83,6 +85,14 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Theory composition: TheoryDiagram, Composition, Provenance, compose
     compose::register(m)?;
+
+    // Theory identity and change classification: hash_theory,
+    // hash_theory_content, classify_theory_change
+    theory_identity::register(m)?;
+
+    // Protolens chains across theories and schemas: lift_protolens,
+    // apply_to_fleet, diff_to_protolens
+    protolens_fleet::register(m)?;
 
     // Lexicon parsing + schema-to-theory: parse_atproto_lexicon,
     // parse_schema_document, parse_schema_bundle, theory_of

@@ -473,3 +473,146 @@ def test_pi_along_an_inclusion_and_its_refusal_of_binary_operations() -> None:
             Model("Set", {"S": [0]}),
         )
     assert info.value.kind == "model_construction_unsupported"
+
+
+# ---------------------------------------------------------------------------
+# Identity and change classification
+# ---------------------------------------------------------------------------
+
+
+def test_content_hash_ignores_labels_and_binder_names_but_not_content() -> None:
+    a = (
+        TheoryBuilder("A")
+        .sort("M")
+        .op("mul", ["M", "M"], "M", ["a", "b"])
+        .eq("assoc", "mul(mul(x, y), z)", "mul(x, mul(y, z))")
+        .build()
+    )
+    b = (
+        TheoryBuilder("B")
+        .sort("M")
+        .op("mul", ["M", "M"], "M", ["p", "q"])
+        .eq("associativity", "mul(u, mul(v, w))", "mul(mul(u, v), w)")
+        .build()
+    )
+    c = (
+        TheoryBuilder("A")
+        .sort("M")
+        .op("mul", ["M", "M"], "M", ["a", "b"])
+        .eq("assoc", "mul(mul(x, y), z)", "mul(mul(x, y), z)")
+        .build()
+    )
+    assert panproto.hash_theory_content(a) == panproto.hash_theory_content(b)
+    assert panproto.hash_theory(a) != panproto.hash_theory(b)
+    assert panproto.hash_theory_content(a) != panproto.hash_theory_content(c)
+    assert len(panproto.hash_theory_content(a)) == 64
+
+
+def test_change_classification_reads_both_inclusions() -> None:
+    old = magma("Old")
+    added = (
+        TheoryBuilder("New")
+        .sort("M")
+        .op("mul", ["M", "M"], "M", ["a", "b"])
+        .op("unit", [], "M")
+        .build()
+    )
+    report = panproto.classify_theory_change(old, added)
+    assert report.classification == "backward-compatible"
+    assert (report.clients, report.models) == ("passed", "failed")
+    assert report.changes == [
+        {"kind": "added_op", "name": "unit", "breaks_clients": False, "breaks_models": True}
+    ]
+    dropped = panproto.classify_theory_change(monoid(), magma_unit())
+    assert dropped.classification == "breaking"
+    assert dropped.clients == "failed"
+    assert {c["kind"] for c in dropped.changes} == {"removed_equation"}
+    assert panproto.classify_theory_change(old, magma("Again")).classification == (
+        "fully-compatible"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Projects
+# ---------------------------------------------------------------------------
+
+
+def two_file_project(builder: panproto.ProjectBuilder) -> panproto.ProjectSchema:
+    builder.add_file(
+        "src/utils.ts",
+        b"export function add(a: number, b: number): number { return a + b; }\n",
+    )
+    builder.add_file("src/main.ts", b"import { add } from './utils';\nadd(1, 2);\n")
+    return panproto.build_project(builder)
+
+
+def test_projects_resolve_imports_by_the_given_rules() -> None:
+    defaults = panproto.default_resolve_rules()
+    assert panproto.ProjectBuilder().resolve_rules == defaults
+    resolved = two_file_project(panproto.ProjectBuilder()).resolved_imports
+    assert resolved
+    assert {(r["source_file"], r["target_file"]) for r in resolved} == {
+        ("src/main.ts", "src/utils.ts")
+    }
+    uses = [
+        panproto.ResolveRule(
+            r.protocol,
+            r.import_vertex_kind,
+            r.export_vertex_kind,
+            r.source_constraint_sort,
+            "uses",
+        )
+        for r in defaults
+        if r.protocol == "typescript"
+    ]
+    project = two_file_project(panproto.ProjectBuilder(resolve_rules=uses))
+    kinds = {e.kind for e in project.schema.edges}
+    assert "uses" in kinds
+    assert "imports" not in kinds
+    assert two_file_project(panproto.ProjectBuilder(resolve_rules=[])).resolved_imports == []
+
+
+# ---------------------------------------------------------------------------
+# Protolens chains across theories and schemas
+# ---------------------------------------------------------------------------
+
+
+def graph_protocol() -> panproto.Protocol:
+    return panproto.define_protocol(
+        {
+            "name": "fleet-test",
+            "schema_theory": "ThGraph",
+            "instance_theory": "ThWType",
+            "edge_rules": [],
+            "obj_kinds": ["object", "string"],
+            "constraint_sorts": [],
+        }
+    )
+
+
+def record(proto: panproto.Protocol, *fields: str) -> panproto.Schema:
+    builder = proto.schema()
+    builder.vertex("r", "object")
+    for field in fields:
+        builder.vertex(f"r.{field}", "string")
+        builder.edge("r", f"r.{field}", "prop", field)
+    return builder.build()
+
+
+def test_chains_apply_across_a_fleet_derive_from_diffs_and_lift() -> None:
+    proto = graph_protocol()
+    chain = panproto.remove_field("r.title")
+    fleet = panproto.apply_to_fleet(
+        chain,
+        {"has_title": record(proto, "title"), "elsewhere": record(proto)},
+        proto,
+    )
+    assert set(fleet.applied) == {"has_title"}
+    assert set(fleet.skipped) == {"elsewhere"}
+    assert "r.title" in fleet.skipped["elsewhere"][0]
+    derived = panproto.diff_to_protolens(record(proto, "text", "title"), record(proto, "title"))
+    assert len(derived) == 2
+    assert "drop_schema_edge" in derived.to_json()
+    identity = TheoryMorphism.identity(carrier_only("ThGraph", "Vertex"))
+    lifted = panproto.lift_protolens(chain, identity)
+    assert len(lifted) == len(chain)

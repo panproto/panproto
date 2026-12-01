@@ -454,7 +454,7 @@ fn coerce_proposals_to_json(
 pub struct PyProtolensChain {
     pub(crate) inner: Arc<lens::ProtolensChain>,
     field_transforms: Arc<HashMap<Name, Vec<FieldTransform>>>,
-    stages: Arc<Vec<panproto_core::lens_dsl::steps::CompiledStage>>,
+    pub(crate) stages: Arc<Vec<panproto_core::lens_dsl::steps::CompiledStage>>,
 }
 
 /// Serialized Python representation of a compiled protolens chain.
@@ -473,7 +473,7 @@ struct SerializedProtolensChain {
 }
 
 impl PyProtolensChain {
-    fn from_chain(chain: lens::ProtolensChain) -> Self {
+    pub(crate) fn from_chain(chain: lens::ProtolensChain) -> Self {
         Self::from_parts(chain, HashMap::new())
     }
 
@@ -492,7 +492,7 @@ impl PyProtolensChain {
         Self::from_stages(stages)
     }
 
-    fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
+    pub(crate) fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
         let mut steps = Vec::new();
         let mut field_transforms = HashMap::new();
         for stage in &stages {

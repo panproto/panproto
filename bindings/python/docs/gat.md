@@ -166,8 +166,35 @@ violations = panproto.check_model(model, theory)
 
 ## Model migration
 
-Given a morphism $f: \mathbb{T}_1 \to \mathbb{T}_2$, the pullback functor $f^*: \mathbf{Mod}(\mathbb{T}_2) \to \mathbf{Mod}(\mathbb{T}_1)$ reindexes a model's carrier sets and operations:
+Given a morphism $f: \mathbb{T}_1 \to \mathbb{T}_2$, the reduct $\Delta_f: \mathbf{Mod}(\mathbb{T}_2) \to \mathbf{Mod}(\mathbb{T}_1)$ reindexes a model's carrier sets and operations, evaluating the derived term an operation is sent to with the operation's parameters (declared by the domain theory) bound to its arguments:
 
 ```python
-migrated = panproto.migrate_model(morphism_spec, model)
+reduct = panproto.reduct_model(morphism, domain_theory, model)
+migrated = panproto.migrate_model(morphism, model, domain=domain_theory)  # the same
+```
+
+Without `domain`, `migrate_model` raises `ModelError` with `kind == "derived_term_needs_domain"` for a morphism that sends an operation to a term.
+
+The reduct has a left adjoint $\Sigma_f$, the free extension, and, when every operation of both theories is unary, a right adjoint $\Pi_f$:
+
+```python
+free = panproto.sigma_model(morphism, domain_theory, codomain_theory, model)
+free.model                # a model of the codomain, elements as Constructor values
+free.unit                 # per domain sort, each element paired with its image
+right = panproto.pi_model(morphism, domain_theory, codomain_theory, model)
+```
+
+Both saturate to a fixed point and raise `ModelError` (`"model_budget_exhausted"`) rather than return a truncated model, for instance for the free extension of a set along the theory of a successor; `"model_construction_unsupported"` names the sort with parameters, equation, or operation they do not apply to.
+
+## Identity and change classification
+
+`hash_theory_content` identifies a theory by its content, ignoring declaration order, the names of bound variables, the orientation of equations, and labels such as the theory's and its equations' names; `hash_theory` is the address of its bytes.
+
+```python
+panproto.hash_theory_content(theory)   # hex
+report = panproto.classify_theory_change(old, new)
+report.classification   # "fully-compatible", "backward-compatible", or "breaking"
+report.clients          # does old include into new (clients keep working)?
+report.models           # does new include into old (models stay models)?
+report.changes          # per declaration, with breaks_clients and breaks_models
 ```

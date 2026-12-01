@@ -319,6 +319,19 @@ def check_termination_via_lpo(
     theory: Theory, precedence: Sequence[str]
 ) -> list[RuleViolation]: ...
 def validate_rewrite_system(theory: Theory) -> RewriteSystemReport: ...
+def hash_theory(theory: Theory) -> str: ...
+def hash_theory_content(theory: Theory) -> str: ...
+
+class TheoryCompatReport:
+    classification: str
+    clients: str
+    models: str
+    client_error: str | None
+    model_error: str | None
+    changes: list[dict[str, JsonValue]]
+    def to_dict(self) -> dict[str, JsonValue]: ...
+
+def classify_theory_change(old: Theory, new: Theory) -> TheoryCompatReport: ...
 
 class TheoryDiagram:
     labels: list[str]
@@ -921,14 +934,45 @@ def parse_source_file(path: str, content: bytes) -> Schema: ...
 # Project / git bridge surface
 # ---------------------------------------------------------------------------
 
+def lift_protolens(chain: ProtolensChain, morphism: TheoryMorphism) -> ProtolensChain: ...
+
+class FleetResult:
+    applied: dict[str, Lens]
+    skipped: dict[str, list[str]]
+
+def apply_to_fleet(
+    chain: ProtolensChain, schemas: Mapping[str, Schema], protocol: Protocol
+) -> FleetResult: ...
+def diff_to_protolens(old: Schema, new: Schema) -> ProtolensChain: ...
+
+class ResolveRule:
+    protocol: str
+    import_vertex_kind: str
+    export_vertex_kind: str
+    source_constraint_sort: str
+    resolved_edge_kind: str
+    def __init__(
+        self,
+        protocol: str,
+        import_vertex_kind: str,
+        export_vertex_kind: str,
+        source_constraint_sort: str,
+        resolved_edge_kind: str,
+    ) -> None: ...
+
+def default_resolve_rules() -> list[ResolveRule]: ...
+
 class ProjectBuilder:
-    def __init__(self) -> None: ...
+    resolve_rules: list[ResolveRule]
+    def __init__(self, resolve_rules: Sequence[ResolveRule] | None = ...) -> None: ...
+    def set_resolve_rules(self, rules: Sequence[ResolveRule]) -> None: ...
     def add_file(self, path: str, content: bytes) -> None: ...
     def add_directory(self, path: str) -> None: ...
     def file_count(self) -> int: ...
 
 class ProjectSchema:
     schema: Schema
+    resolved_imports: list[dict[str, str]]
     def file_paths(self) -> list[str]: ...
     def protocol_map(self) -> dict[str, str]: ...
 

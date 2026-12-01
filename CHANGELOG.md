@@ -4,6 +4,8 @@ All notable changes to panproto will be documented in this file.
 
 ## [Unreleased]
 
+Breaking changes are described with their replacements in [Upgrade from 0.78 to 0.79](https://panproto.dev/book/how-to/upgrade-0.79.html).
+
 ### Added
 
 - **Theory composition in Python** (`panproto-py`): `compose` computes the colimit of a `TheoryDiagram` (built from labeled theories and morphisms, or by `span`, `by_name`, `discrete`, `parallel`) and returns a `Composition` with the result theory, the inclusion of every node, the `Provenance` of every source sort, operation, equation and policy, and the `CompositionReport` of every check; `Composition.verify_universal` checks another cocone against it. A refused composition raises `CompositionError` with the obstruction's `kind` and `detail`. ([#424](https://github.com/panproto/panproto/issues/424))
@@ -11,12 +13,17 @@ All notable changes to panproto will be documented in this file.
 - **Rewriting in Python** (`panproto-py`): `TheoryBuilder.directed_eq`, `normalize_term`, `normalize_with_witness`, `check_local_confluence`, `check_termination_via_lpo` and `validate_rewrite_system`. ([#424](https://github.com/panproto/panproto/issues/424))
 - **Models with operations in Python** (`panproto-py`): `Model(theory, carriers, ops)` interprets operations by callables or finite tables, with `eval`, `table`, `carriers` and `Constructor` values, and `verify_model` reports whether a model satisfies its theory as passed, failed, or incomplete, with each violation's assignment and values. ([#424](https://github.com/panproto/panproto/issues/424))
 - **The reduct of a model, and its two adjoints** (`panproto-gat`): `reduct_model(morphism, domain, model)` is the reduct along a theory morphism, evaluating derived-term assignments. `sigma_model` computes its left adjoint, the free extension of a model along a morphism, with the unit, and `pi_model` its right adjoint where one exists, when every operation of both theories is unary. Both saturate to a fixed point within a `ModelBudget` and refuse rather than truncate, with `GatError::ModelBudgetExhausted`, and refuse a theory they do not apply to with `GatError::ModelConstructionUnsupported` naming the declaration. Their universal properties are checked against brute-force hom-sets of the reference algebras (L-theories-9). Bound in Python as `reduct_model`, `sigma_model` (returning a `SigmaResult`) and `pi_model`, and `migrate_model` takes the `domain` theory. ([#428](https://github.com/panproto/panproto/issues/428))
+- **A content hash for theories** (`panproto-vcs`): `hash_theory_content` identifies a theory by its content, invariant under declaration order and repetition, the names of every bound variable, the orientation of undirected equations, and the names of the theory, its equations and its holes. `hash_theory` is unchanged and still addresses a theory's bytes in the object store. Agreement is checked against the reference definition of same content (L-theories-10); bound in Python as `hash_theory_content` and `hash_theory`. ([#429](https://github.com/panproto/panproto/issues/429))
+- **Classify changes to a theory** (`panproto-check`): `classify_theory_change(old, new)` reports whether the old theory includes into the new one (its clients keep working) and the new into the old one (its models stay models), each decided by `check_morphism`, the verdict (fully compatible, backward compatible, breaking), and the changes by declaration, equations matched by content. Bound in Python. ([#431](https://github.com/panproto/panproto/issues/431))
+- **Import resolution by given rules** (`panproto-project`): `ProjectBuilder::set_resolve_rules` and `with_resolve_rules` replace the built-in rules, and `ProjectSchema::resolved_imports` records the imports a build resolved, which it discarded. Bound in Python as `ResolveRule`, `default_resolve_rules()`, `ProjectBuilder(resolve_rules=...)` and `ProjectSchema.resolved_imports`. ([#424](https://github.com/panproto/panproto/issues/424))
+- **Protolens chains across theories and schemas in Python** (`panproto-py`): `lift_protolens` lifts a chain along a theory morphism, `apply_to_fleet` instantiates it at every schema it applies to and reports the others, and `diff_to_protolens` derives a chain from two schemas. ([#424](https://github.com/panproto/panproto/issues/424))
 - **Errors serialize** (`panproto-gat`): `GatError` serializes externally tagged in `snake_case`.
 - **Derived terms in theory-DSL morphisms and instances** (`panproto-theory-dsl`): an `op_map` value or an instance binding of an operation is a name or `{term: "..."}`, compiled to a derived-term assignment and checked by `check_morphism`. A sort bound to a term is `TheoryDslError::InstanceSortBinding`. ([#426](https://github.com/panproto/panproto/issues/426))
 
 ### Changed
 
 - **`TheoryMorphism.op_map` in Python lists renames only** (`panproto-py`): an operation sent to a derived term is in `term_map`, rendered in the term syntax; `op_map` rendered it among the renames.
+- **`ProjectSchema` has `resolved_imports`** (`panproto-project`): a struct literal adds the field.
 - **`MorphismSpec::op_map` and `InstanceSpec::bindings` hold an `ImageSpec`** (`panproto-theory-dsl`): a name is `ImageSpec::Name`, which `From<&str>` and `From<String>` build. Documents that name their images compile unchanged.
 
 ### Fixed
