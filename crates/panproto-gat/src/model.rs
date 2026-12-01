@@ -177,6 +177,27 @@ mod tests {
     }
 
     #[test]
+    fn migrate_model_refuses_a_derived_term_it_cannot_evaluate() {
+        let model = Model::new("Ints");
+        let op_map = std::collections::HashMap::from([(
+            Arc::from("mul"),
+            crate::morphism::OpAssignment::Term(crate::eq::Term::Var(Arc::from("a"))),
+        )]);
+        let morphism = TheoryMorphism::new(
+            "first",
+            "Magma",
+            "Ints",
+            std::collections::HashMap::new(),
+            op_map,
+        );
+        let result = migrate_model(&morphism, &model);
+        assert!(
+            matches!(result, Err(ref e) if e.to_string().contains("`mul`")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn integer_monoid_model() {
         let mut model = Model::new("Monoid");
 
