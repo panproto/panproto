@@ -12,6 +12,9 @@ categories.workspace = true
 
 [features]
 default = []
+# Lets tests corrupt the candidate sources put proposes
+# (`panproto_lens::fault`).
+fault-injection = ["panproto-lens/fault-injection"]
 # Enable full-AST tree-sitter parsing for 10 languages.
 # Adds C compilation dependencies (tree-sitter grammars).
 full-parse = ["dep:panproto-parse"]

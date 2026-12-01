@@ -344,7 +344,7 @@ impl ElementOps for WInstance {
         args: &[Literal],
         context: Option<u32>,
     ) -> Result<Literal, panproto_expr::ExprError> {
-        winstance_graph_builtin(self, op, args, context)
+        tree_graph_builtin(self, op, args, context)
     }
 
     fn attributes(&self, element_id: u32) -> HashMap<String, Value> {
@@ -662,8 +662,83 @@ fn edge_kind_arg(lit: &Literal) -> Result<Name, panproto_expr::ExprError> {
 }
 
 /// Graph builtins for [`WInstance`].
-fn winstance_graph_builtin(
-    instance: &WInstance,
+/// A tree as the graph builtins read it: its nodes, and the arcs out of
+/// each in arc order.
+pub(crate) trait BuiltinTree {
+    /// The node `id`, if the tree holds it.
+    fn node(&self, id: u32) -> Option<&Node>;
+    /// The targets and edges of the arcs out of `id`, in arc order.
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &SchemaEdge)>;
+}
+
+impl BuiltinTree for WInstance {
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &SchemaEdge)> {
+        self.arcs
+            .iter()
+            .filter(|(src, _, _)| *src == id)
+            .map(|(_, tgt, edge)| (*tgt, edge))
+            .collect()
+    }
+}
+
+/// A tree around a subtree, with its arcs indexed by parent, that the graph
+/// builtins read where they name a node a subtree does not hold
+/// ([`crate::TreeRuns::with_outside`]).
+#[derive(Debug)]
+pub struct OutsideTree<'t> {
+    tree: &'t WInstance,
+    by_parent: HashMap<u32, Vec<usize>>,
+}
+
+impl<'t> OutsideTree<'t> {
+    /// `tree`, its arcs indexed by parent.
+    #[must_use]
+    pub fn new(tree: &'t WInstance) -> Self {
+        let mut by_parent: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (at, (parent, _, _)) in tree.arcs.iter().enumerate() {
+            by_parent.entry(*parent).or_default().push(at);
+        }
+        Self { tree, by_parent }
+    }
+}
+
+/// A subtree read with the tree around it: a node the subtree holds, and the
+/// arcs out of it, are the subtree's; any other node, and the arcs out of
+/// it, are the outside tree's.
+pub(crate) struct Overlaid<'a> {
+    pub(crate) inner: &'a dyn BuiltinTree,
+    pub(crate) outer: &'a OutsideTree<'a>,
+}
+
+impl BuiltinTree for Overlaid<'_> {
+    fn node(&self, id: u32) -> Option<&Node> {
+        self.inner
+            .node(id)
+            .or_else(|| self.outer.tree.nodes.get(&id))
+    }
+
+    fn arcs_from(&self, id: u32) -> Vec<(u32, &SchemaEdge)> {
+        if self.inner.node(id).is_some() {
+            return self.inner.arcs_from(id);
+        }
+        self.outer.by_parent.get(&id).map_or_else(Vec::new, |arcs| {
+            arcs.iter()
+                .map(|&at| {
+                    let (_, tgt, edge) = &self.outer.tree.arcs[at];
+                    (*tgt, edge)
+                })
+                .collect()
+        })
+    }
+}
+
+/// Graph builtins over a tree.
+pub(crate) fn tree_graph_builtin(
+    tree: &dyn BuiltinTree,
     op: BuiltinOp,
     args: &[Literal],
     context: Option<u32>,
@@ -672,82 +747,53 @@ fn winstance_graph_builtin(
     match op {
         BuiltinOp::Edge => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let edge_kind =
-                args[1]
-                    .as_str()
-                    .ok_or_else(|| panproto_expr::ExprError::TypeError {
-                        expected: "string".into(),
-                        got: args[1].type_name().into(),
-                    })?;
-            let edge_name = Name::from(edge_kind);
-            for &(src, tgt, ref edge) in &instance.arcs {
-                if src == node_id && edge.kind == edge_name {
-                    if let Some(node) = instance.nodes.get(&tgt) {
-                        return Ok(node_to_literal(node));
-                    }
-                    return Ok(Literal::Null);
-                }
-            }
-            Ok(Literal::Null)
+            let edge_name = edge_kind_arg(&args[1])?;
+            Ok(tree
+                .arcs_from(node_id)
+                .into_iter()
+                .find(|(_, edge)| edge.kind == edge_name)
+                .and_then(|(tgt, _)| tree.node(tgt))
+                .map_or(Literal::Null, node_to_literal))
         }
         BuiltinOp::Edges => {
             let node_id = resolve_node_ref(&args[0], context)?;
             let edge_name = edge_kind_arg(&args[1])?;
             Ok(Literal::List(
-                instance
-                    .arcs
-                    .iter()
-                    .filter(|(src, _, edge)| *src == node_id && edge.kind == edge_name)
-                    .filter_map(|(_, tgt, _)| instance.nodes.get(tgt).map(node_to_literal))
+                tree.arcs_from(node_id)
+                    .into_iter()
+                    .filter(|(_, edge)| edge.kind == edge_name)
+                    .filter_map(|(tgt, _)| tree.node(tgt).map(node_to_literal))
                     .collect(),
             ))
         }
         BuiltinOp::Children => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let mut children = Vec::new();
-            for &(src, tgt, _) in &instance.arcs {
-                if src == node_id
-                    && let Some(node) = instance.nodes.get(&tgt)
-                {
-                    children.push(node_to_literal(node));
-                }
-            }
-            Ok(Literal::List(children))
+            Ok(Literal::List(
+                tree.arcs_from(node_id)
+                    .into_iter()
+                    .filter_map(|(tgt, _)| tree.node(tgt).map(node_to_literal))
+                    .collect(),
+            ))
         }
         BuiltinOp::HasEdge => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let edge_kind =
-                args[1]
-                    .as_str()
-                    .ok_or_else(|| panproto_expr::ExprError::TypeError {
-                        expected: "string".into(),
-                        got: args[1].type_name().into(),
-                    })?;
-            let edge_name = Name::from(edge_kind);
-            let found = instance
-                .arcs
-                .iter()
-                .any(|(src, _, edge)| *src == node_id && edge.kind == edge_name);
-            Ok(Literal::Bool(found))
+            let edge_name = edge_kind_arg(&args[1])?;
+            Ok(Literal::Bool(
+                tree.arcs_from(node_id)
+                    .iter()
+                    .any(|(_, edge)| edge.kind == edge_name),
+            ))
         }
         BuiltinOp::EdgeCount => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            let count = instance
-                .arcs
-                .iter()
-                .filter(|(src, _, _)| *src == node_id)
-                .count();
-            #[allow(clippy::cast_possible_wrap)]
-            Ok(Literal::Int(count as i64))
+            let count = tree.arcs_from(node_id).len();
+            Ok(Literal::Int(i64::try_from(count).unwrap_or(i64::MAX)))
         }
         BuiltinOp::Anchor => {
             let node_id = resolve_node_ref(&args[0], context)?;
-            instance
-                .nodes
-                .get(&node_id)
-                .map_or(Ok(Literal::Null), |node| {
-                    Ok(Literal::Str(node.anchor.as_ref().into()))
-                })
+            Ok(tree.node(node_id).map_or(Literal::Null, |node| {
+                Literal::Str(node.anchor.as_ref().into())
+            }))
         }
         _ => Ok(Literal::Null),
     }
@@ -1525,5 +1571,298 @@ mod tests {
             )
             .unwrap();
         assert_eq!(anchor, Literal::Str("posts".into()));
+    }
+
+    /// Every builtin.
+    const EVERY_BUILTIN: [BuiltinOp; 64] = [
+        BuiltinOp::Add,
+        BuiltinOp::Sub,
+        BuiltinOp::Mul,
+        BuiltinOp::Div,
+        BuiltinOp::Mod,
+        BuiltinOp::Neg,
+        BuiltinOp::Abs,
+        BuiltinOp::Floor,
+        BuiltinOp::Ceil,
+        BuiltinOp::Round,
+        BuiltinOp::Eq,
+        BuiltinOp::Neq,
+        BuiltinOp::Lt,
+        BuiltinOp::Lte,
+        BuiltinOp::Gt,
+        BuiltinOp::Gte,
+        BuiltinOp::And,
+        BuiltinOp::Or,
+        BuiltinOp::Not,
+        BuiltinOp::Concat,
+        BuiltinOp::Len,
+        BuiltinOp::Slice,
+        BuiltinOp::Upper,
+        BuiltinOp::Lower,
+        BuiltinOp::Trim,
+        BuiltinOp::Split,
+        BuiltinOp::Join,
+        BuiltinOp::Replace,
+        BuiltinOp::Contains,
+        BuiltinOp::Map,
+        BuiltinOp::Filter,
+        BuiltinOp::Fold,
+        BuiltinOp::Append,
+        BuiltinOp::Head,
+        BuiltinOp::Tail,
+        BuiltinOp::Reverse,
+        BuiltinOp::FlatMap,
+        BuiltinOp::Length,
+        BuiltinOp::Range,
+        BuiltinOp::MergeRecords,
+        BuiltinOp::Keys,
+        BuiltinOp::Values,
+        BuiltinOp::HasField,
+        BuiltinOp::DefaultVal,
+        BuiltinOp::Clamp,
+        BuiltinOp::TruncateStr,
+        BuiltinOp::IntToFloat,
+        BuiltinOp::FloatToInt,
+        BuiltinOp::IntToStr,
+        BuiltinOp::FloatToStr,
+        BuiltinOp::StrToInt,
+        BuiltinOp::StrToFloat,
+        BuiltinOp::TypeOf,
+        BuiltinOp::IsNull,
+        BuiltinOp::IsList,
+        BuiltinOp::Edge,
+        BuiltinOp::Children,
+        BuiltinOp::HasEdge,
+        BuiltinOp::EdgeCount,
+        BuiltinOp::Anchor,
+        BuiltinOp::Edges,
+        BuiltinOp::ToString,
+        BuiltinOp::ParseDecimal,
+        BuiltinOp::DecimalToFloat,
+    ];
+
+    /// The graph builtins among every builtin, each named without a
+    /// wildcard, so that a new builtin is classified here before it compiles.
+    fn every_graph_builtin() -> Vec<BuiltinOp> {
+        EVERY_BUILTIN
+            .into_iter()
+            .filter(|op| match op {
+                BuiltinOp::Edge
+                | BuiltinOp::Children
+                | BuiltinOp::HasEdge
+                | BuiltinOp::EdgeCount
+                | BuiltinOp::Anchor
+                | BuiltinOp::Edges => true,
+                BuiltinOp::Add
+                | BuiltinOp::Sub
+                | BuiltinOp::Mul
+                | BuiltinOp::Div
+                | BuiltinOp::Mod
+                | BuiltinOp::Neg
+                | BuiltinOp::Abs
+                | BuiltinOp::Floor
+                | BuiltinOp::Ceil
+                | BuiltinOp::Round
+                | BuiltinOp::Eq
+                | BuiltinOp::Neq
+                | BuiltinOp::Lt
+                | BuiltinOp::Lte
+                | BuiltinOp::Gt
+                | BuiltinOp::Gte
+                | BuiltinOp::And
+                | BuiltinOp::Or
+                | BuiltinOp::Not
+                | BuiltinOp::Concat
+                | BuiltinOp::Len
+                | BuiltinOp::Slice
+                | BuiltinOp::Upper
+                | BuiltinOp::Lower
+                | BuiltinOp::Trim
+                | BuiltinOp::Split
+                | BuiltinOp::Join
+                | BuiltinOp::Replace
+                | BuiltinOp::Contains
+                | BuiltinOp::Map
+                | BuiltinOp::Filter
+                | BuiltinOp::Fold
+                | BuiltinOp::Append
+                | BuiltinOp::Head
+                | BuiltinOp::Tail
+                | BuiltinOp::Reverse
+                | BuiltinOp::FlatMap
+                | BuiltinOp::Length
+                | BuiltinOp::Range
+                | BuiltinOp::MergeRecords
+                | BuiltinOp::Keys
+                | BuiltinOp::Values
+                | BuiltinOp::HasField
+                | BuiltinOp::DefaultVal
+                | BuiltinOp::Clamp
+                | BuiltinOp::TruncateStr
+                | BuiltinOp::IntToFloat
+                | BuiltinOp::FloatToInt
+                | BuiltinOp::IntToStr
+                | BuiltinOp::FloatToStr
+                | BuiltinOp::StrToInt
+                | BuiltinOp::StrToFloat
+                | BuiltinOp::TypeOf
+                | BuiltinOp::IsNull
+                | BuiltinOp::IsList
+                | BuiltinOp::ToString
+                | BuiltinOp::ParseDecimal
+                | BuiltinOp::DecimalToFloat => false,
+            })
+            .collect()
+    }
+
+    /// A record with four scalar children and one record child, the
+    /// scalars holding `values`.
+    fn tree_holding(values: [Option<FieldPresence>; 4]) -> WInstance {
+        let mut nodes = HashMap::new();
+        let mut root = Node::new(0, "r");
+        root.extra_fields.insert("f".into(), Value::Int(1));
+        nodes.insert(0, root);
+        let mut arcs = Vec::new();
+        for (at, value) in (1_u32..).zip(values) {
+            let key = format!("k{at}");
+            let mut child = Node::new(at, format!("r.{key}").as_str());
+            child.value = value;
+            nodes.insert(at, child);
+            arcs.push((
+                0,
+                at,
+                SchemaEdge {
+                    src: "r".into(),
+                    tgt: format!("r.{key}").into(),
+                    kind: "prop".into(),
+                    name: Some(key.into()),
+                },
+            ));
+        }
+        let mut record = Node::new(5, "r.k5");
+        record
+            .extra_fields
+            .insert("g".into(), Value::Str("x".into()));
+        nodes.insert(5, record);
+        arcs.push((
+            0,
+            5,
+            SchemaEdge {
+                src: "r".into(),
+                tgt: "r.k5".into(),
+                kind: "prop".into(),
+                name: Some("k5".into()),
+            },
+        ));
+        WInstance::new(nodes, arcs, Vec::new(), 0, Name::from("r"))
+    }
+
+    /// What every graph builtin returns, and every node as a builtin
+    /// presents it, does not depend on the values the nodes hold: two trees
+    /// alike but for their values (different values, absent, null and none)
+    /// give the same results, through the tree, its index by parent, a
+    /// subtree read with the tree around it, and the instance resolver.
+    #[test]
+    fn no_graph_builtin_returns_a_value() {
+        let present = |value: i64| Some(FieldPresence::Present(Value::Int(value)));
+        let trees = [
+            tree_holding([present(1), present(2), Some(FieldPresence::Null), None]),
+            tree_holding([
+                present(9),
+                Some(FieldPresence::Absent),
+                present(3),
+                Some(FieldPresence::Present(Value::Str("v".into()))),
+            ]),
+            tree_holding([
+                None,
+                Some(FieldPresence::Null),
+                Some(FieldPresence::Absent),
+                present(0),
+            ]),
+        ];
+        let builtins = every_graph_builtin();
+        assert_eq!(builtins.len(), 6);
+        let references: Vec<Literal> = (0..7)
+            .map(Literal::Int)
+            .chain([Literal::Str("self".into())])
+            .collect();
+        let kinds = [Literal::Str("prop".into()), Literal::Str("item".into())];
+        let mut compared = 0;
+        let results = |tree: &WInstance| -> Vec<String> {
+            let index = crate::wtype::TreeChildren::new(tree);
+            let below = WInstance::new(
+                tree.nodes
+                    .iter()
+                    .filter(|(id, _)| **id >= 1 && **id <= 2)
+                    .map(|(id, node)| (*id, node.clone()))
+                    .collect(),
+                Vec::new(),
+                Vec::new(),
+                1,
+                Name::from("r.k1"),
+            );
+            let outside = OutsideTree::new(tree);
+            let overlaid = Overlaid {
+                inner: &below,
+                outer: &outside,
+            };
+            let mut out = Vec::new();
+            for id in 0..6 {
+                out.push(format!("{:?}", tree.nodes.get(&id).map(node_to_literal)));
+            }
+            for op in &builtins {
+                for reference in &references {
+                    let argument_sets: Vec<Vec<Literal>> =
+                        if matches!(op, BuiltinOp::Edge | BuiltinOp::Edges | BuiltinOp::HasEdge) {
+                            kinds
+                                .iter()
+                                .map(|kind| vec![reference.clone(), kind.clone()])
+                                .collect()
+                        } else {
+                            vec![vec![reference.clone()]]
+                        };
+                    for arguments in argument_sets {
+                        for context in [0, 1, 5] {
+                            let views: [&dyn BuiltinTree; 3] = [tree, &index, &overlaid];
+                            for view in views {
+                                out.push(format!(
+                                    "{:?}",
+                                    tree_graph_builtin(view, *op, &arguments, Some(context))
+                                ));
+                            }
+                            let expr = panproto_expr::Expr::Builtin(
+                                *op,
+                                arguments
+                                    .iter()
+                                    .cloned()
+                                    .map(panproto_expr::Expr::Lit)
+                                    .collect(),
+                            );
+                            out.push(format!(
+                                "{:?}",
+                                crate::instance_env::eval_with_instance(
+                                    &expr,
+                                    &panproto_expr::Env::new(),
+                                    &panproto_expr::EvalConfig::default(),
+                                    tree,
+                                    Some(context)
+                                )
+                            ));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let first = results(&trees[0]);
+        for tree in &trees[1..] {
+            let other = results(tree);
+            assert_eq!(first.len(), other.len());
+            for (a, b) in first.iter().zip(&other) {
+                assert_eq!(a, b);
+                compared += 1;
+            }
+        }
+        assert!(compared > 0);
     }
 }

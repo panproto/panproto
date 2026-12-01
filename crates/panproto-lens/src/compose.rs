@@ -1699,10 +1699,13 @@ mod tests {
             .test_unwrap("root exists")
             .anchor = Name::from("b");
         sequential_view.schema_root = Name::from("b");
-        let intermediate = crate::asymmetric::put(&second, &sequential_view, &second_complement)
-            .test_unwrap("second put uses identity extension outside c");
-        let sequential = crate::asymmetric::put(&first, &intermediate, &first_complement)
-            .test_unwrap("first put maps b back to a");
+        // The fused view is outside get's image, so put of it refuses; the
+        // sources put restores before its gate show the reverse maps apart.
+        let intermediate =
+            crate::gate::restore_as_held(&second, &sequential_view, &second_complement)
+                .test_unwrap("second restoration uses identity extension outside c");
+        let sequential = crate::gate::restore_as_held(&first, &intermediate, &first_complement)
+            .test_unwrap("first restoration maps b back to a");
 
         let candidate = fuse(&first, &second).test_unwrap("the structural migrations compose");
         let (mut fused_view, fused_complement) =
@@ -1713,8 +1716,9 @@ mod tests {
             .test_unwrap("root exists")
             .anchor = Name::from("b");
         fused_view.schema_root = Name::from("b");
-        let fused = crate::asymmetric::put(&candidate, &fused_view, &fused_complement)
-            .test_unwrap("candidate put uses its own identity extension");
+        assert!(crate::asymmetric::put(&candidate, &fused_view, &fused_complement).is_err());
+        let fused = crate::gate::restore_as_held(&candidate, &fused_view, &fused_complement)
+            .test_unwrap("candidate restoration uses its own identity extension");
 
         assert_eq!(sequential.nodes[&0].anchor, Name::from("a"));
         assert_eq!(fused.nodes[&0].anchor, Name::from("b"));
@@ -1756,18 +1760,23 @@ mod tests {
             crate::asymmetric::get(&second, &middle).test_unwrap("second tree get");
         sequential_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
         sequential_view.schema_root = Name::from("y");
-        let intermediate = crate::asymmetric::put(&second, &sequential_view, &second_complement)
-            .test_unwrap("second put uses identity extension at y");
-        let sequential = crate::asymmetric::put(&first, &intermediate, &first_complement)
-            .test_unwrap("first put uses its raw reverse entry");
+        // The view is outside get's image, so put refuses it; the sources
+        // put restores before its gate show the reverse maps apart.
+        assert!(crate::asymmetric::put(&second, &sequential_view, &second_complement).is_err());
+        let intermediate =
+            crate::gate::restore_as_held(&second, &sequential_view, &second_complement)
+                .test_unwrap("second restoration uses identity extension at y");
+        let sequential = crate::gate::restore_as_held(&first, &intermediate, &first_complement)
+            .test_unwrap("first restoration uses its raw reverse entry");
 
         let candidate = fuse(&first, &second).test_unwrap("the raw migrations compose");
         let (mut fused_view, fused_complement) =
             crate::asymmetric::get(&candidate, &source).test_unwrap("candidate tree get");
         fused_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
         fused_view.schema_root = Name::from("y");
-        let fused = crate::asymmetric::put(&candidate, &fused_view, &fused_complement)
-            .test_unwrap("candidate put uses its composed reverse map");
+        assert!(crate::asymmetric::put(&candidate, &fused_view, &fused_complement).is_err());
+        let fused = crate::gate::restore_as_held(&candidate, &fused_view, &fused_complement)
+            .test_unwrap("candidate restoration uses its composed reverse map");
 
         assert_eq!(sequential.nodes[&0].anchor, Name::from("x"));
         assert_eq!(fused.nodes[&0].anchor, Name::from("y"));

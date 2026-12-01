@@ -1,0 +1,1077 @@
+[
+{
+ "name": "rename of a value, shown changed",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"n": "old", "m": "x"},
+ "view": {"n": "new", "m": "x"},
+ "puts": [
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": "zz", "m": "x"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"n": "new", "m": "y"}, "source": {"n": "old", "m": "y"}},
+  {"view": {"n": "foo", "m": "y"}, "source": {"n": "foo", "m": "y"}},
+  {"view": {"n": "old", "m": "x"}, "source": "refused"},
+  {"view": {"m": "x"}, "source": {"m": "x"}}
+ ],
+ "undo": true
+},
+{
+ "name": "rename of a value, shown unchanged",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"n": "foo", "m": "x"},
+ "view": {"n": "foo", "m": "x"},
+ "puts": [
+  {"view": {"n": "foo", "m": "x"}, "source": {"n": "foo", "m": "x"}},
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": "old", "m": "x"}, "source": "refused"},
+  {"view": {"n": "bar", "m": "x"}, "source": {"n": "bar", "m": "x"}},
+  {"view": {"n": "foo", "m": "y"}, "source": {"n": "foo", "m": "y"}},
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}}
+ ],
+ "undo": true
+},
+{
+ "name": "rename of a value, null",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"n": null, "m": "x"},
+ "view": {"n": null, "m": "x"},
+ "puts": [
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": null, "m": "y"}, "source": {"n": null, "m": "y"}},
+  {"view": {"m": "x"}, "source": {"m": "x"}}
+ ],
+ "undo": false
+},
+{
+ "name": "rename of a value, absent",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"m": "x"},
+ "view": {"m": "x"},
+ "puts": [
+  {"view": {"m": "x"}, "source": {"m": "x"}},
+  {"view": {"m": "x", "n": "new"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"m": "x", "n": "zz"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"m": "x", "n": "old"}, "source": "refused"},
+  {"view": {"m": "x", "n": null}, "source": {"n": null, "m": "x"}}
+ ],
+ "undo": false
+},
+{
+ "name": "rename of a value, the source already at the new value",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"n": "new", "m": "x"},
+ "view": {"n": "new", "m": "x"},
+ "puts": [
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "new", "m": "x"}},
+  {"view": {"n": "foo", "m": "x"}, "source": {"n": "foo", "m": "x"}},
+  {"view": {"n": "new", "m": "y"}, "source": {"n": "new", "m": "y"}}
+ ],
+ "undo": false
+},
+{
+ "name": "rename of a value, enum source",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string", "enum": ["old", "foo"]}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"n": "foo"},
+ "view": {"n": "foo"},
+ "puts": [
+  {"view": {"n": "foo"}, "source": {"n": "foo"}},
+  {"view": {"n": "new"}, "source": {"n": "old"}}
+ ],
+ "undo": false
+},
+{
+ "name": "rename of a value, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n"}],
+ "source": {"n": "old", "m": "x"},
+ "view": {"n": "new", "m": "x"},
+ "puts": [
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": "zz", "m": "x"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"n": "new", "m": "y"}, "source": {"n": "old", "m": "y"}},
+  {"view": {"n": "old", "m": "x"}, "source": "refused"},
+  {"view": {"m": "x"}, "source": {"m": "x"}}
+ ],
+ "undo": false
+},
+{
+ "name": "rename of a value, no inverse, shown unchanged",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n"}],
+ "source": {"n": "foo", "m": "x"},
+ "view": {"n": "foo", "m": "x"},
+ "puts": [
+  {"view": {"n": "foo", "m": "x"}, "source": {"n": "foo", "m": "x"}},
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "new", "m": "x"}},
+  {"view": {"n": "old", "m": "x"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "null as a value",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if is_null n then \"none\" else n", "from": "if n == \"none\" then Nothing else n"}],
+ "source": {"n": null, "m": "x"},
+ "view": {"n": "none", "m": "x"},
+ "puts": [
+  {"view": {"n": "none", "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": "none", "m": "y"}, "source": {"n": null, "m": "y"}},
+  {"view": {"n": "abc", "m": "x"}, "source": {"n": "abc", "m": "x"}},
+  {"view": {"n": null, "m": "x"}, "source": "refused"},
+  {"view": {"m": "x"}, "source": {"m": "x"}}
+ ],
+ "undo": true
+},
+{
+ "name": "null as a value, present source",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if is_null n then \"none\" else n", "from": "if n == \"none\" then Nothing else n"}],
+ "source": {"n": "abc", "m": "x"},
+ "view": {"n": "abc", "m": "x"},
+ "puts": [
+  {"view": {"n": "abc", "m": "x"}, "source": {"n": "abc", "m": "x"}},
+  {"view": {"n": "none", "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": "d", "m": "x"}, "source": {"n": "d", "m": "x"}}
+ ],
+ "undo": true
+},
+{
+ "name": "null as a value, absent source",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if is_null n then \"none\" else n", "from": "if n == \"none\" then Nothing else n"}],
+ "source": {"m": "x"},
+ "view": {"m": "x"},
+ "puts": [
+  {"view": {"m": "x"}, "source": {"m": "x"}},
+  {"view": {"m": "x", "n": "none"}, "source": {"n": null, "m": "x"}},
+  {"view": {"m": "x", "n": "d"}, "source": {"n": "d", "m": "x"}},
+  {"view": {"m": "x", "n": null}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "null as a value, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if is_null n then \"none\" else n"}],
+ "source": {"n": null, "m": "x"},
+ "view": {"n": "none", "m": "x"},
+ "puts": [
+  {"view": {"n": "none", "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": "none", "m": "y"}, "source": {"n": null, "m": "y"}},
+  {"view": {"n": "x", "m": "x"}, "source": {"n": "x", "m": "x"}},
+  {"view": {"n": null, "m": "x"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "null as zero",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "if is_null n then 0 else n", "from": "if n == 0 then Nothing else n"}],
+ "source": {"n": null, "m": 1},
+ "view": {"n": 0, "m": 1},
+ "puts": [
+  {"view": {"n": 0, "m": 1}, "source": {"n": null, "m": 1}},
+  {"view": {"n": 0, "m": 2}, "source": {"n": null, "m": 2}},
+  {"view": {"n": 5, "m": 1}, "source": {"n": 5, "m": 1}}
+ ],
+ "undo": true
+},
+{
+ "name": "identity of a null",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "n", "from": "n"}],
+ "source": {"n": null, "m": "x"},
+ "view": {"n": null, "m": "x"},
+ "puts": [
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": null, "m": "y"}, "source": {"n": null, "m": "y"}},
+  {"view": {"n": "a", "m": "x"}, "source": {"n": "a", "m": "x"}}
+ ],
+ "undo": false
+},
+{
+ "name": "identity of a null, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"n": null, "m": "x"},
+ "view": {"n": null, "m": "x"},
+ "puts": [
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"n": null, "m": "y"}, "source": {"n": null, "m": "y"}},
+  {"view": {"n": "a", "m": "x"}, "source": {"n": "a", "m": "x"}}
+ ],
+ "undo": false
+},
+{
+ "name": "a value to null, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"3\" then Nothing else n"}],
+ "source": {"n": "3", "m": "x"},
+ "view": {"n": null, "m": "x"},
+ "puts": [
+  {"view": {"n": null, "m": "x"}, "source": {"n": "3", "m": "x"}},
+  {"view": {"n": null, "m": "y"}, "source": {"n": "3", "m": "y"}},
+  {"view": {"n": "4", "m": "x"}, "source": {"n": "4", "m": "x"}},
+  {"view": {"n": "3", "m": "x"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "case folding, upper source",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "lower n", "from": "upper n"}],
+ "source": {"n": "ABC", "m": "x"},
+ "view": {"n": "abc", "m": "x"},
+ "puts": [
+  {"view": {"n": "abc", "m": "x"}, "source": {"n": "ABC", "m": "x"}},
+  {"view": {"n": "xyz", "m": "x"}, "source": {"n": "XYZ", "m": "x"}},
+  {"view": {"n": "abc", "m": "y"}, "source": {"n": "ABC", "m": "y"}},
+  {"view": {"n": "Xy", "m": "x"}, "source": "refused"}
+ ],
+ "undo": true
+},
+{
+ "name": "case folding, lower source",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "lower n", "from": "upper n"}],
+ "source": {"n": "abc", "m": "x"},
+ "view": {"n": "abc", "m": "x"},
+ "puts": [
+  {"view": {"n": "abc", "m": "x"}, "source": {"n": "abc", "m": "x"}},
+  {"view": {"n": "xyz", "m": "x"}, "source": {"n": "XYZ", "m": "x"}},
+  {"view": {"n": "abc", "m": "y"}, "source": {"n": "abc", "m": "y"}}
+ ],
+ "undo": false
+},
+{
+ "name": "exchange of two values",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "if n == 1 then 2 else if n == 2 then 1 else n", "from": "if n == 1 then 2 else if n == 2 then 1 else n"}],
+ "source": {"n": 2},
+ "view": {"n": 1},
+ "puts": [
+  {"view": {"n": 1}, "source": {"n": 2}},
+  {"view": {"n": 2}, "source": {"n": 1}},
+  {"view": {"n": 3}, "source": {"n": 3}}
+ ],
+ "undo": true
+},
+{
+ "name": "integer shown as a string",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "int_to_str n", "from": "str_to_int n"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": "3", "m": 1},
+ "puts": [
+  {"view": {"n": "3", "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": "5", "m": 1}, "source": {"n": 5, "m": 1}},
+  {"view": {"n": "3", "m": 2}, "source": {"n": 3, "m": 2}},
+  {"view": {"n": "abc", "m": 1}, "source": "refused"},
+  {"view": {"m": 1}, "source": {"m": 1}}
+ ],
+ "undo": true
+},
+{
+ "name": "integer shown as a string, absent",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "int_to_str n", "from": "str_to_int n"}],
+ "source": {"m": 1},
+ "view": {"m": 1},
+ "puts": [
+  {"view": {"m": 1}, "source": {"m": 1}},
+  {"view": {"m": 1, "n": "5"}, "source": {"n": 5, "m": 1}},
+  {"view": {"m": 1, "n": "abc"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "integer shown as a float",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "int_to_float n", "from": "float_to_int n"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 3.0, "m": 1},
+ "puts": [
+  {"view": {"n": 3.0, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 4.0, "m": 1}, "source": {"n": 4, "m": 1}},
+  {"view": {"n": 3.0, "m": 2}, "source": {"n": 3, "m": 2}}
+ ],
+ "undo": true
+},
+{
+ "name": "string shown as an integer",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "str_to_int n", "from": "int_to_str n"}],
+ "source": {"n": "3", "m": 1},
+ "view": {"n": 3, "m": 1},
+ "puts": [
+  {"view": {"n": 3, "m": 1}, "source": {"n": "3", "m": 1}},
+  {"view": {"n": 5, "m": 1}, "source": {"n": "5", "m": 1}},
+  {"view": {"n": 3, "m": 2}, "source": {"n": "3", "m": 2}}
+ ],
+ "undo": true
+},
+{
+ "name": "string shown as an integer, absent",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "str_to_int n", "from": "int_to_str n"}],
+ "source": {"m": 1},
+ "view": {"m": 1},
+ "puts": [
+  {"view": {"m": 1}, "source": {"m": 1}},
+  {"view": {"m": 1, "n": 5}, "source": {"n": "5", "m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "boolean",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "boolean"}},
+ "transforms": [{"rewrite": "n", "to": "not n", "from": "not n"}],
+ "source": {"n": true},
+ "view": {"n": false},
+ "puts": [
+  {"view": {"n": false}, "source": {"n": true}},
+  {"view": {"n": true}, "source": {"n": false}}
+ ],
+ "undo": true
+},
+{
+ "name": "integer shown as a boolean",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n == 3", "from": "if n then 3 else 4"}],
+ "source": {"n": 7},
+ "view": {"n": false},
+ "puts": [
+  {"view": {"n": false}, "source": {"n": 7}},
+  {"view": {"n": true}, "source": {"n": 3}}
+ ],
+ "undo": false
+},
+{
+ "name": "string shown as a list",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "[n]", "from": "head n"}],
+ "source": {"n": "a", "m": 1},
+ "view": {"n": ["a"], "m": 1},
+ "puts": [
+  {"view": {"n": ["a"], "m": 1}, "source": {"n": "a", "m": 1}},
+  {"view": {"n": ["b"], "m": 1}, "source": {"n": "b", "m": 1}},
+  {"view": {"n": ["a"], "m": 2}, "source": {"n": "a", "m": 2}}
+ ],
+ "undo": true
+},
+{
+ "name": "string shown as a record",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "{ v = n }", "from": "n.v"}],
+ "source": {"n": "a", "m": 1},
+ "view": {"n": {"v": "a"}, "m": 1},
+ "puts": [
+  {"view": {"n": {"v": "a"}, "m": 1}, "source": {"n": "a", "m": 1}},
+  {"view": {"n": {"v": "b"}, "m": 1}, "source": {"n": "b", "m": 1}},
+  {"view": {"n": {"v": "a"}, "m": 2}, "source": {"n": "a", "m": 2}}
+ ],
+ "undo": true
+},
+{
+ "name": "string shown as a record, absent",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "{ v = n }", "from": "n.v"}],
+ "source": {"m": 1},
+ "view": {"m": 1},
+ "puts": [
+  {"view": {"m": 1}, "source": {"m": 1}},
+  {"view": {"m": 1, "n": {"v": "b"}}, "source": {"n": "b", "m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "string shown as a list with a failing inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "split \",\" n", "from": "join \",\" n"}],
+ "source": {"n": "a,b", "m": 1},
+ "view": {"n": [","], "m": 1},
+ "puts": [
+  {"view": {"n": [","], "m": 1}, "source": {"n": "a,b", "m": 1}},
+  {"view": {"n": [","], "m": 2}, "source": {"n": "a,b", "m": 2}}
+ ],
+ "undo": false
+},
+{
+ "name": "string extended, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n ++ \"x\""}],
+ "source": {"n": "3", "m": 1},
+ "view": {"n": "3x", "m": 1},
+ "puts": [
+  {"view": {"n": "3x", "m": 1}, "source": {"n": "3", "m": 1}},
+  {"view": {"n": "3x", "m": 2}, "source": {"n": "3", "m": 2}},
+  {"view": {"n": "4x", "m": 1}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "enum exchange",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string", "enum": ["a", "b"]}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"a\" then \"b\" else \"a\"", "from": "if n == \"a\" then \"b\" else \"a\""}],
+ "source": {"n": "a"},
+ "view": {"n": "b"},
+ "puts": [
+  {"view": {"n": "b"}, "source": {"n": "a"}},
+  {"view": {"n": "a"}, "source": {"n": "b"}}
+ ],
+ "undo": true
+},
+{
+ "name": "large integer",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}],
+ "source": {"n": 9007199254740993},
+ "view": {"n": 9007199254740994},
+ "puts": [
+  {"view": {"n": 9007199254740994}, "source": {"n": 9007199254740993}},
+  {"view": {"n": 9007199254740996}, "source": {"n": 9007199254740995}}
+ ],
+ "undo": true
+},
+{
+ "name": "any value",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "unknown"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"n": {"a": 1}, "m": 1},
+ "view": {"n": {"a": 1}, "m": 1},
+ "puts": [
+  {"view": {"n": {"a": 1}, "m": 1}, "source": {"n": {"a": 1}, "m": 1}},
+  {"view": {"n": {"a": 1}, "m": 2}, "source": {"n": {"a": 1}, "m": 2}},
+  {"view": {"n": {"a": 2}, "m": 1}, "source": {"n": {"a": 2}, "m": 1}}
+ ],
+ "undo": true
+},
+{
+ "name": "cid-link",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "cid-link"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1},
+ "view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1},
+ "puts": [
+  {"view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1}, "source": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1}},
+  {"view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 2}, "source": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 2}},
+  {"view": {"n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}, "m": 1}, "source": {"n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}, "m": 1}},
+  {"view": {"m": 1}, "source": {"m": 1}}
+ ],
+ "undo": true
+},
+{
+ "name": "cid-link with an inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "cid-link"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n", "from": "n"}],
+ "source": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1},
+ "view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1},
+ "puts": [
+  {"view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1}, "source": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1}},
+  {"view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 2}, "source": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 2}},
+  {"view": {"n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}, "m": 1}, "source": {"n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}, "m": 1}},
+  {"view": {"m": 1}, "source": {"m": 1}}
+ ],
+ "undo": true
+},
+{
+ "name": "cid-link, absent",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "cid-link"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"m": 1},
+ "view": {"m": 1},
+ "puts": [
+  {"view": {"m": 1}, "source": {"m": 1}},
+  {"view": {"m": 1, "n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}}, "source": {"n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}, "m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "bytes",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "bytes"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"n": {"$bytes": "aGk"}, "m": 1},
+ "view": {"n": {"$bytes": "aGk"}, "m": 1},
+ "puts": [
+  {"view": {"n": {"$bytes": "aGk"}, "m": 1}, "source": {"n": {"$bytes": "aGk"}, "m": 1}},
+  {"view": {"n": {"$bytes": "aGk"}, "m": 2}, "source": {"n": {"$bytes": "aGk"}, "m": 2}},
+  {"view": {"n": {"$bytes": "aGV5"}, "m": 1}, "source": {"n": {"$bytes": "aGV5"}, "m": 1}},
+  {"view": {"m": 1}, "source": {"m": 1}}
+ ],
+ "undo": true
+},
+{
+ "name": "bytes with an inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "bytes"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n", "from": "n"}],
+ "source": {"n": {"$bytes": "aGk"}, "m": 1},
+ "view": {"n": {"$bytes": "aGk"}, "m": 1},
+ "puts": [
+  {"view": {"n": {"$bytes": "aGk"}, "m": 1}, "source": {"n": {"$bytes": "aGk"}, "m": 1}},
+  {"view": {"n": {"$bytes": "aGk"}, "m": 2}, "source": {"n": {"$bytes": "aGk"}, "m": 2}},
+  {"view": {"n": {"$bytes": "aGV5"}, "m": 1}, "source": {"n": {"$bytes": "aGV5"}, "m": 1}},
+  {"view": {"m": 1}, "source": {"m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "bytes, absent",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "bytes"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"m": 1},
+ "view": {"m": 1},
+ "puts": [
+  {"view": {"m": 1}, "source": {"m": 1}},
+  {"view": {"m": 1, "n": {"$bytes": "aGV5"}}, "source": {"n": {"$bytes": "aGV5"}, "m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "blob",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "blob"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"n": {"$type": "blob", "ref": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "mimeType": "a/b", "size": 3}, "m": 1},
+ "view": {"n": {"ref": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "mimeType": "a/b", "size": 3}, "m": 1},
+ "puts": [
+  {"view": {"n": {"ref": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "mimeType": "a/b", "size": 3}, "m": 1}, "source": "refused"},
+  {"view": {"n": {"ref": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "mimeType": "a/b", "size": 3}, "m": 2}, "source": "refused", "memory": {"n": {"$type": "blob", "ref": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "mimeType": "a/b", "size": 3}, "m": 2}}
+ ],
+ "undo": false
+},
+{
+ "name": "record with a discriminator",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "cid-link"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n"}],
+ "source": {"n": {"$type": "t", "$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1},
+ "view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1},
+ "puts": [
+  {"view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 1}, "source": "refused"},
+  {"view": {"n": {"$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 2}, "source": "refused", "memory": {"n": {"$type": "t", "$link": "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a"}, "m": 2}},
+  {"view": {"n": {"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"}, "m": 1}, "source": "refused"},
+  {"view": {"m": 1}, "source": {"m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "clamp, then successor",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "if n < 0 then 0 else n"}, {"rewrite": "n", "to": "n + 1", "from": "n - 1"}],
+ "source": {"n": -2, "m": 1},
+ "view": {"n": 1, "m": 1},
+ "puts": [
+  {"view": {"n": 1, "m": 1}, "source": {"n": -2, "m": 1}},
+  {"view": {"n": 7, "m": 1}, "source": {"n": 6, "m": 1}},
+  {"view": {"n": 0, "m": 1}, "source": "refused"},
+  {"view": {"n": 1, "m": 5}, "source": {"n": -2, "m": 5}}
+ ],
+ "undo": false
+},
+{
+ "name": "successor, then clamp",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"rewrite": "n", "to": "if n < 0 then 0 else n"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 1},
+ "puts": [
+  {"view": {"n": 4, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 7, "m": 1}, "source": {"n": 6, "m": 1}},
+  {"view": {"n": -5, "m": 1}, "source": "refused"},
+  {"view": {"n": 4, "m": 5}, "source": {"n": 3, "m": 5}}
+ ],
+ "undo": false
+},
+{
+ "name": "lower case, then suffix",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "lower n"}, {"rewrite": "n", "to": "n ++ \"x\"", "from": "replace n \"x\" \"\""}],
+ "source": {"n": "ab"},
+ "view": {"n": "abx"},
+ "puts": [
+  {"view": {"n": "abx"}, "source": {"n": "ab"}},
+  {"view": {"n": "cdx"}, "source": {"n": "cd"}},
+  {"view": {"n": "CDx"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "successor, then double",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"rewrite": "n", "to": "n * 2"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 8, "m": 1},
+ "puts": [
+  {"view": {"n": 8, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 10, "m": 1}, "source": "refused"},
+  {"view": {"n": 8, "m": 5}, "source": {"n": 3, "m": 5}}
+ ],
+ "undo": false
+},
+{
+ "name": "successor, then double with inverses",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"rewrite": "n", "to": "n * 2", "from": "n / 2"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 8, "m": 1},
+ "puts": [
+  {"view": {"n": 8, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 10, "m": 1}, "source": {"n": 4, "m": 1}},
+  {"view": {"n": 9, "m": 1}, "source": "refused"},
+  {"view": {"n": 8, "m": 5}, "source": {"n": 3, "m": 5}}
+ ],
+ "undo": true
+},
+{
+ "name": "two keys",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"rewrite": "m", "to": "m * 2"}],
+ "source": {"n": 3, "m": 4},
+ "view": {"n": 4, "m": 8},
+ "puts": [
+  {"view": {"n": 4, "m": 8}, "source": {"n": 3, "m": 4}},
+  {"view": {"n": 9, "m": 8}, "source": {"n": 8, "m": 4}},
+  {"view": {"n": 4, "m": 10}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "guarded by its own value",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"case": [["n == \"old\"", [{"rewrite": "n", "to": "\"new\"", "from": "\"old\""}]]]}],
+ "source": {"n": "old", "m": "x"},
+ "view": {"n": "new", "m": "x"},
+ "puts": [
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": "zz", "m": "x"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"m": "x"}, "source": "refused"},
+  {"view": {"n": "new", "m": "y"}, "source": {"n": "old", "m": "y"}},
+  {"view": {"n": "old", "m": "x"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "guarded by its own value, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"case": [["n == \"old\"", [{"rewrite": "n", "to": "\"new\""}]]]}],
+ "source": {"n": "old", "m": "x"},
+ "view": {"n": "new", "m": "x"},
+ "puts": [
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": "zz", "m": "x"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"n": null, "m": "x"}, "source": {"n": null, "m": "x"}},
+  {"view": {"m": "x"}, "source": "refused"},
+  {"view": {"n": "new", "m": "y"}, "source": {"n": "old", "m": "y"}},
+  {"view": {"n": "old", "m": "x"}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "guarded by a sibling",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}]]]}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 1},
+ "puts": [
+  {"view": {"n": 4, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 4, "m": 2}, "source": {"n": 4, "m": 2}},
+  {"view": {"n": 9, "m": 2}, "source": {"n": 9, "m": 2}},
+  {"view": {"n": 9, "m": 1}, "source": {"n": 8, "m": 1}},
+  {"view": {"n": null, "m": 1}, "source": "refused"}
+ ],
+ "undo": true
+},
+{
+ "name": "guarded by a sibling, off",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}]]]}],
+ "source": {"n": 3, "m": 2},
+ "view": {"n": 3, "m": 2},
+ "puts": [
+  {"view": {"n": 3, "m": 2}, "source": {"n": 3, "m": 2}},
+  {"view": {"n": 3, "m": 1}, "source": {"n": 2, "m": 1}},
+  {"view": {"n": 9, "m": 1}, "source": {"n": 8, "m": 1}},
+  {"view": {"n": 9, "m": 2}, "source": {"n": 9, "m": 2}}
+ ],
+ "undo": false
+},
+{
+ "name": "guarded by a sibling, no inverse",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n * 2"}]]]}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 6, "m": 1},
+ "puts": [
+  {"view": {"n": 6, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 6, "m": 2}, "source": {"n": 6, "m": 2}},
+  {"view": {"n": 9, "m": 2}, "source": {"n": 9, "m": 2}},
+  {"view": {"n": 9, "m": 1}, "source": "refused"},
+  {"view": {"n": null, "m": 1}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "guarded by a rewritten sibling",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}]]]}, {"rewrite": "m", "to": "m", "from": "m"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 1},
+ "puts": [
+  {"view": {"n": 4, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 4, "m": 2}, "source": {"n": 4, "m": 2}},
+  {"view": {"n": 9, "m": 2}, "source": {"n": 9, "m": 2}},
+  {"view": {"n": 9, "m": 1}, "source": {"n": 8, "m": 1}},
+  {"view": {"n": 3, "m": 2}, "source": {"n": 3, "m": 2}}
+ ],
+ "undo": true
+},
+{
+ "name": "guarded by a moved sibling",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}]]]}, {"rewrite": "m", "to": "m + 10", "from": "m - 10"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 11},
+ "puts": [
+  {"view": {"n": 4, "m": 11}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 4, "m": 12}, "source": {"n": 4, "m": 2}},
+  {"view": {"n": 9, "m": 12}, "source": {"n": 9, "m": 2}},
+  {"view": {"n": 9, "m": 11}, "source": {"n": 8, "m": 1}}
+ ],
+ "undo": false
+},
+{
+ "name": "two steps chosen by a rewritten sibling",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}]], ["True", [{"rewrite": "n", "to": "n + 2", "from": "n - 2"}]]]}, {"rewrite": "m", "to": "m", "from": "m"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 1},
+ "puts": [
+  {"view": {"n": 4, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 8, "m": 2}, "source": {"n": 6, "m": 2}},
+  {"view": {"n": 4, "m": 2}, "source": {"n": 2, "m": 2}}
+ ],
+ "undo": false
+},
+{
+ "name": "guards that read each other",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"case": [["m == 1", [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}]]]}, {"case": [["n == 4", [{"rewrite": "m", "to": "m + 10", "from": "m - 10"}]]]}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 11},
+ "puts": [
+  {"view": {"n": 4, "m": 11}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 9, "m": 11}, "source": {"n": 9, "m": 11}},
+  {"view": {"n": 4, "m": 12}, "source": {"n": 4, "m": 2}},
+  {"view": {"n": 9, "m": 1}, "source": {"n": 8, "m": 1}},
+  {"view": {"n": 4, "m": 5}, "source": {"n": 4, "m": -5}},
+  {"view": {"n": 9, "m": 5}, "source": {"n": 9, "m": 5}}
+ ],
+ "undo": false
+},
+{
+ "name": "inverse that reads a sibling",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - m"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 4, "m": 1},
+ "puts": [
+  {"view": {"n": 4, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 9, "m": 1}, "source": {"n": 8, "m": 1}},
+  {"view": {"n": 4, "m": 2}, "source": {"n": 3, "m": 2}},
+  {"view": {"n": 9, "m": 2}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "rewritten, then renamed",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "k": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"rename": "n", "as": "k"}],
+ "source": {"n": 3},
+ "view": {"n": 3, "k": 4},
+ "puts": [
+  {"view": {"n": 3, "k": 4}, "source": {"n": 3}}
+ ],
+ "undo": false
+},
+{
+ "name": "rewritten, then dropped",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"drop": "n"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 3, "m": 1},
+ "puts": [
+  {"view": {"n": 3, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 20, "m": 1}, "source": {"n": 20, "m": 1}},
+  {"view": {"n": 3, "m": 2}, "source": {"n": 3, "m": 2}}
+ ],
+ "undo": false
+},
+{
+ "name": "rewritten, then computed",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"compute": "n", "to": "n * 2", "from": "n / 2"}],
+ "source": {"n": 3, "m": 1},
+ "view": {"n": 8, "m": 1},
+ "puts": [
+  {"view": {"n": 8, "m": 1}, "source": {"n": 3, "m": 1}},
+  {"view": {"n": 20, "m": 1}, "source": {"n": 9, "m": 1}},
+  {"view": {"n": 21, "m": 1}, "source": "refused"},
+  {"view": {"n": 8, "m": 2}, "source": {"n": 3, "m": 2}}
+ ],
+ "undo": false
+},
+{
+ "name": "computed in place",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}},
+ "transforms": [{"compute": "n", "to": "n + 1", "from": "n - 1"}],
+ "source": {"n": 3},
+ "view": {"n": 4},
+ "puts": [
+  {"view": {"n": 4}, "source": {"n": 3}},
+  {"view": {"n": 20}, "source": {"n": 19}}
+ ],
+ "undo": false
+},
+{
+ "name": "rewritten, then read by a computation",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "k": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}, {"compute": "k", "to": "n * 2"}],
+ "source": {"n": 3},
+ "view": {"n": 4, "k": 8},
+ "puts": [
+  {"view": {"n": 4, "k": 8}, "source": {"n": 3}},
+  {"view": {"n": 20, "k": 8}, "source": "refused"},
+  {"view": {"n": 20, "k": 40}, "source": {"n": 19}}
+ ],
+ "undo": false
+},
+{
+ "name": "computed over a child, then rewritten",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"compute": "n", "to": "m + 1"}, {"rewrite": "n", "to": "n * 2", "from": "n / 2"}],
+ "source": {"n": 3, "m": 4},
+ "view": {"n": 10, "m": 4},
+ "puts": [
+  {"view": {"n": 10, "m": 4}, "source": {"n": 3, "m": 4}},
+  {"view": {"n": 10, "m": 7}, "source": "refused"},
+  {"view": {"n": 20, "m": 4}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "reads the number of fields",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}},
+ "transforms": [{"rewrite": "n", "to": "n + edge_count \"self\""}],
+ "source": {"n": 3, "m": 4},
+ "view": {"n": 5, "m": 4},
+ "puts": [
+  {"view": {"n": 5, "m": 4}, "source": {"n": 3, "m": 4}},
+  {"view": {"n": 5, "m": 7}, "source": {"n": 3, "m": 7}},
+  {"view": {"n": 5}, "source": "refused"}
+ ],
+ "undo": false
+},
+{
+ "name": "defaulted after a rewrite of another key",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}, "k": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}, {"add": "k", "value": "d"}],
+ "source": {"n": "old", "m": "x"},
+ "view": {"n": "new", "m": "x", "k": "d"},
+ "puts": [
+  {"view": {"n": "new", "m": "x", "k": "d"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": "zz", "m": "x", "k": "d"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"n": "new", "m": "y", "k": "d"}, "source": {"n": "old", "m": "y"}}
+ ],
+ "undo": false
+},
+{
+ "name": "kept keys",
+ "at": "com.example.note:body",
+ "properties": {"n": {"type": "string"}, "m": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}, {"keep": ["n"]}],
+ "source": {"n": "old", "m": "x"},
+ "view": {"n": "new", "m": "x"},
+ "puts": [
+  {"view": {"n": "new", "m": "x"}, "source": {"n": "old", "m": "x"}},
+  {"view": {"n": "zz", "m": "x"}, "source": {"n": "zz", "m": "x"}},
+  {"view": {"n": "new", "m": "y"}, "source": {"n": "old", "m": "y"}}
+ ],
+ "undo": false
+},
+{
+ "name": "nested record",
+ "at": "com.example.note:body.r",
+ "properties": {"r": {"type": "object", "properties": {"n": {"type": "string"}, "m": {"type": "string"}}}, "t": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"r": {"n": "old", "m": "x"}, "t": "q"},
+ "view": {"r": {"n": "new", "m": "x"}, "t": "q"},
+ "puts": [
+  {"view": {"r": {"n": "new", "m": "x"}, "t": "q"}, "source": {"r": {"n": "old", "m": "x"}, "t": "q"}},
+  {"view": {"r": {"n": "zz", "m": "x"}, "t": "q"}, "source": {"r": {"n": "zz", "m": "x"}, "t": "q"}},
+  {"view": {"r": {"n": "new", "m": "x"}, "t": "u"}, "source": {"r": {"n": "old", "m": "x"}, "t": "u"}},
+  {"view": {"r": {"m": "x"}, "t": "q"}, "source": {"r": {"m": "x"}, "t": "q"}}
+ ],
+ "undo": true
+},
+{
+ "name": "nested record, null child",
+ "at": "com.example.note:body.r",
+ "properties": {"r": {"type": "object", "properties": {"n": {"type": "string"}, "m": {"type": "string"}}}, "t": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if is_null n then \"none\" else n", "from": "if n == \"none\" then Nothing else n"}],
+ "source": {"r": {"n": null, "m": "x"}, "t": "q"},
+ "view": {"r": {"n": "none", "m": "x"}, "t": "q"},
+ "puts": [
+  {"view": {"r": {"n": "none", "m": "x"}, "t": "q"}, "source": {"r": {"n": null, "m": "x"}, "t": "q"}},
+  {"view": {"r": {"n": "none", "m": "x"}, "t": "u"}, "source": {"r": {"n": null, "m": "x"}, "t": "u"}}
+ ],
+ "undo": false
+},
+{
+ "name": "nested record the view adds",
+ "at": "com.example.note:body.r",
+ "properties": {"r": {"type": "object", "properties": {"n": {"type": "string"}, "m": {"type": "string"}}}, "t": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "if n == \"old\" then \"new\" else n", "from": "if n == \"new\" then \"old\" else n"}],
+ "source": {"t": "q"},
+ "view": {"t": "q"},
+ "puts": [
+  {"view": {"t": "q"}, "source": {"t": "q"}},
+  {"view": {"t": "q", "r": {"n": "new", "m": "x"}}, "source": {"r": {"n": "old", "m": "x"}, "t": "q"}}
+ ],
+ "undo": false
+},
+{
+ "name": "list of records",
+ "at": "com.example.note:body.items:items",
+ "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}}}}, "t": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1", "from": "n - 1"}],
+ "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"},
+ "view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"},
+ "puts": [
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"}},
+  {"view": {"items": [{"n": 4, "m": 3}, {"n": 3, "m": 2}, {"n": 2, "m": 1}], "t": "x"}, "source": {"items": [{"n": 3, "m": 3}, {"n": 2, "m": 2}, {"n": 1, "m": 1}], "t": "x"}},
+  {"view": {"items": [{"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"}, "source": {"items": [{"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"}},
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}], "t": "x"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}], "t": "x"}},
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}, {"n": 9, "m": 9}], "t": "x"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}, {"n": 8, "m": 9}], "t": "x"}},
+  {"view": {"items": [{"m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"}, "source": {"items": [{"m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"}},
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "y"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "y"}}
+ ],
+ "undo": true
+},
+{
+ "name": "list of records, no inverse",
+ "at": "com.example.note:body.items:items",
+ "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"n": {"type": "integer"}, "m": {"type": "integer"}}}}, "t": {"type": "string"}},
+ "transforms": [{"rewrite": "n", "to": "n + 1"}],
+ "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"},
+ "view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"},
+ "puts": [
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"}},
+  {"view": {"items": [{"n": 4, "m": 3}, {"n": 3, "m": 2}, {"n": 2, "m": 1}], "t": "x"}, "source": "refused"},
+  {"view": {"items": [{"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"}, "source": "refused"},
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}], "t": "x"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}], "t": "x"}},
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}, {"n": 9, "m": 9}], "t": "x"}, "source": "refused"},
+  {"view": {"items": [{"m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}], "t": "x"}, "source": {"items": [{"m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}], "t": "x"}},
+  {"view": {"items": [{"n": 2, "m": 5}, {"n": 3, "m": 6}, {"n": 4, "m": 7}], "t": "x"}, "source": {"items": [{"n": 1, "m": 5}, {"n": 2, "m": 6}, {"n": 3, "m": 7}], "t": "x"}},
+  {"view": {"items": [{"n": 2, "m": 1}, {"n": 3, "m": 2}, {"n": 4, "m": 3}, {"m": 9}], "t": "x"}, "source": {"items": [{"n": 1, "m": 1}, {"n": 2, "m": 2}, {"n": 3, "m": 3}, {"m": 9}], "t": "x"}}
+ ],
+ "undo": false
+},
+{
+ "name": "a successor of a, renamed over b, then a successor of b",
+ "at": "com.example.note:body",
+ "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"}},
+ "transforms": [{"compute": "a", "to": "a + 1", "from": "a - 1"}, {"rename": "a", "as": "b"}, {"compute": "b", "to": "b + 1", "from": "b - 1"}],
+ "source": {"a": -3, "b": 5, "c": 0},
+ "view": {"a": -3, "b": -1, "c": 0},
+ "puts": [
+  {"view": {"a": -3, "b": -1, "c": 0}, "source": {"a": -3, "b": 5, "c": 0}}
+ ],
+ "undo": false
+},
+{
+ "name": "computed from another field without an inverse, then rewritten",
+ "at": "com.example.note:body",
+ "properties": {"t": {"type": "integer"}, "u": {"type": "integer"}},
+ "transforms": [{"compute": "t", "to": "u + 1"}, {"rewrite": "u", "to": "u % 4"}, {"compute": "t", "to": "t + u", "from": "t - u"}],
+ "source": {"u": 8},
+ "view": {"t": 9, "u": 0},
+ "puts": [
+  {"view": {"t": 9, "u": 0}, "source": {"u": 8}},
+  {"view": {"t": 1, "u": 0}, "source": "refused"}
+ ],
+ "undo": false
+}
+]

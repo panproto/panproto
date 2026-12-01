@@ -30,6 +30,7 @@
 pub mod asymmetric;
 pub mod auto_lens;
 pub mod candidate;
+mod child_fields;
 pub mod coercion_laws;
 pub mod complement_type;
 pub mod compose;
@@ -45,7 +46,10 @@ pub mod edit_pipeline;
 pub mod edit_provenance;
 pub mod enrichment_registry;
 pub mod error;
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod fault;
 pub mod fibration;
+pub mod gate;
 pub mod graph_lens;
 pub mod graph_protolens;
 pub mod graph_symmetric;
