@@ -17378,3 +17378,39 @@ mod transformed_tables {
         assert_eq!(agreed_put(&pair, &view, &view).put, Ok(view.clone()));
     }
 }
+
+/// Graph put agrees with the reference on every view of the identity lens
+/// on a hyper-edge schema, among them a view that re-anchors a member of a
+/// hyper-edge and keeps the labels of the edges into it, which name its old
+/// anchor: put relabels those edges from their endpoints' anchors, and get
+/// shows the source it returns with the relabelled edges.
+#[test]
+fn graph_put_agrees_with_the_reference_where_a_hyper_edge_member_is_reanchored() {
+    let stages = bounded_lens_stages();
+    let pairs: Vec<Pair> = stages.iter().map(Pair::from_stage).collect();
+    let stage = stages
+        .iter()
+        .position(|stage| stage.name == "Id_h")
+        .expect("the hyper-edge identity stage");
+    let (mut puts, mut disagreements) = (0_usize, Vec::new());
+    for source in bounded_lens_sources(&stages[stage]) {
+        for case in bounded_lens_graph_unit_cases(&pairs, &stages, stage, &source) {
+            let GraphCase::Put(_, source, view) = case else {
+                continue;
+            };
+            puts += 1;
+            let production = production_put(&pairs[stage], source, &view);
+            let reference = reference_put(&pairs[stage], source, &view);
+            if production != reference {
+                disagreements.push(format!("{view:?}: {production:?} against {reference:?}"));
+            }
+        }
+    }
+    assert_eq!(
+        disagreements.first(),
+        None,
+        "{} disagreements",
+        disagreements.len()
+    );
+    assert_eq!(puts, 0);
+}
