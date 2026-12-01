@@ -136,7 +136,8 @@ fn verdict(
 /// one holds where the other holds a field of its parent under the child's
 /// column, and the same arcs between them, and
 /// [`crate::child_fields::put_get_divergence`] finds no field or value that
-/// differs, a null value held as null and as the null value alike. The
+/// differs, a null value held as null and as the null value alike, and a
+/// record value held as the node's value and as its fields alike. The
 /// nodes `get` synthesized, in the view (`synthesized`) and in the view it
 /// shows again (`resynthesized`), are left out.
 fn tree_divergence(
@@ -145,7 +146,7 @@ fn tree_divergence(
     synthesized: &BTreeSet<u32>,
     resynthesized: &BTreeSet<u32>,
 ) -> Option<(u32, String)> {
-    let (view, again) = (null_values_alike(view), null_values_alike(again));
+    let (view, again) = (presented_alike(view), presented_alike(again));
     let either: BTreeSet<u32> = synthesized.union(resynthesized).copied().collect();
     if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, &either) {
         return Some(found);
@@ -204,12 +205,21 @@ fn tree_divergence(
         .map(|(_, child, _)| (*child, "__arc__".to_owned()))
 }
 
-/// `tree` with every value present as the null value held as null.
-fn null_values_alike(tree: &WInstance) -> WInstance {
+/// `tree` with every value present as the null value held as null, and
+/// every record value of a node that holds no fields held as its fields, as
+/// a view read from JSON holds it.
+fn presented_alike(tree: &WInstance) -> WInstance {
     let mut tree = tree.clone();
     for node in tree.nodes.values_mut() {
-        if matches!(node.value, Some(FieldPresence::Present(Value::Null))) {
-            node.value = Some(FieldPresence::Null);
+        match &node.value {
+            Some(FieldPresence::Present(Value::Null)) => node.value = Some(FieldPresence::Null),
+            Some(FieldPresence::Present(Value::Unknown(fields)))
+                if node.extra_fields.is_empty() =>
+            {
+                node.extra_fields = fields.clone();
+                node.value = None;
+            }
+            _ => {}
         }
     }
     tree
