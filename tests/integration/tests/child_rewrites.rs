@@ -1493,46 +1493,49 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
         graph_route_under_injected_faults(&name, &case, &source, &mut failures, &mut counts);
     }
     report(&failures);
-    assert_eq!(
-        counts,
-        [
-            ("added field: in memory, refused", 1_794),
-            ("added field: serialized, refused", 1_794),
-            ("dropped child: in memory, refused", 1_794),
-            ("dropped child: serialized, put back", 150),
-            ("dropped child: serialized, refused", 1_644),
-            ("dropped graph edge: graph, refused", 1_794),
-            ("dropped graph node: graph, refused", 1_794),
-            ("folded leaf: in memory, put back", 197),
-            ("folded leaf: in memory, refused", 1_597),
-            ("folded leaf: serialized, put back", 1_730),
-            ("folded leaf: serialized, refused", 64),
-            ("forged graph discriminator: graph, refused", 1_794),
-            ("forged item discriminator: in memory, put back", 1_792),
-            ("forged item discriminator: in memory, refused", 2),
-            ("forged item discriminator: serialized, put back", 1_792),
-            ("forged item discriminator: serialized, refused", 2),
-            ("forged root discriminator: in memory, refused", 1_794),
-            ("forged root discriminator: serialized, refused", 1_794),
-            ("forged schema root: in memory, refused", 1_794),
-            ("forged schema root: serialized, refused", 1_794),
-            ("moved graph integer: graph, put back", 4),
-            ("moved graph integer: graph, refused", 1_790),
-            ("moved integer: in memory, put back", 4),
-            ("moved integer: in memory, refused", 1_790),
-            ("moved integer: serialized, put back", 690),
-            ("moved integer: serialized, refused", 1_104),
-            ("swapped arcs: in memory, put back", 1_792),
-            ("swapped arcs: in memory, refused", 2),
-            ("swapped arcs: serialized, put back", 1_792),
-            ("swapped arcs: serialized, refused", 2),
-            ("unfolded field: in memory, put back", 1_794),
-            ("unfolded field: serialized, put back", 1_794),
-        ]
-        .into_iter()
-        .map(|(fault, count)| (fault.to_owned(), count))
-        .collect::<std::collections::BTreeMap<_, _>>()
-    );
+    assert_eq!(counts, faults_counted());
+}
+
+/// How often each route puts back or refuses under each fault of
+/// [`every_route_ends_with_the_gate_under_injected_faults`].
+fn faults_counted() -> std::collections::BTreeMap<String, usize> {
+    [
+        ("added field: in memory, refused", 1_794),
+        ("added field: serialized, refused", 1_794),
+        ("dropped child: in memory, refused", 1_794),
+        ("dropped child: serialized, put back", 150),
+        ("dropped child: serialized, refused", 1_644),
+        ("dropped graph edge: graph, refused", 1_794),
+        ("dropped graph node: graph, refused", 1_794),
+        ("folded leaf: in memory, put back", 197),
+        ("folded leaf: in memory, refused", 1_597),
+        ("folded leaf: serialized, put back", 1_730),
+        ("folded leaf: serialized, refused", 64),
+        ("forged graph discriminator: graph, refused", 1_794),
+        ("forged item discriminator: in memory, put back", 1_792),
+        ("forged item discriminator: in memory, refused", 2),
+        ("forged item discriminator: serialized, put back", 1_792),
+        ("forged item discriminator: serialized, refused", 2),
+        ("forged root discriminator: in memory, refused", 1_794),
+        ("forged root discriminator: serialized, refused", 1_794),
+        ("forged schema root: in memory, refused", 1_794),
+        ("forged schema root: serialized, refused", 1_794),
+        ("moved graph integer: graph, put back", 4),
+        ("moved graph integer: graph, refused", 1_790),
+        ("moved integer: in memory, put back", 4),
+        ("moved integer: in memory, refused", 1_790),
+        ("moved integer: serialized, put back", 690),
+        ("moved integer: serialized, refused", 1_104),
+        ("swapped arcs: in memory, put back", 1_792),
+        ("swapped arcs: in memory, refused", 2),
+        ("swapped arcs: serialized, put back", 1_792),
+        ("swapped arcs: serialized, refused", 2),
+        ("unfolded field: in memory, put back", 1_794),
+        ("unfolded field: serialized, put back", 1_794),
+    ]
+    .into_iter()
+    .map(|(fault, count)| (fault.to_owned(), count))
+    .collect()
 }
 
 /// Whether `again` differs from `view` only where definition 10 of the
