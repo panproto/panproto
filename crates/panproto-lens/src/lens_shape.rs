@@ -357,7 +357,7 @@ impl LensShape for TreeShape {
         b: &Self::Instance,
         ib: &SynthIndex,
     ) -> bool {
-        tree_divergence(a, ia, b, ib).is_none()
+        tree_difference(a, ia, b, ib).is_none()
     }
 
     fn divergence(
@@ -366,7 +366,7 @@ impl LensShape for TreeShape {
         b: &Self::Instance,
         ib: &SynthIndex,
     ) -> Option<String> {
-        tree_divergence(a, ia, b, ib)
+        tree_difference(a, ia, b, ib).map(|difference| difference.to_string())
     }
 
     fn divergence_modulo_derived(
@@ -551,7 +551,7 @@ impl LensShape for GraphShape {
         b: &Self::Instance,
         ib: &SynthIndex,
     ) -> bool {
-        graph_divergence(a, ia, b, ib, None).is_none()
+        graph_difference(a, ia, b, ib, None).is_none()
     }
 
     fn divergence(
@@ -560,7 +560,7 @@ impl LensShape for GraphShape {
         b: &Self::Instance,
         ib: &SynthIndex,
     ) -> Option<String> {
-        graph_divergence(a, ia, b, ib, None)
+        graph_difference(a, ia, b, ib, None).map(|difference| difference.to_string())
     }
 
     fn divergence_modulo_derived(
@@ -570,7 +570,7 @@ impl LensShape for GraphShape {
         ib: &SynthIndex,
         derived: &DerivedMap,
     ) -> Option<String> {
-        graph_divergence(a, ia, b, ib, Some(derived))
+        graph_difference(a, ia, b, ib, Some(derived)).map(|difference| difference.to_string())
     }
 
     fn complement_divergence(a: &Self::Complement, b: &Self::Complement) -> Option<String> {
@@ -587,43 +587,132 @@ impl LensShape for GraphShape {
     }
 }
 
-fn tree_divergence(
+/// The first difference between two views of a tree or a graph: the node
+/// of the first view it is at, where it is at one, and the part that
+/// differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Difference {
+    /// The node of the first view the difference is at, or `None` for a
+    /// difference of the view as a whole.
+    pub(crate) node: Option<u32>,
+    /// The field that differs, or the part: `__value__`, `__anchor__`,
+    /// `__discriminator__`, `__position__`, `__shape__`, `__annotations__`,
+    /// `__id__`, `__node__` (a node the other view lacks), `__children__`,
+    /// `__edges__`, `__root__`, `__schema_root__`, `__fans__`,
+    /// `__synthesized__`, `__node_count__` or `__edge_count__`.
+    pub(crate) part: String,
+}
+
+impl Difference {
+    fn at(node: u32, part: impl Into<String>) -> Self {
+        Self {
+            node: Some(node),
+            part: part.into(),
+        }
+    }
+
+    fn whole(part: impl Into<String>) -> Self {
+        Self {
+            node: None,
+            part: part.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.node {
+            Some(node) => write!(f, "node {node}: {}", self.part),
+            None => f.write_str(&self.part),
+        }
+    }
+}
+
+/// The first part of two nodes matched with each other that differs, other
+/// than their ids: anchor, discriminator, position, shape, annotations,
+/// value (`__value__`), then the first field, in key order, that one holds
+/// and the other does not or holds otherwise. Values compare under
+/// [`crate::asymmetric::value_equiv`].
+fn node_part_difference(a: &panproto_inst::Node, b: &panproto_inst::Node) -> Option<String> {
+    let part = if a.anchor != b.anchor {
+        "__anchor__"
+    } else if a.discriminator != b.discriminator {
+        "__discriminator__"
+    } else if a.position != b.position {
+        "__position__"
+    } else if a.shape != b.shape {
+        "__shape__"
+    } else if !crate::asymmetric::extra_fields_equiv(&a.annotations, &b.annotations) {
+        "__annotations__"
+    } else if !crate::asymmetric::presence_equiv(a.value.as_ref(), b.value.as_ref()) {
+        "__value__"
+    } else {
+        return field_difference(&a.extra_fields, &b.extra_fields);
+    };
+    Some(part.to_owned())
+}
+
+/// The first key, in key order, under which two field maps differ.
+fn field_difference(
+    a: &HashMap<String, panproto_inst::value::Value>,
+    b: &HashMap<String, panproto_inst::value::Value>,
+) -> Option<String> {
+    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    keys.into_iter()
+        .find(|key| match (a.get(*key), b.get(*key)) {
+            (Some(x), Some(y)) => !crate::asymmetric::value_equiv(x, y),
+            _ => true,
+        })
+        .cloned()
+}
+
+/// The first difference between two tree views under the law equivalence
+/// of [`TreeShape`]: the nodes `get` synthesized in each are matched by
+/// their synthesis keys and every other node by its id; matched, the two
+/// hold the same root and schema root, the same nodes with the same parts
+/// ([`node_part_difference`]), each parent the same children in the same
+/// order under the same edges, and the same fans.
+pub(crate) fn tree_difference(
     a: &WInstance,
     ia: &SynthIndex,
     b: &WInstance,
     ib: &SynthIndex,
-) -> Option<String> {
+) -> Option<Difference> {
     let Some((left, right)) = tree_normalized(a, ia, b, ib) else {
-        return Some("synthesized key sets differ".to_owned());
+        return Some(Difference::whole("__synthesized__"));
     };
     if left.root != right.root {
-        return Some(format!("root: {} vs {}", left.root, right.root));
+        return Some(Difference::at(left.root, "__root__"));
     }
     if left.schema_root != right.schema_root {
-        return Some(format!(
-            "schema root: {} vs {}",
-            left.schema_root, right.schema_root
-        ));
+        return Some(Difference::at(left.root, "__schema_root__"));
     }
-    if left.nodes.len() != right.nodes.len() {
-        return Some(format!(
-            "node count: {} vs {}",
-            left.nodes.len(),
-            right.nodes.len()
-        ));
-    }
-    for (id, node) in &left.nodes {
-        let Some(other) = right.nodes.get(id) else {
-            return Some(format!("node {id} is absent on the right"));
+    let ids: BTreeSet<u32> = left
+        .nodes
+        .keys()
+        .chain(right.nodes.keys())
+        .copied()
+        .collect();
+    for id in ids {
+        let (Some(node), Some(other)) = (left.nodes.get(&id), right.nodes.get(&id)) else {
+            return Some(Difference::at(id, "__node__"));
         };
-        if !crate::asymmetric::node_equiv(node, other) {
-            return Some(format!("node {id} differs"));
+        if node.id != other.id {
+            return Some(Difference::at(id, "__id__"));
+        }
+        if let Some(part) = node_part_difference(node, other) {
+            return Some(Difference::at(id, part));
         }
     }
-    if tree_ordered_arcs(&left) != tree_ordered_arcs(&right) {
-        return Some("per-parent ordered arcs differ".to_owned());
+    let (left_arcs, right_arcs) = (tree_ordered_arcs(&left), tree_ordered_arcs(&right));
+    if let Some(parent) = left_arcs
+        .keys()
+        .chain(right_arcs.keys())
+        .find(|parent| left_arcs.get(*parent) != right_arcs.get(*parent))
+    {
+        return Some(Difference::at(*parent, "__children__"));
     }
-    (left.fans != right.fans).then(|| "ordered fans differ".to_owned())
+    (left.fans != right.fans).then(|| Difference::whole("__fans__"))
 }
 
 /// Each parent's ordered child/label sequence.
@@ -642,36 +731,53 @@ fn tree_ordered_arcs(instance: &WInstance) -> BTreeMap<u32, Vec<(u32, Edge)>> {
     by_parent
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "keep the structural comparison in one auditable decision procedure"
-)]
-fn graph_divergence(
+/// Whether two graph edges matched with each other carry the same schema
+/// edge. A fan edge (`hyper_label` or `hyper_parent`) is compared by kind
+/// and name alone: the vertices its label names are those its endpoints'
+/// anchors select, which the nodes compare, so get labels it from them and
+/// put maps it back by them; a view that re-anchors a member of a hyper-edge
+/// and keeps the label of the edge into it is thus the view that relabels
+/// it. Every other edge is compared by its whole label.
+fn same_edge_label(a: &Edge, b: &Edge) -> bool {
+    let fan = |edge: &Edge| {
+        edge.kind == panproto_inst::HYPER_LABEL_KIND
+            || edge.kind == panproto_inst::HYPER_PARENT_KIND
+    };
+    if fan(a) || fan(b) {
+        a.kind == b.kind && a.name == b.name
+    } else {
+        a == b
+    }
+}
+
+/// The first difference between two graph views under the law equivalence
+/// of [`GraphShape`]: the nodes and edges `get` synthesized in each are
+/// matched by their synthesis keys and every other node and edge by its id;
+/// matched, the two hold the same nodes with the same parts
+/// ([`node_part_difference`]; under `derived`, a node's fields and value
+/// compared up to those it derives), and the same edges, each between the
+/// same nodes, at the same position, under the same schema edge
+/// ([`same_edge_label`]).
+pub(crate) fn graph_difference(
     a: &GInstance,
     ia: &SynthIndex,
     b: &GInstance,
     ib: &SynthIndex,
     derived: Option<&DerivedMap>,
-) -> Option<String> {
+) -> Option<Difference> {
     if !graph_synth_index_coherent(a, ia) || !graph_synth_index_coherent(b, ib) {
-        return Some("synthesized metadata is incoherent".to_owned());
+        return Some(Difference::whole("__synthesized__"));
     }
-    let a_node_keys: BTreeSet<&SynthKey> = ia.nodes.values().collect();
-    let b_node_keys: BTreeSet<&SynthKey> = ib.nodes.values().collect();
-    if a_node_keys != b_node_keys {
-        return Some("synthesized node key sets differ".to_owned());
-    }
-    let a_edge_keys: BTreeSet<&SynthKey> = ia.edges.values().collect();
-    let b_edge_keys: BTreeSet<&SynthKey> = ib.edges.values().collect();
-    if a_edge_keys != b_edge_keys {
-        return Some("synthesized edge key sets differ".to_owned());
+    let same_keys = |a: Vec<&SynthKey>, b: Vec<&SynthKey>| {
+        a.into_iter().collect::<BTreeSet<_>>() == b.into_iter().collect::<BTreeSet<_>>()
+    };
+    if !same_keys(ia.nodes.values().collect(), ib.nodes.values().collect())
+        || !same_keys(ia.edges.values().collect(), ib.edges.values().collect())
+    {
+        return Some(Difference::whole("__synthesized__"));
     }
     if a.node_count() != b.node_count() {
-        return Some(format!(
-            "node count: {} vs {}",
-            a.node_count(),
-            b.node_count()
-        ));
+        return Some(Difference::whole("__node_count__"));
     }
     let b_nodes_by_key: BTreeMap<&SynthKey, u32> =
         ib.nodes.iter().map(|(&id, key)| (key, id)).collect();
@@ -680,7 +786,7 @@ fn graph_divergence(
     a_ids.sort_unstable();
     for id in a_ids {
         if !ia.nodes.contains_key(&id) && ib.nodes.contains_key(&id) {
-            return Some(format!("source node {id} is synthesized on the right"));
+            return Some(Difference::at(id, "__synthesized__"));
         }
         let other_id = ia
             .nodes
@@ -689,56 +795,36 @@ fn graph_divergence(
             .unwrap_or(id);
         let left = &a.nodes()[&id];
         let Some(right) = b.node(other_id) else {
-            return Some(format!("node {id} is absent on the right"));
+            return Some(Difference::at(id, "__node__"));
         };
-        if left.anchor != right.anchor
-            || left.discriminator != right.discriminator
-            || left.position != right.position
-            || left.shape != right.shape
-            || !crate::asymmetric::extra_fields_equiv(&left.annotations, &right.annotations)
-        {
-            return Some(format!("node {id} differs"));
-        }
-        if let Some(derived) = derived {
-            if let Some(fiber) = derived.get(&left.anchor) {
-                if let Some(detail) =
-                    extra_fields_equiv_modulo(&left.extra_fields, &right.extra_fields, fiber, &[])
-                {
-                    return Some(format!("node {id}: {detail}"));
-                }
-                if !fiber.value_is_derived()
-                    && !crate::asymmetric::presence_equiv(left.value.as_ref(), right.value.as_ref())
-                {
-                    return Some(format!("node {id} value differs"));
-                }
-            } else if !crate::asymmetric::extra_fields_equiv(
-                &left.extra_fields,
-                &right.extra_fields,
-            ) || !crate::asymmetric::presence_equiv(
-                left.value.as_ref(),
-                right.value.as_ref(),
-            ) {
-                return Some(format!("node {id} fields differ"));
+        let fiber = derived.and_then(|derived| derived.get(&left.anchor));
+        if let Some(fiber) = fiber {
+            let mut plain = left.clone();
+            plain.extra_fields.clone_from(&right.extra_fields);
+            if fiber.value_is_derived() {
+                plain.value.clone_from(&right.value);
             }
-        } else if !crate::asymmetric::extra_fields_equiv(&left.extra_fields, &right.extra_fields)
-            || !crate::asymmetric::presence_equiv(left.value.as_ref(), right.value.as_ref())
-        {
-            return Some(format!("node {id} fields differ"));
+            if let Some(part) = node_part_difference(&plain, right) {
+                return Some(Difference::at(id, part));
+            }
+            if let Some(detail) =
+                extra_fields_equiv_modulo(&left.extra_fields, &right.extra_fields, fiber, &[])
+            {
+                return Some(Difference::at(id, detail));
+            }
+        } else if let Some(part) = node_part_difference(left, right) {
+            return Some(Difference::at(id, part));
         }
         a_to_b.insert(id, other_id);
     }
     if a.edge_count() != b.edge_count() {
-        return Some(format!(
-            "edge count: {} vs {}",
-            a.edge_count(),
-            b.edge_count()
-        ));
+        return Some(Difference::whole("__edge_count__"));
     }
     let b_edges_by_key: BTreeMap<&SynthKey, EdgeId> =
         ib.edges.iter().map(|(&id, key)| (key, id)).collect();
     for (id, left) in a.edges_sorted() {
         if !ia.edges.contains_key(&id) && ib.edges.contains_key(&id) {
-            return Some(format!("source edge {id} is synthesized on the right"));
+            return Some(Difference::at(left.src, "__synthesized__"));
         }
         let other_id = ia
             .edges
@@ -746,14 +832,14 @@ fn graph_divergence(
             .and_then(|key| b_edges_by_key.get(key).copied())
             .unwrap_or(id);
         let Some(right) = b.edge(other_id) else {
-            return Some(format!("edge {id} is absent on the right"));
+            return Some(Difference::at(left.src, "__edges__"));
         };
         if a_to_b.get(&left.src).copied().unwrap_or(left.src) != right.src
             || a_to_b.get(&left.tgt).copied().unwrap_or(left.tgt) != right.tgt
-            || left.edge != right.edge
+            || !same_edge_label(&left.edge, &right.edge)
             || left.position != right.position
         {
-            return Some(format!("edge {id} differs"));
+            return Some(Difference::at(left.src, "__edges__"));
         }
     }
     None

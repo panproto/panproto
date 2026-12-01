@@ -22,13 +22,13 @@
 
 use std::collections::BTreeSet;
 
-use panproto_inst::value::{FieldPresence, Value};
 use panproto_inst::{PutDomainError, ViewRef, WInstance};
 use panproto_schema::Protocol;
 
 use crate::Lens;
 use crate::asymmetric::Complement;
 use crate::error::LensError;
+use crate::lens_shape::{Difference, LensShape, TreeShape};
 
 /// How a route hands a source back and reads the view `get` shows of it.
 pub(crate) enum Route<'a> {
@@ -112,17 +112,7 @@ fn verdict(
         Err(error) => return refused(error),
     };
     let put_get = match route {
-        Route::Tree(view) => {
-            use crate::lens_shape::{LensShape, TreeShape};
-            let view_index = TreeShape::synth_index(view, complement);
-            let again_index = TreeShape::synth_index(&again, &taken);
-            tree_divergence(view, &view_index, &again, &again_index).map(|(id, field)| {
-                crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Node(id),
-                    field,
-                })
-            })
-        }
+        Route::Tree(view) => tree_refusal(view, complement, &again, &taken),
         Route::Json {
             source_protocol,
             root,
@@ -136,158 +126,35 @@ fn verdict(
     }
 }
 
-/// The first node of `view`, and field of it, at which `again` shows
-/// something else, or `None`: the two views are equal as definition 10 of
-/// the lens chapter of the book states it.
-///
-/// The nodes `get` synthesized are matched by their synthesis keys
-/// (`view_index` and `again_index`), since each `get` numbers them afresh;
-/// every other node by its id. Matched, the two views hold the same nodes,
-/// but for a childless child that one holds where the other, and not the
-/// one, holds a field of its parent under the child's column, and that
-/// carries nothing beyond its value and shows the field's
-/// ([`crate::child_fields::put_get_divergence`]); the same root and schema
-/// root;
-/// each node the same anchor, discriminator, position, shape and
-/// annotations; each parent the same children in the same order, each under
-/// the same column, but for those childless children; and the same fans.
-/// Their values and fields are those
-/// [`crate::child_fields::put_get_divergence`] finds no difference in, a
-/// null value held as null and as the null value alike, and a record value
-/// held as the node's value and as its fields alike.
-fn tree_divergence(
+/// Why `again`, the view `get` shows of a candidate with the complement
+/// `taken`, is not `view`, the view put was given with `complement`, or
+/// `None` where it is: the law equivalence of [`TreeShape`], the relation
+/// [`LensShape::equivalent`] decides, in which the nodes `get` synthesized
+/// in each are matched by their synthesis keys, as definition 10 of the
+/// lens chapter of the book states it. The refusal names the first
+/// difference.
+fn tree_refusal(
     view: &WInstance,
-    view_index: &panproto_inst::SynthIndex,
+    complement: &Complement,
     again: &WInstance,
-    again_index: &panproto_inst::SynthIndex,
-) -> Option<(u32, String)> {
-    let (view, again) = (presented_alike(view), presented_alike(again));
-    let Some((view, again)) =
-        crate::lens_shape::tree_normalized(&view, view_index, &again, again_index)
-    else {
-        return Some((view.root, "__synthesized__".to_owned()));
-    };
-    if let Some(found) = crate::child_fields::put_get_divergence(&view, &again, &BTreeSet::new()) {
-        return Some(found);
-    }
-    if view.root != again.root {
-        return Some((view.root, "__root__".to_owned()));
-    }
-    if view.schema_root != again.schema_root {
-        return Some((view.root, "__schema_root__".to_owned()));
-    }
-    let column = |edge: &panproto_schema::Edge| {
-        edge.name
-            .as_deref()
-            .unwrap_or_else(|| edge.tgt.as_str())
-            .to_owned()
-    };
-    // A childless child of `tree` whose parent holds in `other` the field
-    // the child shows, and in `tree` does not: one field, held by the child
-    // in the one view and by its parent in the other.
-    let folded = |tree: &WInstance, other: &WInstance, id: u32| -> bool {
-        let leaf = !tree.arcs.iter().any(|(parent, _, _)| *parent == id);
-        let holds = |within: &WInstance, parent: &u32, key: &str| {
-            within
-                .nodes
-                .get(parent)
-                .is_some_and(|node| node.extra_fields.contains_key(key))
-        };
-        leaf && tree.arcs.iter().any(|(parent, child, edge)| {
-            *child == id
-                && holds(other, parent, &column(edge))
-                && !holds(tree, parent, &column(edge))
-        })
-    };
-    let mut ids: Vec<u32> = view
-        .nodes
-        .keys()
-        .chain(again.nodes.keys())
-        .copied()
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let mut set_aside = BTreeSet::new();
-    for &id in &ids {
-        match (view.nodes.get(&id), again.nodes.get(&id)) {
-            (Some(_), None) if folded(&view, &again, id) => {
-                set_aside.insert(id);
-            }
-            (None, Some(_)) if folded(&again, &view, id) => {
-                set_aside.insert(id);
-            }
-            (Some(put), Some(got)) => {
-                if let Some(part) = node_parts_differ(put, got) {
-                    return Some((id, part.to_owned()));
-                }
-            }
-            _ => return Some((id, "__node__".to_owned())),
-        }
-    }
-    let children = |tree: &WInstance| {
-        let mut by_parent: std::collections::BTreeMap<u32, Vec<(u32, String)>> =
-            std::collections::BTreeMap::new();
-        for (parent, child, edge) in &tree.arcs {
-            if !set_aside.contains(child) {
-                by_parent
-                    .entry(*parent)
-                    .or_default()
-                    .push((*child, column(edge)));
-            }
-        }
-        by_parent
-    };
-    let (put_children, got_children) = (children(&view), children(&again));
-    if let Some(parent) = put_children
-        .keys()
-        .chain(got_children.keys())
-        .find(|parent| put_children.get(parent) != got_children.get(parent))
-    {
-        return Some((*parent, "__children__".to_owned()));
-    }
-    (view.fans != again.fans).then(|| (view.root, "__fans__".to_owned()))
+    taken: &Complement,
+) -> Option<LensError> {
+    let difference = crate::lens_shape::tree_difference(
+        view,
+        &TreeShape::synth_index(view, complement),
+        again,
+        &TreeShape::synth_index(again, taken),
+    )?;
+    Some(refusal(view.root, difference))
 }
 
-/// The first part of a node, other than its value and fields, that two
-/// views hold otherwise: its anchor, discriminator, position, shape or
-/// annotations.
-pub(crate) fn node_parts_differ(
-    put: &panproto_inst::Node,
-    got: &panproto_inst::Node,
-) -> Option<&'static str> {
-    if put.anchor != got.anchor {
-        Some("__anchor__")
-    } else if put.discriminator != got.discriminator {
-        Some("__discriminator__")
-    } else if put.position != got.position {
-        Some("__position__")
-    } else if put.shape != got.shape {
-        Some("__shape__")
-    } else if !crate::asymmetric::extra_fields_equiv(&put.annotations, &got.annotations) {
-        Some("__annotations__")
-    } else {
-        None
-    }
-}
-
-/// `tree` with every value present as the null value held as null, and
-/// every record value of a node that holds no fields held as its fields, as
-/// a view read from JSON holds it.
-fn presented_alike(tree: &WInstance) -> WInstance {
-    let mut tree = tree.clone();
-    for node in tree.nodes.values_mut() {
-        match &node.value {
-            Some(FieldPresence::Present(Value::Null)) => node.value = Some(FieldPresence::Null),
-            Some(FieldPresence::Present(Value::Unknown(fields)))
-                if node.extra_fields.is_empty() =>
-            {
-                node.extra_fields = fields.clone();
-                node.value = None;
-            }
-            _ => {}
-        }
-    }
-    tree
+/// The refusal of a candidate whose view shows `difference`, at the node it
+/// is at, or at `whole` for a difference of the view as a whole.
+pub(crate) fn refusal(whole: u32, difference: Difference) -> LensError {
+    crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+        elem: ViewRef::Node(difference.node.unwrap_or(whole)),
+        field: difference.part,
+    })
 }
 
 /// Why `candidate`, written as JSON and read back under `protocol`, the

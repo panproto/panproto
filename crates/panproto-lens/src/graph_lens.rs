@@ -282,138 +282,17 @@ fn check_put_get_of(
 ) -> Result<(), LensError> {
     use crate::lens_shape::{GraphShape, LensShape};
     let (again, taken) = get(lens, source)?;
-    let view_index = GraphShape::synth_index(view, complement);
-    let again_index = GraphShape::synth_index(&again, &taken);
-    match graph_divergence(view, &view_index, &again, &again_index) {
-        None => Ok(()),
-        Some((id, field)) => Err(LensError::PutDomain(Box::new(
-            PutDomainError::TransformNotInvertible {
-                elem: ViewRef::Node(id),
-                field,
-            },
-        ))),
-    }
-}
-
-/// Whether two edges of a graph view carry the same schema edge. A fan
-/// edge (`hyper_label` or `hyper_parent`) is compared by kind and name
-/// alone: its label's vertices are those its endpoints' anchors select, so
-/// put maps it back by those anchors, which the gate compares at the nodes,
-/// and get labels it from them; a view that re-anchors a hyper-edge's member
-/// and keeps the label of the edge into it is the view that relabels it.
-/// Every other edge is compared by its whole label, which put maps back as
-/// it is.
-fn same_edge_label(put: &Edge, got: &Edge) -> bool {
-    let fan = |edge: &Edge| {
-        edge.kind == panproto_inst::HYPER_LABEL_KIND
-            || edge.kind == panproto_inst::HYPER_PARENT_KIND
-    };
-    if fan(put) || fan(got) {
-        put.kind == got.kind && put.name == got.name
-    } else {
-        put == got
-    }
-}
-
-/// The first node of `view`, and field of it, at which `again` shows
-/// something else, or `None`: the two graphs are equal as definition 10 of
-/// the lens chapter of the book states it.
-///
-/// The nodes and edges `get` synthesized are matched by their synthesis
-/// keys, since each `get` numbers them afresh; every other node and edge by
-/// its id. Matched, the two graphs hold the same nodes, each with the same
-/// anchor, discriminator, position, shape and annotations, and the same
-/// edges, each between the same nodes under the same schema edge
-/// ([`same_edge_label`]) at the same position. Each node holds the same
-/// value and the same fields as its match: a graph view holds no field on a
-/// child, so no field is compared with a child's value.
-fn graph_divergence(
-    view: &GInstance,
-    view_index: &panproto_inst::SynthIndex,
-    again: &GInstance,
-    again_index: &panproto_inst::SynthIndex,
-) -> Option<(u32, String)> {
-    let first = || view.nodes().keys().copied().min().unwrap_or(0);
-    let keys = |index: &panproto_inst::SynthIndex| {
-        (
-            index.nodes.values().cloned().collect::<BTreeSet<_>>(),
-            index.edges.values().cloned().collect::<BTreeSet<_>>(),
-        )
-    };
-    if keys(view_index) != keys(again_index) {
-        return Some((first(), "__synthesized__".to_owned()));
-    }
-    let again_nodes: BTreeMap<&panproto_inst::SynthKey, u32> = again_index
-        .nodes
-        .iter()
-        .map(|(&id, key)| (key, id))
-        .collect();
-    let node_match = |id: u32| {
-        view_index
-            .nodes
-            .get(&id)
-            .and_then(|key| again_nodes.get(key).copied())
-            .unwrap_or(id)
-    };
-    let mut ids: Vec<u32> = view.nodes().keys().copied().collect();
-    ids.sort_unstable();
-    let mut matched = BTreeSet::new();
-    for id in ids {
-        let other = node_match(id);
-        let (Some(put), Some(got)) = (view.node(id), again.node(other)) else {
-            return Some((id, "__node__".to_owned()));
-        };
-        if let Some(part) = crate::gate::node_parts_differ(put, got) {
-            return Some((id, part.to_owned()));
-        }
-        matched.insert(other);
-        if !presence_equiv(put.value.as_ref(), got.value.as_ref()) {
-            return Some((id, "__value__".to_owned()));
-        }
-        if let Some(key) =
-            put.extra_fields
-                .keys()
-                .chain(got.extra_fields.keys())
-                .find(
-                    |key| match (put.extra_fields.get(*key), got.extra_fields.get(*key)) {
-                        (Some(a), Some(b)) => !crate::asymmetric::value_equiv(a, b),
-                        _ => true,
-                    },
-                )
-        {
-            return Some((id, key.clone()));
-        }
-    }
-    if let Some(id) = again.nodes().keys().find(|id| !matched.contains(id)) {
-        return Some((*id, "__node__".to_owned()));
-    }
-    let again_edges: BTreeMap<&panproto_inst::SynthKey, panproto_inst::EdgeId> = again_index
-        .edges
-        .iter()
-        .map(|(&id, key)| (key, id))
-        .collect();
-    let mut matched_edges = BTreeSet::new();
-    for (id, put) in view.edges_sorted() {
-        let other = view_index
-            .edges
-            .get(&id)
-            .and_then(|key| again_edges.get(key).copied())
-            .unwrap_or(id);
-        let same = again.edge(other).is_some_and(|got| {
-            node_match(put.src) == got.src
-                && node_match(put.tgt) == got.tgt
-                && same_edge_label(&put.edge, &got.edge)
-                && put.position == got.position
-        });
-        if !same {
-            return Some((put.src, "__edge__".to_owned()));
-        }
-        matched_edges.insert(other);
-    }
-    again
-        .edges_sorted()
-        .find(|(id, _)| !matched_edges.contains(id))
-        .map(|(_, got)| (got.src, "__edge__".to_owned()))
+    let difference = crate::lens_shape::graph_difference(
+        view,
+        &GraphShape::synth_index(view, complement),
+        &again,
+        &GraphShape::synth_index(&again, &taken),
+        None,
+    );
+    difference.map_or(Ok(()), |difference| {
+        let whole = view.nodes().keys().copied().min().unwrap_or(0);
+        Err(crate::gate::refusal(whole, difference))
+    })
 }
 
 /// Reconstruct a graph through an isomorphism without a complement.
