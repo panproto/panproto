@@ -998,6 +998,11 @@ fn fold_children(
         derived_cell_keys(&program, &mut derived);
         let mut keys = derived.clone();
         renamed_keys(&program, &mut keys);
+        // A field the program writes and then drops is never shown, so no
+        // child of its name presents it.
+        let mut shown = BTreeSet::new();
+        written_and_kept(&program, &mut shown);
+        keys.retain(|key| shown.contains(key));
         let mut searched = BTreeSet::new();
         crate::child_fields::rewritable_keys(&program, &mut searched);
         for key in keys {
@@ -1202,6 +1207,53 @@ fn renamed_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BTreeSe
             | FieldTransform::PathTransform { .. }
             | FieldTransform::DropField { .. }
             | FieldTransform::KeepFields { .. }
+            | FieldTransform::MapReferences { .. } => {}
+        }
+    }
+}
+
+/// The fields `transforms` write at the node they run on by a computation, a
+/// default or a rename and leave there: `written` holds, on entry, the
+/// fields written so far, and, on return, those a later `DropField` or
+/// `KeepFields` has not removed. A field a branch of a `Case` leaves is
+/// counted as left.
+fn written_and_kept(transforms: &[panproto_inst::FieldTransform], written: &mut BTreeSet<String>) {
+    use panproto_inst::FieldTransform;
+
+    for transform in transforms {
+        match transform {
+            FieldTransform::ComputeField { target_key, .. } => {
+                written.insert(target_key.clone());
+            }
+            FieldTransform::AddField { key, .. } => {
+                written.insert(key.clone());
+            }
+            FieldTransform::RenameField { old_key, new_key } => {
+                written.remove(old_key);
+                written.insert(new_key.clone());
+            }
+            FieldTransform::DropField { key } => {
+                written.remove(key);
+            }
+            FieldTransform::KeepFields { keys } => {
+                written.retain(|key| keys.contains(key));
+            }
+            FieldTransform::PathTransform { path, inner } if path.is_empty() => {
+                written_and_kept(std::slice::from_ref(inner), written);
+            }
+            FieldTransform::Case { branches } => {
+                let mut left = BTreeSet::new();
+                for branch in branches {
+                    let mut taken = written.clone();
+                    written_and_kept(&branch.transforms, &mut taken);
+                    left.extend(taken);
+                }
+                // No branch may run, which leaves the fields as they were.
+                left.extend(written.iter().cloned());
+                *written = left;
+            }
+            FieldTransform::ApplyExpr { .. }
+            | FieldTransform::PathTransform { .. }
             | FieldTransform::MapReferences { .. } => {}
         }
     }

@@ -970,7 +970,7 @@ fn put_agrees_with_the_reference_where_a_kept_field_was_computed_beside_a_child(
             &mut smallest,
         );
     }
-    assert_eq!(counts, counts_of([0, 0, 0], [0, 0, 0, 0, 0, 0]));
+    assert_eq!(counts, counts_of([0, 8, 10], [92, 0, 235, 0, 0, 0]));
 }
 
 /// The counts of `programs` programs of `length` operations drawn from the
@@ -1018,7 +1018,7 @@ fn put_agrees_with_the_reference_on_drawn_programs_of_three_operations() {
 fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
     assert_eq!(
         check_drawn(2, 5000, 3),
-        counts_of([0, 0, 0], [0, 0, 0, 0, 0, 0])
+        counts_of([74, 27_798, 16_536], [372_226, 1811, 392_784, 183, 0, 0])
     );
 }
 
@@ -1026,7 +1026,7 @@ fn put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations() {
 fn put_agrees_with_the_reference_on_drawn_programs_of_four_operations() {
     assert_eq!(
         check_drawn(3, 3000, 4),
-        counts_of([0, 0, 0], [0, 0, 0, 0, 0, 0])
+        counts_of([30, 15_463, 11_267], [194_140, 816, 250_771, 170, 0, 0])
     );
 }
 
