@@ -1060,5 +1060,18 @@
   {"view": {"a": -3, "b": -1, "c": 0}, "source": {"a": -3, "b": 5, "c": 0}}
  ],
  "undo": false
+},
+{
+ "name": "computed from another field without an inverse, then rewritten",
+ "at": "com.example.note:body",
+ "properties": {"t": {"type": "integer"}, "u": {"type": "integer"}},
+ "transforms": [{"compute": "t", "to": "u + 1"}, {"rewrite": "u", "to": "u % 4"}, {"compute": "t", "to": "t + u", "from": "t - u"}],
+ "source": {"u": 8},
+ "view": {"t": 9, "u": 0},
+ "puts": [
+  {"view": {"t": 9, "u": 0}, "source": {"u": 8}},
+  {"view": {"t": 1, "u": 0}, "source": "refused"}
+ ],
+ "undo": false
 }
 ]

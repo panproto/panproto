@@ -299,7 +299,7 @@ fn a_view_through_json_puts_back_the_expected_source() {
             puts += 1;
         }
     }
-    assert_eq!(puts, 259);
+    assert_eq!(puts, 261);
     report(&failures);
 }
 
@@ -350,7 +350,7 @@ fn a_view_edited_in_memory_puts_back_the_expected_source() {
             );
         }
     }
-    assert_eq!((edited_in_memory, other), (197, 62));
+    assert_eq!((edited_in_memory, other), (198, 63));
     report(&failures);
 }
 
@@ -1118,7 +1118,7 @@ fn the_restoration_lemma_holds_for_every_source_of_the_corpus() {
         }
     }
     report(&failures);
-    assert_eq!(held, 12_558);
+    assert_eq!(held, 12_559);
 }
 
 /// `GetPut` through this release's complement, on every route: put of the
@@ -1157,7 +1157,7 @@ fn put_gives_back_every_source_of_the_corpus_on_every_route() {
         }
     }
     report(&failures);
-    assert_eq!(given_back, 25_114);
+    assert_eq!(given_back, 25_116);
     assert_eq!(
         failures_of_the_serialization,
         ["blob", "record with a discriminator"]
@@ -1331,8 +1331,8 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             ("added field: in memory, refused", 1_794),
             ("added field: serialized, refused", 1_794),
             ("dropped child: in memory, refused", 1_794),
-            ("dropped child: serialized, put back", 153),
-            ("dropped child: serialized, refused", 1_641),
+            ("dropped child: serialized, put back", 150),
+            ("dropped child: serialized, refused", 1_644),
             ("dropped graph edge: graph, refused", 1_794),
             ("dropped graph node: graph, refused", 1_794),
             ("forged graph discriminator: graph, refused", 1_794),
@@ -1346,8 +1346,8 @@ fn every_route_ends_with_the_gate_under_injected_faults() {
             ("moved graph integer: graph, refused", 1_790),
             ("moved integer: in memory, put back", 4),
             ("moved integer: in memory, refused", 1_790),
-            ("moved integer: serialized, put back", 695),
-            ("moved integer: serialized, refused", 1_099),
+            ("moved integer: serialized, put back", 690),
+            ("moved integer: serialized, refused", 1_104),
             ("swapped arcs: in memory, put back", 1_792),
             ("swapped arcs: in memory, refused", 2),
             ("swapped arcs: serialized, put back", 1_792),
