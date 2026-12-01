@@ -277,8 +277,9 @@ fn an_edited_computed_field_beside_a_renamed_field_is_refused() {
 
 /// A source that holds a child on the computed field's own edge presents
 /// the child and the computed field under one JSON key. Get records the
-/// shadowed child, so `put` gives it back: the unedited view restores the
-/// source child, both as aligned and after the fold.
+/// shadowed child, so the JSON put gives it back: the unedited view
+/// restores the source child. In memory, the view read from JSON, aligned
+/// or folded, holds the field otherwise than get does, and put refuses it.
 #[test]
 fn a_computed_field_whose_edge_carries_a_source_child_gives_it_back() {
     let protocol = protocol();
@@ -290,11 +291,13 @@ fn a_computed_field_whose_edge_carries_a_source_child_gives_it_back() {
     assert_eq!(to_json(&lens.tgt_schema, &got).unwrap(), view);
     let reparsed = parse_json(&lens.tgt_schema, &protocol, "rec:body", &view).unwrap();
     let aligned = align_view_to_complement(&lens, &reparsed, &complement).unwrap();
-    let direct = panproto_lens::put(&lens, &aligned, &complement).unwrap();
-    assert_eq!(to_json(&lens.src_schema, &direct).unwrap(), source_json);
+    assert!(panproto_lens::put(&lens, &aligned, &complement).is_err());
     let folded = fold_computed_children_into_fields(&lens, &aligned, &complement);
-    let restored = panproto_lens::put(&lens, &folded, &complement).unwrap();
-    assert_eq!(to_json(&lens.src_schema, &restored).unwrap(), source_json);
+    assert!(panproto_lens::put(&lens, &folded, &complement).is_err());
+    let restored =
+        panproto_lens::gate::put_serialized(&lens, &protocol, &protocol, &view, &complement)
+            .unwrap();
+    assert_eq!(restored, source_json);
 }
 
 /// Editing the computed field over a shadowed source child names a view no

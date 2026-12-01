@@ -16,7 +16,9 @@ use panproto_core::inst::{
     CaseBranch, CompiledMigration, FieldTransform, PutDomainError, Value, WInstance, parse_json,
     to_json,
 };
-use panproto_core::lens::{self, Complement, Lens, check_get_put, check_put_get, get, put};
+use panproto_core::lens::{
+    self, Complement, Lens, LensShape, TreeShape, check_get_put, check_put_get, get, put,
+};
 use panproto_core::schema::{Protocol, Schema};
 use serde_json::Value as Json;
 
@@ -308,7 +310,7 @@ fn a_view_through_json_puts_back_the_expected_source() {
 #[test]
 fn a_view_edited_in_memory_puts_back_the_expected_source() {
     let mut failures = Vec::new();
-    let (mut edited_in_memory, mut other) = (0, 0);
+    let (mut edited_in_memory, mut other, mut held_otherwise) = (0, 0, 0);
     for case in Case::all() {
         let (view, complement) = get(&case.lens, &case.source()).unwrap();
         for expected in case.json["puts"].as_array().unwrap() {
@@ -318,6 +320,31 @@ fn a_view_edited_in_memory_puts_back_the_expected_source() {
             };
             edited_in_memory += 1;
             let found = put(&case.lens, &edited, &complement);
+            // In memory, a view that holds on a child a field get holds on the
+            // record is one no source's get shows: put refuses it, and the
+            // serialized put, which the other tests check, reads it.
+            if found.is_err() && expected["source"] != "refused" {
+                let source = expected
+                    .get("memory")
+                    .unwrap_or_else(|| &expected["source"]);
+                let (again, taken) = get(&case.lens, &case.read(source)).unwrap();
+                let again =
+                    lens::align_view_to_complement(&case.lens, &again, &complement).unwrap();
+                if TreeShape::equivalent(
+                    &edited,
+                    &TreeShape::synth_index(&edited, &complement),
+                    &again,
+                    &TreeShape::synth_index(&again, &taken),
+                ) {
+                    failures.push(format!(
+                        "{} at {}: refused in memory, though get of {source} shows it",
+                        case.name(),
+                        expected["view"]
+                    ));
+                }
+                held_otherwise += 1;
+                continue;
+            }
             if let Ok(found) = &found {
                 let (again, _) = get(&case.lens, found).unwrap();
                 if case.write(&again) != expected["view"] {
@@ -350,7 +377,7 @@ fn a_view_edited_in_memory_puts_back_the_expected_source() {
             );
         }
     }
-    assert_eq!((edited_in_memory, other), (198, 63));
+    assert_eq!((edited_in_memory, other, held_otherwise), (198, 63, 4));
     report(&failures);
 }
 
@@ -1533,8 +1560,7 @@ fn faults_counted() -> std::collections::BTreeMap<String, usize> {
         ("dropped child: serialized, refused", 1_644),
         ("dropped graph edge: graph, refused", 1_794),
         ("dropped graph node: graph, refused", 1_794),
-        ("folded leaf: in memory, put back", 197),
-        ("folded leaf: in memory, refused", 1_597),
+        ("folded leaf: in memory, refused", 1_794),
         ("folded leaf: serialized, put back", 1_730),
         ("folded leaf: serialized, refused", 64),
         ("forged graph discriminator: graph, refused", 1_794),
@@ -1773,20 +1799,21 @@ fn check_drawn_edits(
         };
         let mut edited = shown.clone();
         edited[key] = serde_json::json!(value + 1);
-        if let Ok(found) = case.put_json(&edited, complement) {
+        let serialized = case.put_json(&edited, complement);
+        if let Ok(found) = &serialized {
             *counts.entry("serialized edits put back").or_default() += 1;
-            let (again, _) = get(&case.lens, &case.read(&found)).unwrap();
+            let (again, _) = get(&case.lens, &case.read(found)).unwrap();
             if case.write(&again) != edited {
                 failures.push(format!("PutGet serialized: {what} at {edited}: {found}"));
             }
         } else {
             *counts.entry("serialized edits refused").or_default() += 1;
         }
-        let in_memory = lens::align_view_to_complement(&case.lens, &case.read(&edited), complement)
-            .map_err(|error| error.to_string())
-            .and_then(|aligned| {
-                put(&case.lens, &aligned, complement).map_err(|error| error.to_string())
-            });
+        let aligned = lens::align_view_to_complement(&case.lens, &case.read(&edited), complement)
+            .map_err(|error| error.to_string());
+        let in_memory = aligned.clone().and_then(|aligned| {
+            put(&case.lens, &aligned, complement).map_err(|error| error.to_string())
+        });
         if let Ok(found) = in_memory {
             *counts.entry("in-memory edits put back").or_default() += 1;
             let (again, _) = get(&case.lens, &found).unwrap();
@@ -1798,6 +1825,13 @@ fn check_drawn_edits(
             }
         } else {
             *counts.entry("in-memory edits refused").or_default() += 1;
+            // A view read from JSON holds as children the record's own
+            // fields; put restores the source's shape from the complement, so
+            // in memory it refuses such a view where get of that shape shows
+            // the field on the record, and the serialized put reads it.
+            if serialized.is_ok() {
+                *counts.entry("in-memory refused, serialized put back").or_default() += 1;
+            }
         }
     }
 }
@@ -1889,8 +1923,9 @@ fn drawn_programs_and_sources_satisfy_the_laws_on_every_route() {
         std::collections::BTreeMap::from([
             ("drawn", 2_221),
             ("get refused", 779),
-            ("in-memory edits put back", 3_887),
-            ("in-memory edits refused", 3_330),
+            ("in-memory edits put back", 1_069),
+            ("in-memory edits refused", 6_148),
+            ("in-memory refused, serialized put back", 2_348),
             ("serialized edits put back", 3_108),
             ("serialized edits refused", 4_109),
         ])
