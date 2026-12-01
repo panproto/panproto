@@ -49,18 +49,6 @@ pub enum SerializedPutError {
     Lens(String),
 }
 
-/// The vertex the view `get` returned is rooted at, as `complement`
-/// records it.
-fn recorded_view_root(complement: &Complement) -> Option<&Name> {
-    complement
-        .view_positions
-        .values()
-        .find_map(|position| match position {
-            panproto_core::inst::ViewPosition::Root { anchor } => Some(anchor),
-            panproto_core::inst::ViewPosition::Child { .. } => None,
-        })
-}
-
 /// `view` with each node given the id `get` gave the node at its position,
 /// then with every computed field `to_json` wrote as a child moved back
 /// among its node's fields: the view a serialized reader returns, made the
@@ -78,11 +66,9 @@ fn align_and_fold(
 }
 
 /// Put a JSON view back through `the_lens`, returning the restored source
-/// as JSON.
-///
-/// The view is read under the lens's target schema, rooted at the vertex
-/// `complement` records for the root of the view `get` returned; aligned
-/// to `complement`; its computed fields folded; and put.
+/// as JSON: [`put_serialized`](lens::gate::put_serialized), reading the view
+/// under the protocol of the lens's target schema and the source it restores
+/// under the protocol of its source schema.
 pub fn put_json_view(
     the_lens: &Lens,
     view_json: &str,
@@ -90,25 +76,23 @@ pub fn put_json_view(
 ) -> Result<String, SerializedPutError> {
     let json: serde_json::Value = serde_json::from_str(view_json)
         .map_err(|e| SerializedPutError::Read(format!("invalid JSON: {e}")))?;
-    let root = recorded_view_root(complement).ok_or_else(|| {
-        SerializedPutError::Lens(format!(
-            "put_json failed: {}",
-            lens::ViewAlignmentError::PositionsNotRecorded
-        ))
-    })?;
-    let parsed = panproto_core::inst::parse_json(
-        &the_lens.tgt_schema,
-        &crate::protocols::protocol_for_schema(&the_lens.tgt_schema),
-        root,
+    let source_protocol = crate::protocols::protocol_for_schema(&the_lens.src_schema);
+    let target_protocol = crate::protocols::protocol_for_schema(&the_lens.tgt_schema);
+    let restored = lens::gate::put_serialized(
+        the_lens,
+        &source_protocol,
+        &target_protocol,
         &json,
+        complement,
     )
-    .map_err(|e| SerializedPutError::Read(format!("parse failed: {e}")))?;
-    let view = align_and_fold(the_lens, &parsed, complement)?;
-    let restored = lens::put(the_lens, &view, complement)
-        .map_err(|e| SerializedPutError::Lens(format!("put failed: {e}")))?;
-    let restored_json = panproto_core::inst::to_json(&the_lens.src_schema, &restored)
-        .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))?;
-    serde_json::to_string(&restored_json)
+    .map_err(|e| match e {
+        lens::gate::SerializedPutError::Read(detail) => SerializedPutError::Read(detail),
+        lens::gate::SerializedPutError::Lens(error) => {
+            SerializedPutError::Lens(format!("put failed: {error}"))
+        }
+        other => SerializedPutError::Read(other.to_string()),
+    })?;
+    serde_json::to_string(&restored)
         .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))
 }
 
@@ -210,8 +194,11 @@ impl PyLens {
     /// complement keys what the view dropped by those ids. A view read
     /// back from JSON (``Instance.from_json``) is numbered afresh, and
     /// putting it directly can lose a dropped field while reporting
-    /// success. Put a JSON view with ``put_json``, or pass a view you
-    /// parsed yourself through ``align_view`` first.
+    /// success. Put a JSON view with ``put_json``. A view you parsed
+    /// yourself and passed through ``align_view`` is put as it is held in
+    /// memory: where it holds on a child a field that ``get`` holds on the
+    /// child's parent, as a reader of JSON does, no source's ``get`` shows
+    /// it and ``put`` refuses it, while ``put_json`` reads it.
     ///
     /// Parameters
     /// ----------
@@ -277,8 +264,10 @@ impl PyLens {
     /// numbers a view's nodes afresh. This gives each node at a position
     /// ``get`` produced the id ``get`` gave it, and a node the view adds a
     /// fresh id, then moves each computed field the reader read as a
-    /// child back among its node's fields. ``put_json`` does this for a
-    /// JSON view in one call.
+    /// child back among its node's fields. ``put`` of the result compares
+    /// it as it is held in memory, so a field it holds on a child where
+    /// ``get`` holds it on the parent is refused; ``put_json`` aligns a
+    /// JSON view and compares it as JSON, which holds the two alike.
     ///
     /// Parameters
     /// ----------

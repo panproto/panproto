@@ -63,7 +63,8 @@ pub enum TreeEdit {
         id: u32,
     },
 
-    /// Change a node's anchor vertex.
+    /// Change a node's anchor vertex (for the root, the schema root moves
+    /// with it, as under every edit that changes the root's anchor).
     RelabelNode {
         /// Node ID to relabel.
         id: u32,
@@ -177,6 +178,23 @@ impl TreeEdit {
     /// Returns [`EditError`] if the edit cannot be applied to the
     /// current instance state.
     pub fn apply(&self, instance: &mut WInstance) -> Result<(), EditError> {
+        let before = instance
+            .nodes
+            .get(&instance.root)
+            .map(|node| node.anchor.clone());
+        self.apply_edit(instance)?;
+        // The schema root is the root's vertex: an edit that changes the
+        // root's anchor moves the schema root with it.
+        if let Some(root) = instance.nodes.get(&instance.root)
+            && before.as_ref() != Some(&root.anchor)
+        {
+            instance.schema_root = root.anchor.clone();
+        }
+        Ok(())
+    }
+
+    /// [`Self::apply`] but for the schema root.
+    fn apply_edit(&self, instance: &mut WInstance) -> Result<(), EditError> {
         match self {
             Self::Identity => Ok(()),
 
@@ -1425,7 +1443,13 @@ fn target_tree(
         fans.push(fan.clone());
         new_fans.push((parent_edge, fan));
     }
-    let target = WInstance::new(nodes, arcs, fans, tree.root, tree.schema_root.clone());
+    // An edit that changes the root's anchor moves the schema root with
+    // it, as `TreeEdit::apply` does.
+    let schema_root = match (nodes.get(&tree.root), tree.nodes.get(&tree.root)) {
+        (Some(after), Some(before)) if after.anchor != before.anchor => after.anchor.clone(),
+        _ => tree.schema_root.clone(),
+    };
+    let target = WInstance::new(nodes, arcs, fans, tree.root, schema_root);
     let after_embedding = TreeEmbedding {
         arcs: arc_ids,
         fans: fan_ids_after,
@@ -2190,6 +2214,25 @@ mod tests {
         };
         edit.apply(&mut inst).unwrap();
         assert_eq!(inst.nodes[&1].anchor, Name::from("renamed_child"));
+    }
+
+    #[test]
+    fn relabeling_the_root_moves_the_schema_root() {
+        let mut inst = two_node_instance();
+        let root = inst.root;
+        let child = TreeEdit::RelabelNode {
+            id: 1,
+            new_anchor: Name::from("renamed_child"),
+        };
+        child.apply(&mut inst).unwrap();
+        assert_eq!(inst.schema_root, inst.nodes[&root].anchor);
+        let edit = TreeEdit::RelabelNode {
+            id: root,
+            new_anchor: Name::from("renamed_root"),
+        };
+        edit.apply(&mut inst).unwrap();
+        assert_eq!(inst.nodes[&root].anchor, Name::from("renamed_root"));
+        assert_eq!(inst.schema_root, Name::from("renamed_root"));
     }
 
     #[test]
