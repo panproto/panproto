@@ -63,7 +63,8 @@ pub enum TreeEdit {
         id: u32,
     },
 
-    /// Change a node's anchor vertex.
+    /// Change a node's anchor vertex, and, for the root, the schema root
+    /// with it.
     RelabelNode {
         /// Node ID to relabel.
         id: u32,
@@ -197,6 +198,10 @@ impl TreeEdit {
                     .get_mut(id)
                     .ok_or(EditError::NodeNotFound(*id))?;
                 n.anchor = new_anchor.clone();
+                // The schema root is the root's vertex.
+                if *id == instance.root {
+                    instance.schema_root = new_anchor.clone();
+                }
                 Ok(())
             }
 
