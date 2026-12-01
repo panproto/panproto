@@ -13,6 +13,7 @@
 [[bucket]]
 name = "lens"
 packages = ["panproto-lens", "panproto-lens-dsl"]
+features = ["panproto-lens/fault-injection"]
 
 [[bucket]]
 name = "inst"
