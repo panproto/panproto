@@ -937,49 +937,14 @@ impl Put<'_> {
                 }
             }
             (Err(LensError::PutDomain(_)), Some(expected)) => {
-                let source = tree(&expected, self.ids);
-                let (again, taken) = get(self.lens, &source).unwrap();
-                assert!(
-                    TreeShape::divergence(
-                        &view,
-                        &TreeShape::synth_index(&view, complement),
-                        &again,
-                        &TreeShape::synth_index(&again, &taken),
-                    )
-                    .is_some(),
-                    "refused, though get of the reference's source shows the view: {}",
-                    what()
+                self.check_held_otherwise(
+                    &view,
+                    complement,
+                    reference_complement,
+                    &expected,
+                    counts,
+                    &what,
                 );
-                let through = put_json(self.lens, &view, complement)
-                    .unwrap_or_else(|error| panic!("{error}: through JSON: {}", what()));
-                assert_eq!(
-                    through,
-                    json_form(&self.lens.src_schema, &expected, self.ids),
-                    "through JSON: {}",
-                    what()
-                );
-                // The procedure admits a source by what the view shows, up to
-                // where a field is held, and the gate then compares strictly,
-                // so put refuses a view that another source the reference
-                // admits does show: count those.
-                let view_index = TreeShape::synth_index(&view, complement);
-                let shown_by_another =
-                    child_put_solutions(self.operations, shown, reference_complement)
-                        .iter()
-                        .any(|solution| {
-                            get(self.lens, &tree(solution, self.ids)).is_ok_and(|(again, taken)| {
-                                TreeShape::equivalent(
-                                    &view,
-                                    &view_index,
-                                    &again,
-                                    &TreeShape::synth_index(&again, &taken),
-                                )
-                            })
-                        });
-                if shown_by_another {
-                    counts.shown_by_another += 1;
-                }
-                counts.held_otherwise += 1;
             }
             (found, expected) => panic!("{}: {found:?} against {expected:?}", what()),
         }
@@ -987,6 +952,64 @@ impl Put<'_> {
 }
 
 impl Put<'_> {
+    /// Check a view put refuses in memory and the reference puts to
+    /// `expected`: get of that source shows it otherwise, the JSON route puts
+    /// it to that source, and whether another source the reference admits
+    /// shows it as it is held is counted.
+    fn check_held_otherwise(
+        &self,
+        view: &WInstance,
+        complement: &Complement,
+        reference_complement: &ChildComplement,
+        expected: &Record,
+        counts: &mut Views,
+        what: &dyn Fn() -> String,
+    ) {
+        let shown = self.shown;
+        let source = tree(expected, self.ids);
+        let (again, taken) = get(self.lens, &source).unwrap();
+        assert!(
+            TreeShape::divergence(
+                view,
+                &TreeShape::synth_index(view, complement),
+                &again,
+                &TreeShape::synth_index(&again, &taken),
+            )
+            .is_some(),
+            "refused, though get of the reference's source shows the view: {}",
+            what()
+        );
+        let through = put_json(self.lens, view, complement)
+            .unwrap_or_else(|error| panic!("{error}: through JSON: {}", what()));
+        assert_eq!(
+            through,
+            json_form(&self.lens.src_schema, expected, self.ids),
+            "through JSON: {}",
+            what()
+        );
+        // The procedure admits a source by what the view shows, up to
+        // where a field is held, and the gate then compares strictly,
+        // so put refuses a view that another source the reference
+        // admits does show: count those.
+        let view_index = TreeShape::synth_index(view, complement);
+        let shown_by_another = child_put_solutions(self.operations, shown, reference_complement)
+            .iter()
+            .any(|solution| {
+                get(self.lens, &tree(solution, self.ids)).is_ok_and(|(again, taken)| {
+                    TreeShape::equivalent(
+                        view,
+                        &view_index,
+                        &again,
+                        &TreeShape::synth_index(&again, &taken),
+                    )
+                })
+            });
+        if shown_by_another {
+            counts.shown_by_another += 1;
+        }
+        counts.held_otherwise += 1;
+    }
+
     /// Check a view put through a serialization, as every binding puts one:
     /// `PutGet` as the serialization holds the view (get of the source put
     /// returns, written as JSON, is the view's JSON), and how that source
