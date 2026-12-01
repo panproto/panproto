@@ -1,4 +1,4 @@
-"""Put through the wheel ends with the gate every route of put ends with.
+"""Put through the wheel ends with the gate tree put and JSON put end with.
 
 The rows are those of the Rust suite's
 ``tests/fixtures/child_rewrites/renames_onto_a_child.json``: ``put_json`` of the unedited view gives back the source, and

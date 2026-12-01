@@ -10,7 +10,9 @@
 //!   caller would, and compares the JSON `get` of it shows with the view's
 //!   JSON, both written by the target schema's writer.
 //!
-//! That is `PutGet` on every route, whatever the generator proposes. A
+//! That is `PutGet` on every route of tree put and of JSON put, whatever
+//! the generator proposes; graph put ends with its own check of the same
+//! view equality, and table put and `EditLens::put_edit` end with neither. A
 //! candidate whose `get` also gives back the complement put was given
 //! reproduces the view and complement, and put returns such a candidate
 //! before any other. Where the view was taken by `get` of a source that the

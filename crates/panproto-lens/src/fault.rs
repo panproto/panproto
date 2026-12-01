@@ -1,7 +1,7 @@
 //! Fault injection into the candidates put proposes.
 //!
-//! Tests use it to check that the gate every route of put ends with is the
-//! last step: with every candidate corrupted, a route returns only a source
+//! Tests use it to check that the gate tree put, graph put and JSON put end
+//! with is their last step: with every candidate corrupted, a route returns only a source
 //! `get` of which shows the view it was given, or refuses.
 //!
 //! Compiled in tests of this crate and under the `fault-injection` feature,
