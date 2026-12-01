@@ -1308,6 +1308,72 @@ fn graph_put_refuses_a_field_moved_onto_a_child() {
     assert!(found.is_err(), "put {found:?}");
 }
 
+/// A childless child of the root may be shown by the root's field of its
+/// column only where it carries nothing beyond its value and that value is
+/// the field's: a candidate that folds a leaf carrying annotations, a
+/// discriminator or a position into the root's field, or that unfolds the
+/// root's field over a child holding another value, does not reproduce the
+/// view, and put refuses it.
+#[test]
+fn put_refuses_a_fold_that_loses_part_of_a_child() {
+    use lens::fault::{faults, with_fault};
+    let case = a_list_of_records();
+    let (view, complement) = get(&case.lens, &case.source()).unwrap();
+    let root = view.root;
+    let leaf = view
+        .arcs
+        .iter()
+        .find(|(parent, _, edge)| *parent == root && edge.name.as_deref() == Some("t"))
+        .map(|(_, child, _)| *child)
+        .unwrap();
+    let edited = |edit: &dyn Fn(&mut WInstance)| {
+        let mut edited = view.clone();
+        edit(&mut edited);
+        edited
+    };
+    let annotated = edited(&|tree| {
+        tree.nodes
+            .get_mut(&leaf)
+            .unwrap()
+            .annotations
+            .insert("note".into(), Value::Str("keep me".into()));
+    });
+    let discriminated = edited(&|tree| {
+        tree.nodes.get_mut(&leaf).unwrap().discriminator = Some("com.example.note#it".into());
+    });
+    let positioned = edited(&|tree| {
+        tree.nodes.get_mut(&leaf).unwrap().position = Some(7);
+    });
+    let shadowed = edited(&|tree| {
+        tree.nodes
+            .get_mut(&root)
+            .unwrap()
+            .extra_fields
+            .insert("t".into(), Value::Int(1));
+        tree.nodes.get_mut(&leaf).unwrap().value = Some(FieldPresence::Present(Value::Int(99)));
+    });
+    let mut admitted = Vec::new();
+    for (what, edited, fault) in [
+        (
+            "annotated",
+            &annotated,
+            faults::folded_leaf as lens::fault::Fault,
+        ),
+        ("discriminated", &discriminated, faults::folded_leaf),
+        ("positioned", &positioned, faults::folded_leaf),
+        ("shadowed", &shadowed, faults::unfolded_field),
+    ] {
+        assert!(
+            put(&case.lens, edited, &complement).is_ok(),
+            "{what}, without the fault"
+        );
+        if let Ok(found) = with_fault(fault, || put(&case.lens, edited, &complement)) {
+            admitted.push(format!("{what}: {}", case.write(&found)));
+        }
+    }
+    assert_eq!(admitted, Vec::<String>::new());
+}
+
 /// Faults injected into every candidate put proposes, on every route of
 /// put that ends with the gate: a route returns a source only where `get` of
 /// it, as the route hands it back, shows the view the route was given, as
