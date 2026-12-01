@@ -5115,17 +5115,22 @@ mod tests {
                 crate::graph_lens::check_put_domain(lens, &view, &complement),
                 Ok(())
             );
-            let restored = crate::graph_lens::put(lens, &view, &complement).unwrap();
-            assert!(node_equiv(
-                restored.node(0).unwrap(),
-                source.node(0).unwrap()
-            ));
-            assert!(node_equiv(
-                restored.node(1).unwrap(),
-                source.node(1).unwrap()
-            ));
-            let (again, _) = crate::graph_lens::get(lens, &restored).unwrap();
-            assert_eq!(again.node(0).unwrap().extra_fields.get("f"), Some(&output));
+            // A graph view holds no field on a child: get of any source shows
+            // the output among the root's fields, so the gate refuses the view
+            // that moved it onto the child.
+            let refused = crate::graph_lens::put(lens, &view, &complement);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(LensError::PutDomain(error))
+                        if matches!(
+                            error.as_ref(),
+                            PutDomainError::TransformNotInvertible { elem: ViewRef::Node(0), field }
+                                if field == "f"
+                        )
+                ),
+                "{refused:?}"
+            );
         }
 
         #[test]
@@ -5270,7 +5275,25 @@ mod tests {
             *view.node_mut(1).unwrap() = f_child;
             *view.node_mut(2).unwrap() = g_child;
             let graph_result = crate::graph_lens::put(lens, &view, &complement);
-            if let Some(expected_g) = &expected_g {
+            if edit.serialized && expected_g.is_some() {
+                // A graph view holds no field on a child: get of any source
+                // shows the output among the root's fields, so the gate
+                // refuses the view that moved it onto the child.
+                assert!(
+                    matches!(
+                        &graph_result,
+                        Err(LensError::PutDomain(error))
+                            if matches!(
+                                error.as_ref(),
+                                PutDomainError::TransformNotInvertible {
+                                    elem: ViewRef::Node(0),
+                                    field,
+                                } if field == "f"
+                            )
+                    ),
+                    "{graph_result:?}"
+                );
+            } else if let Some(expected_g) = &expected_g {
                 assert_eq!(
                     crate::graph_lens::check_put_domain(lens, &view, &complement),
                     Ok(())
