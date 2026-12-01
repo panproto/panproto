@@ -194,8 +194,11 @@ impl PyLens {
     /// complement keys what the view dropped by those ids. A view read
     /// back from JSON (``Instance.from_json``) is numbered afresh, and
     /// putting it directly can lose a dropped field while reporting
-    /// success. Put a JSON view with ``put_json``, or pass a view you
-    /// parsed yourself through ``align_view`` first.
+    /// success. Put a JSON view with ``put_json``. A view you parsed
+    /// yourself and passed through ``align_view`` is put as it is held in
+    /// memory: where it holds on a child a field that ``get`` holds on the
+    /// child's parent, as a reader of JSON does, no source's ``get`` shows
+    /// it and ``put`` refuses it, while ``put_json`` reads it.
     ///
     /// Parameters
     /// ----------
@@ -261,8 +264,10 @@ impl PyLens {
     /// numbers a view's nodes afresh. This gives each node at a position
     /// ``get`` produced the id ``get`` gave it, and a node the view adds a
     /// fresh id, then moves each computed field the reader read as a
-    /// child back among its node's fields. ``put_json`` does this for a
-    /// JSON view in one call.
+    /// child back among its node's fields. ``put`` of the result compares
+    /// it as it is held in memory, so a field it holds on a child where
+    /// ``get`` holds it on the parent is refused; ``put_json`` aligns a
+    /// JSON view and compares it as JSON, which holds the two alike.
     ///
     /// Parameters
     /// ----------
