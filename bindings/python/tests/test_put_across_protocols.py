@@ -54,8 +54,12 @@ def test_put_json_reads_the_source_back_under_the_source_schemas_protocol() -> N
     builder.edge("post", "post.text", "prop", "text")
     target_schema = builder.build()
 
-    lens, _, _ = panproto.auto_generate_lens(source_schema, target_schema, source_protocol)
+    migration = panproto.MigrationBuilder()
+    migration.map_vertex("post", "post")
+    migration.map_vertex("post.text", "post.text")
+    lens = panproto.compile_migration(migration.build(), source_schema, target_schema).to_lens()
     record = {"text": "hello", "g": {"a": "kept"}}
-    view, complement = lens.get(panproto.Instance.from_json(source_schema, "post", json.dumps(record)))
+    source = panproto.Instance.from_json(source_schema, "post", json.dumps(record))
+    view, complement = lens.get(source)
     assert json.loads(view.to_json()) == {"text": "hello"}
     assert json.loads(lens.put_json(view.to_json(), complement)) == record
