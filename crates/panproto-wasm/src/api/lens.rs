@@ -1757,6 +1757,34 @@ mod tests {
         slab::free(schema_handle);
     }
 
+    /// `put_json` ends with put's gate: with every candidate source put
+    /// proposes corrupted, it returns only a source whose JSON, got again,
+    /// shows the view it was given, or refuses.
+    fn put_json_ends_with_the_gate(lens_handle: u32, view: &serde_json::Value, complement: &[u8]) {
+        let injected: [panproto_core::lens::fault::Fault; 3] = [
+            panproto_core::lens::fault::faults::moved_integer,
+            panproto_core::lens::fault::faults::added_field,
+            panproto_core::lens::fault::faults::dropped_child,
+        ];
+        for fault in injected {
+            let found = panproto_core::lens::fault::with_fault(fault, || {
+                super::super::schema::put_json_engine(
+                    lens_handle,
+                    &serde_json::to_vec(view).expect("view encodes"),
+                    complement,
+                    "rec:body",
+                )
+            });
+            if let Ok(found) = found {
+                let again = super::super::schema::get_json_engine(lens_handle, &found, "rec:body")
+                    .expect("get of the returned source succeeds");
+                let again: serde_json::Value =
+                    rmp_serde::from_slice(&again).expect("get result decodes");
+                assert_eq!(again["view"], *view);
+            }
+        }
+    }
+
     /// A computed field whose value is a record round-trips through the
     /// JSON entry points: the view `get_json` writes is read back by
     /// `put_json` under the protocol its schema was built with, which
@@ -1850,31 +1878,7 @@ mod tests {
             serde_json::from_slice(&restored).expect("restored record decodes");
         assert_eq!(restored, serde_json::json!({ "text": "hello" }));
 
-        // `put_json` ends with put's gate: with every candidate source put
-        // proposes corrupted, it returns only a source whose JSON, got
-        // again, shows the view it was given, or refuses.
-        let injected: [panproto_core::lens::fault::Fault; 3] = [
-            panproto_core::lens::fault::faults::moved_integer,
-            panproto_core::lens::fault::faults::added_field,
-            panproto_core::lens::fault::faults::dropped_child,
-        ];
-        for fault in injected {
-            let found = panproto_core::lens::fault::with_fault(fault, || {
-                super::super::schema::put_json_engine(
-                    lens_handle,
-                    &serde_json::to_vec(&got["view"]).expect("view encodes"),
-                    &complement,
-                    "rec:body",
-                )
-            });
-            if let Ok(found) = found {
-                let again = super::super::schema::get_json_engine(lens_handle, &found, "rec:body")
-                    .expect("get of the returned source succeeds");
-                let again: serde_json::Value =
-                    rmp_serde::from_slice(&again).expect("get result decodes");
-                assert_eq!(again["view"], got["view"]);
-            }
-        }
+        put_json_ends_with_the_gate(lens_handle, &got["view"], &complement);
 
         for handle in [lens_handle, chain_handle, schema_handle, protocol_handle] {
             slab::free(handle);

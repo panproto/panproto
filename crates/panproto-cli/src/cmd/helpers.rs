@@ -293,20 +293,18 @@ pub fn put_json_view(
     view_json: &serde_json::Value,
     complement: Option<&lens::Complement>,
 ) -> Result<serde_json::Value> {
-    match complement {
-        Some(complement) => lens::gate::put_serialized(the_lens, protocol, view_json, complement),
-        None => {
-            let root_vertex = infer_root_vertex(&the_lens.tgt_schema)?;
-            lens::gate::put_serialized_without_complement(
-                the_lens,
-                protocol,
-                root_vertex.as_str(),
-                view_json,
-            )
-        }
-    }
-    .into_diagnostic()
-    .wrap_err("lens put (backward) failed")
+    let put = if let Some(complement) = complement {
+        lens::gate::put_serialized(the_lens, protocol, view_json, complement)
+    } else {
+        let root_vertex = infer_root_vertex(&the_lens.tgt_schema)?;
+        lens::gate::put_serialized_without_complement(
+            the_lens,
+            protocol,
+            root_vertex.as_str(),
+            view_json,
+        )
+    };
+    put.into_diagnostic().wrap_err("lens put (backward) failed")
 }
 
 /// Read all *.json files from a directory, sorted by filename.
