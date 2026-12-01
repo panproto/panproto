@@ -1830,7 +1830,9 @@ fn check_drawn_edits(
             // in memory it refuses such a view where get of that shape shows
             // the field on the record, and the serialized put reads it.
             if serialized.is_ok() {
-                *counts.entry("in-memory refused, serialized put back").or_default() += 1;
+                *counts
+                    .entry("in-memory refused, serialized put back")
+                    .or_default() += 1;
             }
         }
     }

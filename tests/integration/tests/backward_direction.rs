@@ -373,8 +373,7 @@ fn an_inverse_runs_when_the_value_crossed_the_json_boundary() {
         panproto_lens::gate::put_serialized(&lens, &protocol, &protocol, &view_json, &comp)
             .expect("put");
     assert_eq!(
-        restored["confidence"],
-        0.8,
+        restored["confidence"], 0.8,
         "the inverse still has to run when the value arrives on the child"
     );
 }
