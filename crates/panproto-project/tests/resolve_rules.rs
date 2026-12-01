@@ -32,7 +32,7 @@ fn the_default_rules_resolve_and_report_the_import() -> Result<(), Box<dyn std::
     assert_eq!(builder.resolve_rules(), default_rules().as_slice());
     two_files(&mut builder)?;
     let project = builder.build()?;
-    assert!(!project.resolved_imports.is_empty());
+    assert_ne!(project.resolved_imports, []);
     assert_eq!(
         edges_of_kind(&project, "imports"),
         project.resolved_imports.len()
@@ -65,7 +65,7 @@ fn custom_rules_replace_the_defaults() -> Result<(), Box<dyn std::error::Error>>
     silent.set_resolve_rules(Vec::new());
     two_files(&mut silent)?;
     let project = silent.build()?;
-    assert!(project.resolved_imports.is_empty());
+    assert_eq!(project.resolved_imports, []);
     assert_eq!(edges_of_kind(&project, "imports"), 0);
     Ok(())
 }

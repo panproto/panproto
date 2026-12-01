@@ -61,6 +61,9 @@ pub struct ProjectSchema {
     pub file_map: HashMap<PathBuf, Vec<panproto_gat::Name>>,
     /// Mapping from file path to the protocol used to parse it.
     pub protocol_map: HashMap<PathBuf, String>,
+    /// The cross-file imports the build resolved, each with its import and
+    /// export vertices and their files.
+    pub resolved_imports: Vec<resolve::ResolvedImport>,
 }
 
 /// Builder for assembling a multi-file project into a unified schema.
@@ -80,6 +83,8 @@ pub struct ProjectBuilder {
     protocol_overrides: FxHashMap<PathBuf, String>,
     /// Optional incremental parsing cache for skipping unchanged files.
     cache: Option<cache::FileCache>,
+    /// The rules that match import vertices to export vertices.
+    resolve_rules: Vec<resolve::ResolveRule>,
 }
 
 impl ProjectBuilder {
@@ -93,6 +98,7 @@ impl ProjectBuilder {
             excludes: None,
             protocol_overrides: FxHashMap::default(),
             cache: None,
+            resolve_rules: resolve::default_rules(),
         }
     }
 
@@ -106,6 +112,7 @@ impl ProjectBuilder {
             excludes: None,
             protocol_overrides: FxHashMap::default(),
             cache: None,
+            resolve_rules: resolve::default_rules(),
         }
     }
 
@@ -131,6 +138,7 @@ impl ProjectBuilder {
             excludes: Some(excludes),
             protocol_overrides,
             cache: None,
+            resolve_rules: resolve::default_rules(),
         })
     }
 
@@ -152,6 +160,26 @@ impl ProjectBuilder {
         let mut builder = Self::with_config(cfg, base_dir)?;
         builder.cache = Some(file_cache);
         Ok(builder)
+    }
+
+    /// The rules that resolve cross-file imports, by default
+    /// [`resolve::default_rules`].
+    #[must_use]
+    pub fn resolve_rules(&self) -> &[resolve::ResolveRule] {
+        &self.resolve_rules
+    }
+
+    /// Resolve cross-file imports by `rules` in place of the current ones.
+    /// An empty list resolves none.
+    pub fn set_resolve_rules(&mut self, rules: Vec<resolve::ResolveRule>) {
+        self.resolve_rules = rules;
+    }
+
+    /// This builder resolving cross-file imports by `rules`.
+    #[must_use]
+    pub fn with_resolve_rules(mut self, rules: Vec<resolve::ResolveRule>) -> Self {
+        self.resolve_rules = rules;
+        self
     }
 
     /// Extract the cache from the builder (e.g., for saving after build).
@@ -373,7 +401,8 @@ impl ProjectBuilder {
         // same edges the flat coproduct would. Without this step,
         // tree-built projects silently drop every cross-file import
         // edge that the flat build path records.
-        let cross_file_edges = resolve_per_file_imports(&self.file_schemas, &self.protocol_map)?;
+        let cross_file_edges =
+            resolve_per_file_imports(&self.file_schemas, &self.protocol_map, &self.resolve_rules)?;
         let root_id = build_project_tree(
             store,
             &self.file_schemas,
@@ -420,6 +449,7 @@ impl ProjectBuilder {
                 schema,
                 file_map,
                 protocol_map,
+                resolved_imports: Vec::new(),
             });
         }
 
@@ -508,14 +538,14 @@ impl ProjectBuilder {
 
         let protocol_map: HashMap<PathBuf, String> = self.protocol_map.into_iter().collect();
 
-        // Resolve cross-file imports using default rules.
-        let rules = resolve::default_rules();
-        let _resolved = resolve::resolve_imports(&mut schema, &file_map, &protocol_map, &rules);
+        let resolved_imports =
+            resolve::resolve_imports(&mut schema, &file_map, &protocol_map, &self.resolve_rules);
 
         Ok(ProjectSchema {
             schema,
             file_map,
             protocol_map,
+            resolved_imports,
         })
     }
 }
@@ -553,6 +583,7 @@ pub struct ProjectSchemaTree {
 fn resolve_per_file_imports<H1, H2>(
     file_schemas: &std::collections::HashMap<PathBuf, panproto_schema::Schema, H1>,
     protocol_map: &std::collections::HashMap<PathBuf, String, H2>,
+    rules: &[resolve::ResolveRule],
 ) -> Result<std::collections::HashMap<PathBuf, Vec<panproto_schema::Edge>>, ProjectError>
 where
     H1: std::hash::BuildHasher,
@@ -642,8 +673,7 @@ where
 
     let before: std::collections::HashSet<panproto_schema::Edge> =
         schema.edges.keys().cloned().collect();
-    let rules = resolve::default_rules();
-    resolve::resolve_imports(&mut schema, &file_map, &protocols, &rules);
+    resolve::resolve_imports(&mut schema, &file_map, &protocols, rules);
 
     let new_edges: Vec<panproto_schema::Edge> = schema
         .edges
