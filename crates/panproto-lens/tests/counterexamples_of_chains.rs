@@ -120,6 +120,105 @@ fn one(step: panproto_lens::Protolens) -> ProtolensChain {
     ProtolensChain::new(vec![step])
 }
 
+#[test]
+fn lifting_a_two_step_chain_along_identity_preserves_get() {
+    let protocol = Protocol::default();
+    let label = ("r", "x", "prop", Some("x"));
+    let s = schema(&[("r", "object"), ("x", "string")], &[label]);
+    let source = tree("r", &[(0, label, Some("value"))]);
+    let chain = ProtolensChain::new(vec![
+        elementary::rename_op("prop", "attr"),
+        elementary::rename_op("attr", "next"),
+    ]);
+    let identity = TheoryMorphism {
+        name: "identity".into(),
+        domain: "fixture".into(),
+        codomain: "fixture".into(),
+        sort_map: HashMap::new(),
+        op_map: HashMap::new(),
+    };
+
+    let expected = chain
+        .instantiate_staged(&s, &protocol)
+        .unwrap()
+        .get(&source)
+        .unwrap()
+        .0;
+    assert_eq!(expected.arcs, [(0, 1, edge(("r", "x", "next", Some("x"))))]);
+    assert_eq!(expected.nodes[&1].value, source.nodes[&1].value);
+
+    let lifted = panproto_lens::lift_chain(&chain, &identity);
+    let actual = lifted
+        .instantiate_staged(&s, &protocol)
+        .expect("lifting along identity preserves an applicable chain")
+        .get(&source)
+        .unwrap()
+        .0;
+    assert_eq!(actual.arcs, expected.arcs);
+    assert_eq!(shown(&actual), shown(&expected));
+    assert_eq!(lifted.to_json().unwrap(), chain.to_json().unwrap());
+}
+
+#[test]
+fn lifting_a_step_along_theory_identity_preserves_get_and_checks() {
+    use panproto_gat::{Operation, Sort, Theory};
+
+    let theory = Theory::new(
+        "fixture_theory",
+        vec![Sort::simple("object"), Sort::simple("string")],
+        vec![Operation::new(
+            "prop",
+            vec![("parent".into(), "object".into())],
+            "string",
+        )],
+        vec![],
+    );
+    let identity = TheoryMorphism::identity(&theory);
+    let protocol = Protocol {
+        name: "fixture".to_owned(),
+        schema_theory: theory.name.to_string(),
+        ..Protocol::default()
+    };
+    let s = SchemaBuilder::new(&protocol)
+        .vertex("r", "object", None)
+        .unwrap()
+        .vertex("x", "string", None)
+        .unwrap()
+        .edge("r", "x", "prop", Some("x"))
+        .unwrap()
+        .build()
+        .unwrap();
+    let source = tree("r", &[(0, ("r", "x", "prop", Some("x")), Some("value"))]);
+    let step = elementary::rename_op("prop", "attr");
+    let lifted = panproto_lens::lift_protolens(&step, &identity);
+    let lens = lifted.instantiate_checked(&s, &protocol).unwrap();
+    assert_eq!(lens.src_schema.protocol, protocol.name);
+    assert_eq!(lens.tgt_schema.protocol, protocol.name);
+    let (view, complement) = get(&lens, &source).unwrap();
+    assert_eq!(view.arcs, [(0, 1, edge(("r", "x", "attr", Some("x"))))]);
+    assert_eq!(view.nodes[&1].value, source.nodes[&1].value);
+    assert_eq!(put(&lens, &view, &complement).unwrap().arcs, source.arcs);
+
+    let missing = SchemaBuilder::new(&protocol)
+        .vertex("r", "object", None)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(matches!(
+        lifted.instantiate_checked(&missing, &protocol),
+        Err(panproto_lens::LensError::ProtolensInapplicable { .. }),
+    ));
+
+    let cross_theory = TheoryMorphism {
+        codomain: "other_theory".into(),
+        ..identity
+    };
+    assert!(matches!(
+        panproto_lens::lift_protolens(&step, &cross_theory).source.transform,
+        TheoryTransform::Pullback(morphism) if morphism == cross_theory,
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // Scoped steps
 // ---------------------------------------------------------------------------

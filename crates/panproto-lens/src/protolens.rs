@@ -1471,8 +1471,19 @@ fn lift_endofunctor(
 /// that operates on schemas of T2 instead of T1. The endofunctors are
 /// composed with the morphism's renames, and the precondition is lifted
 /// (sort/op references renamed according to the morphism).
+/// Lifting along an identity endomorphism preserves the original protolens.
 #[must_use]
 pub fn lift_protolens(protolens: &Protolens, morphism: &panproto_gat::TheoryMorphism) -> Protolens {
+    if morphism.domain == morphism.codomain
+        && morphism.sort_map.iter().all(|(from, to)| from == to)
+        && morphism
+            .op_map
+            .iter()
+            .all(|(from, to)| to.as_op() == Some(from))
+    {
+        return protolens.clone();
+    }
+
     Protolens {
         name: Name::from(format!("{}[{}]", protolens.name, morphism.name)),
         source: lift_endofunctor(&protolens.source, morphism),
