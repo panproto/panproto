@@ -4,7 +4,11 @@ use miette::Diagnostic;
 use thiserror::Error;
 
 /// Errors arising from loading, evaluating, or compiling theory documents.
+///
+/// Non-exhaustive: a match outside this crate keeps a wildcard arm, so a
+/// new kind of error is not a breaking change.
 #[derive(Debug, Error, Diagnostic)]
+#[non_exhaustive]
 pub enum TheoryDslError {
     /// Nickel evaluation failed, with no locatable source span.
     ///

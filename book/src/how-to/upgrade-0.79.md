@@ -50,3 +50,13 @@ op_map.insert("twice".to_owned(), ImageSpec::Term { term: "add(x, x)".to_owned()
 
 `VerificationReport` carries the `InterpretationDefect`s `verify_algebra` finds, empty from `verify_model`, so a report written as a struct literal adds `interpretation: Vec::new()`. `verify_model` keeps checking equations only; call `verify_algebra` to check that every operation is interpreted, total on its input carriers and closed in its output carrier first. Python's `verify_model` does both.
 
+## `TheoryDslError` is non-exhaustive
+
+`TheoryDslError` gains `InstanceSortBinding`, for an instance that binds a sort to a term, and is `#[non_exhaustive]`, so later kinds of error are not breaking. A `match` on it outside `panproto-theory-dsl` adds a wildcard arm:
+
+```text
+match error {
+    TheoryDslError::MorphismCheck { morphism, message } => report(morphism, message),
+    other => report_any(other),
+}
+```
