@@ -2679,9 +2679,10 @@ pub mod combinators {
 /// Apply a theory transform to a schema, producing a new schema.
 ///
 /// This is the bridge between GAT-level (Theory) and schema-level (Schema).
-/// The `protocol` parameter is threaded through for recursive calls but
-/// is not directly consulted by the current transform implementations.
-#[allow(clippy::only_used_in_recursion, clippy::too_many_lines)]
+/// A transform that drops vertices cuts the schema with
+/// [`induce_on_vertices`](panproto_schema::induce_on_vertices), which checks
+/// the result against `protocol`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn apply_theory_transform_to_schema(
     transform: &TheoryTransform,
     schema: &Schema,
@@ -2713,18 +2714,14 @@ pub(crate) fn apply_theory_transform_to_schema(
             sort_b,
             merged_name,
             merger_expr,
-        } => Ok(apply_merge_sorts_to_schema(
-            schema,
-            sort_a,
-            sort_b,
-            merged_name,
-            merger_expr,
-        )),
+        } => {
+            apply_merge_sorts_to_schema(schema, sort_a, sort_b, merged_name, merger_expr, protocol)
+        }
         TheoryTransform::RenameSort { old, new } => {
             Ok(apply_rename_sort_to_schema(schema, old, new))
         }
         TheoryTransform::RenameOp { old, new } => Ok(apply_rename_op_to_schema(schema, old, new)),
-        TheoryTransform::DropSort(name) => Ok(apply_drop_sort_from_schema(schema, name)),
+        TheoryTransform::DropSort(name) => apply_drop_sort_from_schema(schema, protocol, name),
         TheoryTransform::AddSort { sort, vertex_kind } => {
             Ok(apply_add_sort(schema, sort, vertex_kind.as_ref(), None))
         }
@@ -2777,7 +2774,7 @@ pub(crate) fn apply_theory_transform_to_schema(
             *is_entry,
         )),
         TheoryTransform::DropSchemaVertex { vertex_id } => {
-            Ok(apply_drop_schema_vertex(schema, vertex_id))
+            apply_drop_schema_vertex(schema, protocol, vertex_id)
         }
         TheoryTransform::ChangeSchemaVertexKind {
             vertex_id,
@@ -3175,9 +3172,10 @@ fn apply_merge_sorts_to_schema(
     sort_b: &Arc<str>,
     merged_name: &Arc<str>,
     merger_expr: &panproto_expr::Expr,
-) -> Schema {
-    let mut new_schema = apply_drop_sort_from_schema(schema, sort_a);
-    new_schema = apply_drop_sort_from_schema(&new_schema, sort_b);
+    protocol: &Protocol,
+) -> Result<Schema, LensError> {
+    let mut new_schema = apply_drop_sort_from_schema(schema, protocol, sort_a)?;
+    new_schema = apply_drop_sort_from_schema(&new_schema, protocol, sort_b)?;
     let vertex = Vertex {
         id: Name::from(&**merged_name),
         kind: Name::from(&**merged_name),
@@ -3189,7 +3187,7 @@ fn apply_merge_sorts_to_schema(
     new_schema
         .mergers
         .insert(Name::from(&**merged_name), merger_expr.clone());
-    new_schema
+    Ok(new_schema)
 }
 
 /// Rebuild `outgoing`, `incoming`, and `between` adjacency indices from
@@ -3301,105 +3299,65 @@ fn apply_rename_op_to_schema(schema: &Schema, old: &Arc<str>, new: &Arc<str>) ->
     new_schema
 }
 
-/// Drop a sort (vertex ID or kind) and all dependent edges from a schema.
-fn apply_drop_sort_from_schema(schema: &Schema, name: &Arc<str>) -> Schema {
-    let mut new_schema = schema.clone();
-    let to_remove: Vec<Name> = new_schema
+/// `schema` without the vertices of `doomed`: the sub-schema that
+/// [`induce_on_vertices`](panproto_schema::induce_on_vertices) cuts on the
+/// others, without every edge into a doomed vertex and every entry of every
+/// other field, declarations included, that names one or such an edge.
+///
+/// # Errors
+///
+/// [`LensError::ProtolensError`] where `protocol` does not admit the
+/// sub-schema.
+fn schema_without_vertices(
+    schema: &Schema,
+    protocol: &Protocol,
+    doomed: &HashSet<Name>,
+) -> Result<Schema, LensError> {
+    let keep: HashSet<Name> = schema
+        .vertices
+        .keys()
+        .filter(|vertex| !doomed.contains(*vertex))
+        .cloned()
+        .collect();
+    panproto_schema::induce_on_vertices(schema, protocol, &keep).map_err(|error| {
+        let mut doomed: Vec<&str> = doomed.iter().map(Name::as_str).collect();
+        doomed.sort_unstable();
+        LensError::ProtolensError(format!(
+            "the schema without {doomed:?} is not one the protocol admits: {error}"
+        ))
+    })
+}
+
+/// Drop a sort, the vertices whose id or kind it is, from a schema, with
+/// what [`schema_without_vertices`] drops with them, and the coercions and
+/// policies keyed by the sort's name.
+fn apply_drop_sort_from_schema(
+    schema: &Schema,
+    protocol: &Protocol,
+    name: &Arc<str>,
+) -> Result<Schema, LensError> {
+    let doomed: HashSet<Name> = schema
         .vertices
         .iter()
-        .filter(|(id, v)| **id == **name || *v.kind == **name)
+        .filter(|(id, vertex)| ***id == **name || *vertex.kind == **name)
         .map(|(id, _)| id.clone())
         .collect();
-    for id in &to_remove {
-        new_schema.vertices.remove(id);
-    }
-    let new_edges: HashMap<Edge, Name> = new_schema
-        .edges
-        .iter()
-        .filter(|(e, _)| !to_remove.contains(&e.src) && !to_remove.contains(&e.tgt))
-        .map(|(e, k)| (e.clone(), k.clone()))
-        .collect();
-    new_schema.edges = new_edges;
-    new_schema.hyper_edges.retain(|_, hyper_edge| {
-        !hyper_edge
-            .signature
-            .values()
-            .any(|vertex| to_remove.contains(vertex))
-    });
-
-    // Remove coercions where either key references the dropped sort
+    let mut new_schema = schema_without_vertices(schema, protocol, &doomed)?;
     new_schema
         .coercions
         .retain(|(from, to), _| *from != **name && *to != **name);
-
-    // Remove mergers keyed by the dropped sort
-    new_schema
-        .mergers
-        .retain(|k, _| !to_remove.contains(k) && **k != **name);
-
-    // Remove defaults keyed by the dropped sort
-    new_schema
-        .defaults
-        .retain(|k, _| !to_remove.contains(k) && **k != **name);
-
-    // Remove policies keyed by the dropped sort
-    new_schema
-        .policies
-        .retain(|k, _| !to_remove.contains(k) && **k != **name);
-
-    // Remove constraints keyed by dropped vertices
-    for id in &to_remove {
-        new_schema.constraints.remove(id);
-    }
-
-    rebuild_indices(&mut new_schema);
-    new_schema
+    new_schema.policies.retain(|sort, _| **sort != **name);
+    Ok(new_schema)
 }
 
-/// Drop one schema vertex by exact id and cascade its dependent metadata.
-pub(crate) fn apply_drop_schema_vertex(schema: &Schema, vertex_id: &Arc<str>) -> Schema {
-    let mut new_schema = schema.clone();
-    let id = Name::from(&**vertex_id);
-    new_schema.vertices.remove(&id);
-    new_schema
-        .edges
-        .retain(|edge, _| edge.src != id && edge.tgt != id);
-    new_schema.mergers.remove(&id);
-    new_schema.defaults.remove(&id);
-    new_schema.constraints.remove(&id);
-    new_schema.required.remove(&id);
-    for required in new_schema.required.values_mut() {
-        required.retain(|edge| edge.src != id && edge.tgt != id);
-    }
-    new_schema.required.retain(|_, edges| !edges.is_empty());
-    new_schema.nsids.remove(&id);
-    new_schema.entries.retain(|entry| entry != &id);
-    new_schema.variants.remove(&id);
-    for variants in new_schema.variants.values_mut() {
-        variants.retain(|variant| variant.id != id && variant.parent_vertex != id);
-    }
-    new_schema
-        .variants
-        .retain(|_, variants| !variants.is_empty());
-    new_schema
-        .orderings
-        .retain(|edge, _| edge.src != id && edge.tgt != id);
-    new_schema
-        .usage_modes
-        .retain(|edge, _| edge.src != id && edge.tgt != id);
-    new_schema.nominal.remove(&id);
-    new_schema.recursion_points.remove(&id);
-    new_schema
-        .recursion_points
-        .retain(|_, point| point.target_vertex != id);
-    new_schema
-        .spans
-        .retain(|_, span| span.left != id && span.right != id);
-    new_schema
-        .hyper_edges
-        .retain(|_, hyper_edge| !hyper_edge.signature.values().any(|vertex| vertex == &id));
-    rebuild_indices(&mut new_schema);
-    new_schema
+/// Drop one schema vertex by exact id, with what
+/// [`schema_without_vertices`] drops with it.
+pub(crate) fn apply_drop_schema_vertex(
+    schema: &Schema,
+    protocol: &Protocol,
+    vertex_id: &Arc<str>,
+) -> Result<Schema, LensError> {
+    schema_without_vertices(schema, protocol, &HashSet::from([Name::from(&**vertex_id)]))
 }
 
 /// Drop an operation (edge kind) from a schema.

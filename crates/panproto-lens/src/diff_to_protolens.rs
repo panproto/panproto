@@ -213,7 +213,11 @@ fn validate_exact_target(
         predicted = apply_drop_edge_from_schema(&predicted, &src, &tgt, name.as_ref(), Some(&kind));
     }
     for vertex_id in &diff.removed_vertices {
-        predicted = apply_drop_schema_vertex(&predicted, &Arc::<str>::from(vertex_id.as_str()));
+        predicted = apply_drop_schema_vertex(
+            &predicted,
+            &Protocol::default(),
+            &Arc::<str>::from(vertex_id.as_str()),
+        )?;
     }
     for change in &diff.kind_changes {
         predicted = apply_change_schema_vertex_kind(
