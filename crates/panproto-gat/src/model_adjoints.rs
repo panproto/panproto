@@ -50,6 +50,7 @@ use crate::model::{Model, ModelValue};
 use crate::morphism::{OpAssignment, TheoryMorphism};
 use crate::op::Operation;
 use crate::theory::Theory;
+use crate::typecheck::typecheck_theory;
 
 /// The bounds a model construction may spend before it is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +109,8 @@ const PATH_VARIABLE: &str = "x";
 ///
 /// # Errors
 ///
+/// - The error [`crate::typecheck_theory`] reports when either theory
+///   does not typecheck, before anything else.
 /// - [`GatError::ModelConstructionUnsupported`] when either theory has a
 ///   sort with parameters or an equation, or the morphism a derived term,
 ///   that is not built from variables and applications.
@@ -126,6 +129,8 @@ pub fn sigma_model(
     budget: &ModelBudget,
 ) -> Result<SigmaResult, GatError> {
     const CONSTRUCTION: &str = "the free extension Σ";
+    typecheck_theory(domain)?;
+    typecheck_theory(codomain)?;
     require_set_theoretic(domain, CONSTRUCTION)?;
     require_set_theoretic(codomain, CONSTRUCTION)?;
     let images = MorphismImages::new(morphism, domain, codomain, CONSTRUCTION)?;
@@ -221,6 +226,8 @@ pub fn sigma_model(
 ///
 /// # Errors
 ///
+/// - The error [`crate::typecheck_theory`] reports when either theory
+///   does not typecheck, before anything else.
 /// - [`GatError::ModelConstructionUnsupported`] when an operation of
 ///   either theory does not take exactly one argument, an equation's two
 ///   sides do not share their one variable, or a sort has parameters.
@@ -239,6 +246,8 @@ pub fn pi_model(
     budget: &ModelBudget,
 ) -> Result<Model, GatError> {
     const CONSTRUCTION: &str = "the right Kan extension Π";
+    typecheck_theory(domain)?;
+    typecheck_theory(codomain)?;
     require_set_theoretic(domain, CONSTRUCTION)?;
     require_set_theoretic(codomain, CONSTRUCTION)?;
     require_unary(domain, CONSTRUCTION)?;
