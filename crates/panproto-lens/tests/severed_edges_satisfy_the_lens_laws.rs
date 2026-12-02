@@ -315,6 +315,37 @@ fn remove_field_drops_the_field_and_what_lies_below_it() {
     }
 }
 
+#[test]
+fn removing_another_field_keeps_the_edited_order_of_array_items() {
+    let lens = combinators::remove_field("body.author")
+        .instantiate(&note(), &Protocol::default())
+        .unwrap();
+    let source = note_record(2);
+    let (view, complement) = get(&lens, &source).unwrap();
+    let array = 5;
+    assert_eq!(view.children_map[&array].as_slice(), &[6, 9]);
+    assert!(!view.nodes.contains_key(&2));
+
+    let mut arcs = view.arcs;
+    let indices: Vec<_> = arcs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (parent, _, _))| (*parent == array).then_some(i))
+        .collect();
+    let [first, second] = indices[..] else {
+        panic!("the view should have two array items");
+    };
+    assert_eq!(arcs[first].2, arcs[second].2);
+    arcs.swap(first, second);
+    let edited = WInstance::new(view.nodes, arcs, view.fans, view.root, view.schema_root);
+
+    let restored = put(&lens, &edited, &complement).unwrap();
+    assert_eq!(restored.nodes[&4].value, source.nodes[&4].value);
+    assert_eq!(restored.children_map[&array].as_slice(), &[9, 6]);
+    let (shown, _) = get(&lens, &restored).unwrap();
+    assert_eq!(shown.children_map[&array], edited.children_map[&array]);
+}
+
 /// `drop_sort` contracts across the field, which the target does not resolve,
 /// and says what a migration may do about it.
 #[test]
