@@ -1404,7 +1404,7 @@ fn restore_with_plan(
     let (mut source, mut errors) = restore_rows(lens, view, complement, functor, cells);
 
     restore_view_pairs(view, complement, plan, functor, &mut source, &mut errors);
-    restore_dropped_pairs(complement, &mut source);
+    restore_dropped_pairs(complement, &mut source, &mut errors);
 
     if !errors.is_empty() {
         return Err(errors);
@@ -1775,14 +1775,33 @@ fn restore_view_pairs(
     }
 }
 
-fn restore_dropped_pairs(complement: &TableComplement, source: &mut FInstance) {
+fn restore_dropped_pairs(
+    complement: &TableComplement,
+    source: &mut FInstance,
+    errors: &mut Vec<PutDomainError>,
+) {
     for (edge, pairs) in &complement.dropped_fk_pairs {
         for &(src, tgt) in pairs {
-            if source.table_of(src) == Some(&edge.src)
-                && source.table_of(tgt) == Some(&edge.tgt)
-                && !source.contains_pair(edge, src, tgt)
+            let (Some(src_table), Some(tgt_table)) = (source.table_of(src), source.table_of(tgt))
+            else {
+                // Deleting either endpoint removes its pairs.
+                continue;
+            };
+            if src_table == &edge.src && tgt_table == &edge.tgt {
+                if !source.contains_pair(edge, src, tgt) {
+                    let _ = source.insert_foreign_key(edge.clone(), src, tgt);
+                }
+                continue;
+            }
+            for (row, found, expected) in [(src, src_table, &edge.src), (tgt, tgt_table, &edge.tgt)]
             {
-                let _ = source.insert_foreign_key(edge.clone(), src, tgt);
+                if found != expected {
+                    errors.push(PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Row(row),
+                        edge: edge.clone(),
+                        found: found.clone(),
+                    });
+                }
             }
         }
     }
@@ -1834,7 +1853,7 @@ fn forward_stability(
     {
         let (mut baseline, mut errors) = restore_rows(lens, view, complement, functor, cells);
         restore_view_pairs(view, complement, plan, functor, &mut baseline, &mut errors);
-        restore_dropped_pairs(complement, &mut baseline);
+        restore_dropped_pairs(complement, &mut baseline, &mut errors);
         if !errors.is_empty() {
             return errors;
         }

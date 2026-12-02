@@ -406,6 +406,30 @@ fn retain_coherent_pairs(table: &mut Table) {
     });
 }
 
+/// Read clause 10 at the two recorded endpoints of each dropped pair.
+fn moved_residue_rows(table: &Table, complement: &TableComplement) -> Vec<PutDomainError> {
+    let mut errors = Vec::new();
+    for (edge, pairs) in &complement.dropped_fk_pairs {
+        for &(source, target) in pairs {
+            let (Some((left, _)), Some((right, _))) =
+                (table.rows.get(&source), table.rows.get(&target))
+            else {
+                continue;
+            };
+            for (row, found, endpoint) in [(source, left, &edge.src), (target, right, &edge.tgt)] {
+                if found != endpoint {
+                    errors.push(PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Row(row),
+                        edge: Box::new(edge.clone()),
+                        found: found.clone(),
+                    });
+                }
+            }
+        }
+    }
+    errors
+}
+
 fn cell_writer(fates: &[CellFate], target: &str) -> Option<String> {
     if let Some(CellFate::Rename(from, _)) = fates
         .iter()
@@ -1355,6 +1379,7 @@ impl TableLens<'_> {
         // read it.
         let mut source0 = out.clone();
         source0.rows.extend(baselines.clone());
+        errs.extend(moved_residue_rows(&source0, c));
         retain_coherent_pairs(&mut source0);
         let (g0, _) = table_to_graph(&source0).map_err(TableOperationalError::BaselineEncoding)?;
         for (r, (s, s0)) in baselines {
@@ -1708,6 +1733,9 @@ impl TableLens<'_> {
 
         let mut baseline_source = candidate.clone();
         baseline_source.rows.extend(baselines.clone());
+        if !moved_residue_rows(&baseline_source, complement).is_empty() {
+            return None;
+        }
         let (baseline_graph, _) = table_to_graph(&baseline_source).ok()?;
         for (row, (table, baseline)) in baselines {
             let view_cells = &view.rows.get(&row)?.1;

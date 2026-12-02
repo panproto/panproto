@@ -4001,6 +4001,49 @@ fn table_put_refusals_are_typed_and_complete() {
 }
 
 #[test]
+fn table_put_agrees_on_the_moved_endpoint_of_a_dropped_pair() {
+    let target = RefSchema {
+        vertices: ["a", "b", "c"]
+            .into_iter()
+            .map(|name| (name.to_owned(), TABLE_FIXTURE_TABLE_KIND.to_owned()))
+            .collect(),
+        ..RefSchema::default()
+    };
+    let edge = RefSEdge::new("a", "b", "foreign-key", Some("ab"));
+    let mut source_schema = target.clone();
+    source_schema.edges.insert(edge.clone());
+    let migration = reference_carrier_migration(&target);
+    let pair = TablePair::new(
+        source_schema,
+        target,
+        migration,
+        TABLE_FIXTURE_VALUE_KIND,
+        ScalarKind::Any,
+    );
+    let source = RefTable {
+        rows: [(0, "a"), (1, "b")]
+            .into_iter()
+            .map(|(id, name)| (id, (name.to_owned(), BTreeMap::new())))
+            .collect(),
+        pairs: [(edge, 0, 1)].into(),
+    };
+    let mut view = reference_table_get(&pair, &source).unwrap().0;
+    view.rows.get_mut(&1).unwrap().0 = "c".to_owned();
+    let expected_reason = "ResidueEndpointMoved Row(1) a b foreign-key Some(\"ab\") c";
+    let expected = TablePutOutcome {
+        put: Err(Reason::PutDomain(expected_reason.to_owned())),
+        domain: Err(vec![expected_reason.to_owned()]),
+    };
+    assert_eq!(production_table_put(&pair, &source, &view), expected);
+    assert_eq!(reference_table_put(&pair, &source, &view), expected);
+
+    view.rows.remove(&0);
+    let production = production_table_put(&pair, &source, &view);
+    assert_eq!(reference_table_put(&pair, &source, &view), production);
+    assert_eq!(production.domain, Ok(()));
+}
+
+#[test]
 fn table_complement_law_certificate() {
     let mut cases = 0;
     let mut fixtures = 0;

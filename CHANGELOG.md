@@ -24,7 +24,7 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 
 - **The refusal of an unresolved contraction names severing** (`panproto-inst`): the message of `RestrictError::NoEdgeFound`.
 
-- **Put refuses a view that moves the endpoint of a dropped edge** (`panproto-lens`): a view node given another anchor, at which put would restore a dropped edge of the source schema that does not end there, is refused with `PutDomainError::ResidueEndpointMoved`, last in the report order, on graphs and trees. Put returned a source that is no instance of its schema. ([#401](https://github.com/panproto/panproto/issues/401))
+- **Put refuses a view that moves the endpoint of a dropped edge** (`panproto-lens`): a view node given another anchor, at which put would restore a dropped edge of the source schema that does not end there, is refused with `PutDomainError::ResidueEndpointMoved`, last in the report order, on graphs and trees. A table put reports the same violation when it would restore both rows of a dropped pair and one row's table has changed. ([#401](https://github.com/panproto/panproto/issues/401))
 
 - **The steps of a chain state its migration** (`panproto-lens`): a chain reads each vertex and edge through its steps, so no vertex is paired with another by kind, and data is nested only where a step nests it. `ComplementConstructor::DroppedEdge` has a `through` field, which `nest_field` fills. `add_field` is one step. ([#403](https://github.com/panproto/panproto/issues/403))
 

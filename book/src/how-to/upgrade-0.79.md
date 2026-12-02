@@ -60,7 +60,7 @@ A default that a step adds is a field of the parent node. When a later step of t
 
 ## Views that move a node
 
-Put refuses a graph or tree view in which a node has another anchor and a dropped edge ended at the node under its old one. The refusal is `PutDomainError::ResidueEndpointMoved`, the variant with index 14, and it names the node, the edge and the anchor. Remove the node and add another instead.
+Put refuses a graph or tree view in which a node has another anchor and a dropped edge ended at the node under its old one. It also refuses a table view that moves a row at either endpoint of a dropped pair when both rows are present. The refusal is `PutDomainError::ResidueEndpointMoved`, the variant with index 14. It names the node or row, the edge, and the restored anchor or table. To replace the element, remove it and add another.
 
 ## Inverting
 
