@@ -36,6 +36,8 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 
 ### Fixed
 
+- **Composing a commit path could return the wrong sibling order** (`panproto-vcs`). `compose_path` and `compose_path_with_coherence` compose from the last step back. They return `VcsError::Compose` if composing a suffix is refused.
+
 - **Composing two migrations brought back what the first dropped** (`panproto-mig`): an edge that a migration drops between two vertices it keeps was kept by the composite when the final schema had an edge of its kind and name. ([#398](https://github.com/panproto/panproto/issues/398))
 
 - **A chain that removes a field and adds another showed the removed value in the added field** (`panproto-lens`). ([#403](https://github.com/panproto/panproto/issues/403))

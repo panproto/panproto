@@ -166,10 +166,8 @@ fn existence_reports_what_compilation_refuses_of_severed_edges() {
     assert!(compile(&schema, &schema, &migration).is_ok());
 }
 
-/// Three migrations in sequence and the left fold of their composites: the
-/// children of one node come in one order, where the fold is defined.
 #[test]
-fn a_left_fold_of_three_migrations_keeps_the_order_of_siblings() {
+fn a_relabel_exposes_the_sibling_order_of_an_accepted_prefix() {
     let (ad, dx) = (edge("a", "d", Some("d")), edge("d", "x", Some("x")));
     let (aq, qy) = (edge("a", "q", Some("q")), edge("q", "y", Some("y")));
     let (ax, ay) = (edge("a", "x", Some("x")), edge("a", "y", None));
@@ -198,19 +196,35 @@ fn a_left_fold_of_three_migrations_keeps_the_order_of_siblings() {
         let plan = RestrictPlan::compile(s, t, &compiled).unwrap();
         wtype_restrict_with_plan(i, &plan).map(|(view, _)| view)
     };
-    let sequence = run(
-        &m3,
-        &u,
-        &w,
-        &run(&m2, &t, &u, &run(&m1, &s, &t, &source).unwrap()).unwrap(),
-    )
-    .unwrap();
-    let Ok(m12) = compose(&m1, &m2, &s, &t, &u) else {
-        return;
+    let first_view = run(&m1, &s, &t, &source).unwrap();
+    let second_view = run(&m2, &t, &u, &first_view).unwrap();
+    let sequence = run(&m3, &u, &w, &second_view).unwrap();
+    let root_children = |view: &WInstance| {
+        view.arcs
+            .iter()
+            .filter_map(|(parent, child, _)| (*parent == 0).then_some(*child))
+            .collect::<Vec<_>>()
     };
-    let Ok(m123) = compose(&m12, &m3, &s, &u, &w) else {
-        return;
-    };
-    let fold = run(&m123, &s, &w, &source).unwrap();
-    assert_eq!(fold.arcs, sequence.arcs);
+
+    // The prefix's observation permits the swap because x has a named arc.
+    // A path composer cannot reuse that prefix once the final relabel makes
+    // x unnamed and the sibling order observable.
+    let prefix = compose(&m1, &m2, &s, &t, &u).unwrap();
+    let left_fold = compose(&prefix, &m3, &s, &u, &w).unwrap();
+    assert_eq!(root_children(&sequence), [4, 3]);
+    assert_eq!(
+        root_children(&run(&left_fold, &s, &w, &source).unwrap()),
+        [3, 4],
+    );
+
+    let suffix = compose(&m2, &m3, &t, &u, &w).unwrap();
+    let right_fold = compose(&m1, &suffix, &s, &t, &w);
+    assert!(
+        matches!(
+            &right_fold,
+            Err(ComposeError::Inexpressible(ComposeRefusal::SiblingOrder { vertex }))
+                if vertex == "a"
+        ),
+        "{right_fold:?}",
+    );
 }
