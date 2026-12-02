@@ -19,6 +19,7 @@ pub mod diff;
 pub mod error;
 pub mod report;
 pub mod scope;
+pub mod theory;
 
 pub use classify::{
     BreakingChange, Classification, CompatReport, NonBreakingChange, classify,
@@ -31,3 +32,4 @@ pub use scope::{
     ElementStatus, NamedElement, ScopeChange, ScopeChangeKind, ScopeReport, report_by_scope,
     report_scope_json, report_scope_text,
 };
+pub use theory::{TheoryChange, TheoryChangeKind, TheoryCompatReport, classify_theory_change};

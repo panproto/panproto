@@ -467,7 +467,7 @@ fn coerce_proposals_to_json(
 pub struct PyProtolensChain {
     pub(crate) inner: Arc<lens::ProtolensChain>,
     field_transforms: Arc<HashMap<Name, Vec<FieldTransform>>>,
-    stages: Arc<Vec<panproto_core::lens_dsl::steps::CompiledStage>>,
+    pub(crate) stages: Arc<Vec<panproto_core::lens_dsl::steps::CompiledStage>>,
 }
 
 /// Serialized Python representation of a compiled protolens chain.
@@ -486,7 +486,7 @@ struct SerializedProtolensChain {
 }
 
 impl PyProtolensChain {
-    fn from_chain(chain: lens::ProtolensChain) -> Self {
+    pub(crate) fn from_chain(chain: lens::ProtolensChain) -> Self {
         Self::from_parts(chain, HashMap::new())
     }
 
@@ -505,7 +505,20 @@ impl PyProtolensChain {
         Self::from_stages(stages)
     }
 
-    fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
+    /// Instantiate the chain with the shared staged-lens compiler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the compiler's lens error if a stage fails to instantiate.
+    pub(crate) fn instantiate_at(
+        &self,
+        schema: &panproto_core::schema::Schema,
+        protocol: &panproto_core::schema::Protocol,
+    ) -> Result<StagedLens, lens::LensError> {
+        panproto_core::lens_dsl::compile::instantiate_staged(&self.stages, schema, protocol)
+    }
+
+    pub(crate) fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
         let mut steps = Vec::new();
         let mut field_transforms = HashMap::new();
         for stage in &stages {
@@ -676,12 +689,9 @@ impl PyProtolensChain {
     /// `LensError`
     ///     If a stage does not instantiate.
     fn instantiate(&self, schema: &PySchema, protocol: &PyProtocol) -> PyResult<PyLens> {
-        let inner = panproto_core::lens_dsl::compile::instantiate_staged(
-            &self.stages,
-            &schema.inner,
-            &protocol.inner,
-        )
-        .map_err(|e| crate::error::LensError::new_err(format!("instantiate failed: {e}")))?;
+        let inner = self
+            .instantiate_at(&schema.inner, &protocol.inner)
+            .map_err(|e| crate::error::LensError::new_err(format!("instantiate failed: {e}")))?;
         Ok(PyLens { inner })
     }
 

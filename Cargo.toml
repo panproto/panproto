@@ -108,6 +108,9 @@ git2 = { version = "0.21", features = ["vendored-libgit2", "vendored-openssl"] }
 # Benchmarking
 divan = "0.1.21"
 
+# An allocator with a limit, for tests that bound memory
+cap = "0.1.2"
+
 # Tree-sitter parsing
 tree-sitter = "0.26"
 tree-sitter-tags = "0.26"

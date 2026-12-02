@@ -1639,7 +1639,9 @@
     "theories": {
       "reference_files": [
         "crates/panproto-reference/src/pages/theories.rs",
-        "crates/panproto-reference/src/enumerate/theories.rs"
+        "crates/panproto-reference/src/enumerate/theories.rs",
+        "crates/panproto-reference/src/algebra.rs",
+        "crates/panproto-reference/src/content.rs"
       ],
       "laws": [
         {
@@ -1804,6 +1806,12 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_theories",
+              "test": "equation_decisions_agree_with_the_reference_on_random_laws"
             }
           ]
         },
@@ -1825,6 +1833,69 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            }
+          ]
+        },
+        {
+          "id": "theories.model-adjoints",
+          "anchor": "L-theories-9",
+          "references": [
+            "panproto_reference::algebra::homs",
+            "panproto_reference::algebra::reduct",
+            "panproto_reference::algebra::reduct_hom",
+            "panproto_reference::algebra::is_model"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_from_sets_to_semilattices_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_along_a_derived_term_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_either_inclusion_of_a_set_is_right_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_a_path_equation_is_right_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_along_random_morphisms_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_random_morphisms_is_right_adjoint"
+            }
+          ]
+        },
+        {
+          "id": "theories.content-hash",
+          "anchor": "L-theories-10",
+          "references": [
+            "panproto_reference::content::same_content"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-vcs",
+              "binary": "panproto-vcs::theory_content_hash",
+              "test": "content_hashes_agree_exactly_when_the_reference_says_the_content_is_the_same"
             }
           ]
         }

@@ -121,10 +121,42 @@ pub struct InstanceSpec {
     pub class: String,
     /// The target theory name (morphism codomain).
     pub target: String,
-    /// Name bindings from class-side names to target-side names. Entries
-    /// whose domain key is one of the class's sort params become the
-    /// `sort_map`; remaining entries become the `op_map`.
-    pub bindings: HashMap<String, String>,
+    /// Bindings from class-side names to their images. Entries whose
+    /// domain key is one of the class's sort params become the `sort_map`
+    /// and must be names; remaining entries become the `op_map`, each a
+    /// renamed operation or a derived term.
+    pub bindings: HashMap<String, ImageSpec>,
+}
+
+/// The image of a class operation or a domain operation: a codomain name,
+/// or a derived term over the codomain.
+///
+/// A name is a bare string, as every morphism and instance document wrote
+/// it before derived terms; a derived term is `{"term": "<term>"}`, parsed
+/// by the theory-DSL term parser, whose free variables are the domain
+/// operation's parameter names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ImageSpec {
+    /// A codomain sort or operation name.
+    Name(String),
+    /// A derived term over the codomain's operations.
+    Term {
+        /// The term, in the theory-DSL term syntax.
+        term: String,
+    },
+}
+
+impl From<&str> for ImageSpec {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_owned())
+    }
+}
+
+impl From<String> for ImageSpec {
+    fn from(name: String) -> Self {
+        Self::Name(name)
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -346,8 +378,8 @@ pub struct MorphismSpec {
     pub codomain: String,
     /// Sort name mappings: domain sort -> codomain sort.
     pub sort_map: HashMap<String, String>,
-    /// Operation name mappings: domain op -> codomain op.
-    pub op_map: HashMap<String, String>,
+    /// Operation images: domain op -> codomain op, or a derived term.
+    pub op_map: HashMap<String, ImageSpec>,
 }
 
 // ═══════════════════════════════════════════════════════════════════

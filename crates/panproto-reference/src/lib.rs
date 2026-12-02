@@ -73,6 +73,8 @@
 //! | Allocation within a range | [`segment::fresh`] | `segments.md` |
 //! | Signature type checking | [`theory::typecheck_signature`] | `theories.md` |
 //! | Theory colimits | [`theory::compose`] | `theories.md` |
+//! | Equality of theory content up to bound names, declaration and branch order, and orientation, the oracle for the content hash | [`content::same_content`] | `theories.md` |
+//! | Finite algebras, homomorphisms and reducts, the oracle for the adjoints of the model reduct | [`algebra::homs`], [`algebra::reduct`], [`algebra::reduct_hom`], [`algebra::is_model`] | `theories.md` |
 //! | `L_b`: round to nearest, ties to even, at widths 16, 32 and 64 | [`float::round_to`] | `values.md` |
 //! | `C_b`: closest-shortest decimal, ties to even | [`float::shortest`] | `values.md` |
 //! | NaN narrowing and widening on the bits | [`float::narrow_bits`], [`float::widen_bits`] | `values.md` |
@@ -106,7 +108,7 @@
 //! | Tree and graph presentation equivalence | [`lens::GraphShape::equivalent`](lens::LensShape::equivalent), [`lens::TreeShape::equivalent`](lens::LensShape::equivalent) | `lenses.md` |
 //! | Lens construction obstructions and span compatibility | [`lens::construction_obstruction`], [`lens::span_has_shared_middle`] | `lenses.md` |
 //! | Table isomorphism and complement-free put | [`table::is_isomorphism`], [`table::obstruction_to_isomorphism`], [`table::put_without_complement`] | `lenses.md` |
-//! | Theory morphisms, quotients and recomposition | [`theory::check_morphism`], [`theory::quotient`], [`theory::recompose`] | `theories.md` |
+//! | Theory morphisms (equations decided by bounded saturation and refuted by finite counter-models), quotients and recomposition | [`theory::check_morphism`], [`theory::quotient`], [`theory::recompose`] | `theories.md` |
 //! | Declared resolution observables | [`resolution::declared_key_equality`], [`resolution::guarded_partition`], [`resolution::inherited_base`], [`resolution::preserving_registry`], [`resolution::text_identity`], [`resolution::uri_environment`] | `resolution.md` |
 //! | Validation observables for new declarations | [`validation::annotated_format_advisory`], [`validation::annotated_format_parse`], [`validation::classify_selector`], [`validation::format_assertion_acceptance`], [`validation::lexical_space`] | `validation.md` |
 //! | Canonical theory and composition bytes | [`theory::canonical_theory_bytes`], [`theory::canonical_composition_bytes`] | `keys-and-registration.md` |
@@ -120,11 +122,13 @@
 //! with no pruning of isomorphic copies, each with an independent count),
 //! and [`harness`] the differential harness.
 
+pub mod algebra;
 mod blake3_ref;
 
 pub mod bytes;
 pub mod canonical;
 pub mod coerce;
+pub mod content;
 pub mod edit;
 pub mod encode;
 pub mod enumerate;

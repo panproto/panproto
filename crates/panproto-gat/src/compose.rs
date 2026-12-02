@@ -38,7 +38,7 @@ use crate::check_status::CheckStatus;
 use crate::eq::{DirectedEquation, Equation, Term, alpha_equivalent_equation};
 use crate::error::GatError;
 use crate::ident::SiteRename;
-use crate::morphism::{OpAssignment, TheoryMorphism, check_morphism, normalize_bounded};
+use crate::morphism::{OpAssignment, TheoryMorphism, check_morphism};
 use crate::op::{Implicit, Operation};
 use crate::quotient::UnionFind;
 use crate::sort::{Sort, SortExpr};
@@ -630,8 +630,9 @@ pub struct ComposeOptions {
     pub result_name: Arc<str>,
     /// What to do when two classes would get the same name.
     pub clash: ClashPolicy,
-    /// The number of rewrite steps a verification of the composition may
-    /// spend deciding one equality before it reports the check as
+    /// The budget a verification of the composition gives
+    /// [`crate::decide_equation`] for each equality (law instances in a
+    /// round, and distinct terms) before it reports the check as
     /// incomplete; recorded in recipes and passed to
     /// [`Composition::verify_universal_within`].
     pub rewrite_budget: u32,
@@ -677,10 +678,10 @@ pub struct Composition {
     pub report: CompositionReport,
 }
 
-/// The rewrite budget [`Composition::verify_universal`] spends deciding one
-/// equality.
+/// The budget [`Composition::verify_universal`] gives
+/// [`crate::decide_equation`] for deciding one equality.
 ///
-/// It is the step budget [`crate::check_morphism`] uses for equation
+/// It is the budget [`crate::check_morphism`] uses for equation
 /// preservation. [`Composition::verify_universal_within`] takes another
 /// budget, such as the one a [`ComposeOptions`] records.
 pub const DEFAULT_VERIFY_BUDGET: u32 = 512;
@@ -889,7 +890,8 @@ pub enum InapplicableReason {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompositionIncomplete {
-    /// Deciding an equality by rewriting ran out of steps.
+    /// Deciding an equality stopped undecided (see
+    /// [`crate::decide_equation`]).
     RewriteBudgetExhausted {
         /// The equation, or class, being decided.
         equation: Arc<str>,
@@ -3004,39 +3006,25 @@ fn name_clash_free(
 
 // ─── the universal property ────────────────────────────────────────
 
-/// Whether two terms are equal in a theory, as far as rewriting within a
-/// budget can tell.
+/// Whether two terms are equal in a theory, as far as
+/// [`crate::decide_equation`] can tell within a budget.
 enum Decision {
     /// Shown equal.
     Equal,
-    /// Their normal forms differ.
+    /// Shown not equal.
     Distinct,
-    /// Rewriting ran out of steps.
+    /// Undecided within the budget.
     Exhausted,
 }
 
-/// Decide `a = b` in `q`: alpha-equivalence first, then normal forms under
-/// `q`'s directed equations, then normal forms under every equation of `q`
-/// oriented both ways (as [`crate::check_morphism`] does).
+/// Decide `a = b` in `q` with [`crate::decide_equation`], as
+/// [`crate::check_morphism`] decides an equation image, within `budget`.
 fn decide_equal(a: &Term, b: &Term, q: &Theory, budget: u32) -> Decision {
-    let budget = budget as usize;
-    if alpha_equivalent_equation(a, b, a, a) {
-        return Decision::Equal;
-    }
-    let (na, ea) = normalize_bounded(a, &q.directed_eqs, budget);
-    let (nb, eb) = normalize_bounded(b, &q.directed_eqs, budget);
-    if !ea && !eb && alpha_equivalent_equation(&na, &nb, &na, &na) {
-        return Decision::Equal;
-    }
-    let rules = crate::nat_transform::full_rewrite_rules(q);
-    let (na, ea) = normalize_bounded(a, &rules, budget);
-    let (nb, eb) = normalize_bounded(b, &rules, budget);
-    if ea || eb {
-        Decision::Exhausted
-    } else if alpha_equivalent_equation(&na, &nb, &na, &na) {
-        Decision::Equal
-    } else {
-        Decision::Distinct
+    match crate::entailment::decide_equation(a, b, q, usize::try_from(budget).unwrap_or(usize::MAX))
+    {
+        crate::Derivability::Derivable => Decision::Equal,
+        crate::Derivability::NotDerivable => Decision::Distinct,
+        crate::Derivability::Unknown => Decision::Exhausted,
     }
 }
 
@@ -3088,13 +3076,14 @@ impl Composition {
     ///
     /// `legs[i]` is the leg from `diagram.nodes[i]` into `q`. The legs form
     /// a cocone when every edge's square commutes; operation images are
-    /// compared by rewriting in `q` within [`DEFAULT_VERIFY_BUDGET`]
-    /// steps. The mediator is built class by class, and is well defined
+    /// compared in `q` by [`crate::decide_equation`] within
+    /// [`DEFAULT_VERIFY_BUDGET`]. The mediator is built class by class, and is well defined
     /// only if every member of a class has one image. It is then checked
     /// with [`crate::check_morphism`] (the `UniversalAgainst` record on the
     /// diagram), and its preservation of the result's equations is decided
-    /// first syntactically and then by rewriting from `q`'s equations (the
-    /// `EquationEntailed` record); a budget exhausted there is `Incomplete`,
+    /// first syntactically and then by [`crate::decide_equation`] in `q`
+    /// (the `EquationEntailed` record); an undecided equality there is
+    /// `Incomplete`,
     /// never `Passed`. Morphisms carry the obligation that each translated
     /// axiom follows from the codomain's axioms (kestrel2009specware
     /// §2.3.3, stated; lynch2024gatlab §4.1, stated).
@@ -3115,8 +3104,8 @@ impl Composition {
         self.verify_universal_within(diagram, q, legs, DEFAULT_VERIFY_BUDGET)
     }
 
-    /// [`Composition::verify_universal`] with `budget` rewrite steps for
-    /// each equality in place of [`DEFAULT_VERIFY_BUDGET`], for instance
+    /// [`Composition::verify_universal`] with `budget` for each equality
+    /// in place of [`DEFAULT_VERIFY_BUDGET`], for instance
     /// the [`ComposeOptions::rewrite_budget`] the composition ran with.
     ///
     /// # Errors
@@ -3234,7 +3223,7 @@ impl Composition {
     }
 
     /// The mediator's operation map: the image of every member of each
-    /// operation class, compared by rewriting in `q`. A comparison that
+    /// operation class, compared in `q` by [`decide_equal`]. A comparison that
     /// runs out of budget is noted in `incomplete`.
     fn mediator_ops(
         &self,
@@ -5047,12 +5036,12 @@ mod tests {
         Ok(())
     }
 
-    /// An equation used right to left can grow a term without bound
-    /// (`x` rewrites to `h(h(x))`). Deciding entailment with the default
-    /// budget then gives up as incomplete instead of exhausting the stack
-    /// of the thread it runs on.
+    /// `h(h(x)) = x` read right to left grows a term without bound, yet it
+    /// saturates, and it does not entail `h(h(x)) = h(x)` (negation on two
+    /// elements is a counter-model): deciding entailment with the default
+    /// budget refutes the image, on the stack of the thread it runs on.
     #[test]
-    fn entailment_by_growing_rewrites_is_incomplete_on_a_default_stack() -> TestResult {
+    fn entailment_refuted_by_a_saturated_search_fails() -> TestResult {
         let t = th(
             "T",
             &["A"],
@@ -5070,11 +5059,8 @@ mod tests {
             .collect();
         assert_eq!(
             entailed,
-            [&CheckOutcome::Incomplete {
-                reason: CompositionIncomplete::RewriteBudgetExhausted {
-                    equation: "e".into(),
-                    steps: DEFAULT_VERIFY_BUDGET,
-                },
+            [&CheckOutcome::Failed {
+                detail: "the image of equation `e` does not hold in `Q`".to_owned(),
             }]
         );
         Ok(())
@@ -5481,18 +5467,41 @@ mod tests {
 
     #[test]
     fn entailment_beyond_the_rewrite_budget_is_incomplete() -> TestResult {
+        // `e : s^3(h(c())) = s^9(h(c()))` holds in every model of at
+        // most three elements, so no counter-model refutes it.
+        let succ = |term: Term| Term::app("s", vec![term]);
+        let power = |n: usize, term: Term| (0..n).fold(term, |acc, _| succ(acc));
+        let hc = || Term::app("h", vec![Term::constant("c")]);
+        let operations: &[(&str, &[&str], &str)] =
+            &[("c", &[], "A"), ("h", &["A"], "A"), ("s", &["A"], "A")];
         let t = th(
             "T",
             &["A"],
-            &[("h", &["A"], "A")],
-            vec![idempotent("e", "x")],
+            operations,
+            vec![Equation::new("e", power(3, hc()), power(9, hc()))],
         );
-        let q = th("Q", &["A"], &[("h", &["A"], "A")], vec![involutive("k")]);
+        // `shift : h(x) = h(s(x))` grows a new class under every `h`-term
+        // in every round, past a budget of 16.
+        let q = th(
+            "Q",
+            &["A"],
+            operations,
+            vec![Equation::new(
+                "shift",
+                Term::app("h", vec![Term::var("x")]),
+                Term::app("h", vec![succ(Term::var("x"))]),
+            )],
+        );
         let d = TheoryDiagram::discrete(vec![("T", t)]);
         let mut opts = explicit(ClashPolicy::Reject);
         opts.rewrite_budget = 16;
         let c = compose(&d, &opts)?;
-        let legs = [leg("T", "Q", &[("A", "A")], &[("h", "h")])];
+        let legs = [leg(
+            "T",
+            "Q",
+            &[("A", "A")],
+            &[("c", "c"), ("h", "h"), ("s", "s")],
+        )];
         let (_, report) = c.verify_universal_within(&d, &q, &legs, opts.rewrite_budget)?;
         let entailed: Vec<&CheckOutcome> = report
             .records(CompositionCheckKind::EquationEntailed)
@@ -6406,15 +6415,50 @@ mod tests {
     }
 
     #[test]
-    fn one_side_exhausting_the_budget_leaves_equality_undecided() -> TestResult {
-        let q = looping_target(Vec::new());
-        let e = Equation::new(
-            "e",
-            Term::app("f", vec![Term::var("x")]),
-            Term::app("h", vec![Term::var("x")]),
+    fn a_search_outgrowing_the_budget_leaves_equality_undecided() -> TestResult {
+        let e = || {
+            Equation::new(
+                "e",
+                Term::app("f", vec![Term::var("x")]),
+                Term::app("h", vec![Term::var("x")]),
+            )
+        };
+        // `k : f(x) = g(x)` saturates at once and refutes `f(x) = h(x)`.
+        assert_eq!(
+            entailment_against(vec![e()], &looping_target(Vec::new()))?,
+            CheckOutcome::Failed {
+                detail: "the image of equation `e` does not hold in `Q`".to_owned(),
+            }
+        );
+        // `shift : f(x) = f(s(x))` grows past the budget of 16. Two
+        // elements, `f` constant and `h` the identity, still refute
+        // `f(x) = h(x)`.
+        let unary = |name: &'static str| (name, &["A"][..], "A");
+        let growing = th(
+            "Q",
+            &["A"],
+            &[unary("s"), unary("f"), unary("g"), unary("h")],
+            vec![Equation::new(
+                "shift",
+                Term::app("f", vec![Term::var("x")]),
+                Term::app("f", vec![Term::app("s", vec![Term::var("x")])]),
+            )],
         );
         assert_eq!(
-            entailment_against(vec![e], &q)?,
+            entailment_against(vec![e()], &growing)?,
+            CheckOutcome::Failed {
+                detail: "the image of equation `e` does not hold in `Q`".to_owned(),
+            }
+        );
+        // `s^3(f(x)) = s^9(f(x))` is not entailed and holds in every model
+        // of at most three elements, so it stays undecided.
+        let power = |n: usize| {
+            (0..n).fold(Term::app("f", vec![Term::var("x")]), |t, _| {
+                Term::app("s", vec![t])
+            })
+        };
+        assert_eq!(
+            entailment_against(vec![Equation::new("e", power(3), power(9))], &growing)?,
             CheckOutcome::Incomplete {
                 reason: CompositionIncomplete::RewriteBudgetExhausted {
                     equation: "e".into(),

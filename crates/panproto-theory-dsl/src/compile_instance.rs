@@ -9,9 +9,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use panproto_gat::{Theory, TheoryMorphism};
+use panproto_gat::{OpAssignment, Theory, TheoryMorphism};
 
-use crate::document::InstanceSpec;
+use crate::compile_morphism::op_assignment;
+use crate::document::{ImageSpec, InstanceSpec};
 use crate::error::TheoryDslError;
 
 /// Compile an [`InstanceSpec`] into a validated [`TheoryMorphism`].
@@ -25,7 +26,9 @@ use crate::error::TheoryDslError;
 ///
 /// Returns [`TheoryDslError::TheoryNotFound`] if the class or target
 /// theory cannot be resolved, [`TheoryDslError::InstanceBinding`] if a
-/// binding names neither a class sort nor a class operation, or
+/// binding names neither a class sort nor a class operation,
+/// [`TheoryDslError::InstanceSortBinding`] if a sort is bound to a term,
+/// [`TheoryDslError::TermParse`] if a derived term does not parse, or
 /// [`TheoryDslError::MorphismCheck`] if the resulting morphism fails
 /// validation.
 pub fn compile_instance(
@@ -43,13 +46,24 @@ pub fn compile_instance(
     })?;
 
     let mut sort_map: HashMap<Arc<str>, Arc<str>> = HashMap::new();
-    let mut op_map: HashMap<Arc<str>, Arc<str>> = HashMap::new();
+    let mut op_map: HashMap<Arc<str>, OpAssignment> = HashMap::new();
 
     for (key, value) in &spec.bindings {
         if class.find_sort(key).is_some() {
-            sort_map.insert(Arc::from(key.as_str()), Arc::from(value.as_str()));
+            let ImageSpec::Name(name) = value else {
+                return Err(TheoryDslError::InstanceSortBinding {
+                    instance: spec.instance.clone(),
+                    class: spec.class.clone(),
+                    sort: key.clone(),
+                });
+            };
+            sort_map.insert(Arc::from(key.as_str()), Arc::from(name.as_str()));
         } else if class.find_op(key).is_some() {
-            op_map.insert(Arc::from(key.as_str()), Arc::from(value.as_str()));
+            let assignment = op_assignment(
+                value,
+                &format!("instance '{}' binding of '{key}'", spec.instance),
+            )?;
+            op_map.insert(Arc::from(key.as_str()), assignment);
         } else {
             return Err(TheoryDslError::InstanceBinding {
                 instance: spec.instance.clone(),

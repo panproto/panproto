@@ -1580,11 +1580,9 @@ fn morphism_equation_rewriting() {
 }
 
 #[test]
-fn bidirectional_equation_search_rejects_budget_exhaustion() {
-    // Undirected target equations are installed in declaration order in both
-    // directions. This chain cycles under that concrete rule order, so the
-    // 512-step search is inconclusive and must reject rather than accept the
-    // common form produced by a one-way orientation.
+fn equation_search_joins_a_chain_and_refuses_an_unjoined_image() {
+    // `a = b` and `b = c` join `a` and `c`; without `b = c` the saturation
+    // ends with `a` and `c` apart, and the image is refused.
     let mut cycling_source = th("CyclingSource", &["A"]);
     cycling_source
         .ops
@@ -1614,7 +1612,15 @@ fn bidirectional_equation_search_rejects_budget_exhaustion() {
             .ops
             .insert(operation.into(), theory::OpImage::Op(operation.into()));
     }
-    assert!(theory::check_morphism(&cycling_source, &cycling_target, &cycling).is_err());
+    assert_eq!(
+        theory::check_morphism(&cycling_source, &cycling_target, &cycling),
+        Ok(())
+    );
+    cycling_target.eqs.truncate(1);
+    assert_eq!(
+        theory::check_morphism(&cycling_source, &cycling_target, &cycling),
+        Err(theory::MorphismError::EquationNotPreserved("a_is_c".into()))
+    );
 }
 
 #[test]
@@ -1675,19 +1681,23 @@ fn explicit_diagrams_replay_and_budget_exhaustion_is_incomplete() {
         theory::canonical_theory_bytes(&reordered)
     );
 
+    // `a = b = d = c` joins `a` and `c` through two terms the image lacks,
+    // more than a budget of 1 lets the saturation add.
     let mut target = node.clone();
-    target.eqs = vec![
-        theory::Equation {
-            name: "a_is_b".into(),
-            lhs: Term::App("a".into(), vec![]),
-            rhs: Term::App("b".into(), vec![]),
-        },
-        theory::Equation {
-            name: "b_is_c".into(),
-            lhs: Term::App("b".into(), vec![]),
-            rhs: Term::App("c".into(), vec![]),
-        },
-    ];
+    target.ops.push(op("d", &[], "S"));
+    let constant = |name: &str| Term::App(name.into(), vec![]);
+    target.eqs = [
+        ("a_is_b", "a", "b"),
+        ("b_is_d", "b", "d"),
+        ("d_is_c", "d", "c"),
+    ]
+    .into_iter()
+    .map(|(name, lhs, rhs)| theory::Equation {
+        name: name.into(),
+        lhs: constant(lhs),
+        rhs: constant(rhs),
+    })
+    .collect();
     let mut leg = id_on(&[("S", "S")]);
     for operation in ["a", "b", "c"] {
         leg.ops

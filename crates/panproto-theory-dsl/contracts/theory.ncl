@@ -128,6 +128,10 @@
     policies | Array PolicySpec | optional,
   },
 
+  # The image of an operation under a morphism or instance: a codomain
+  # name, or a derived term `{ term = "..." }` over the codomain.
+  Image = std.contract.any_of [String, { term | String }],
+
   Morphism = {
     id | String,
     description | String,
@@ -135,7 +139,7 @@
     domain | String,
     codomain | String,
     sort_map | { _ : String },
-    op_map | { _ : String },
+    op_map | { _ | Image },
   },
 
   Composition = {
@@ -182,7 +186,7 @@
     instance | String,
     class | String,
     target | String,
-    bindings | { _ : String },
+    bindings | { _ | Image },
   },
 
   # ═══════════════════════════════════════════════════════════════════

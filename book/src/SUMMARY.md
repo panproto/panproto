@@ -22,6 +22,7 @@
   - [Haskell](./how-to/install/haskell.md)
   - [Swift](./how-to/install/swift.md)
   - [Verify a release artifact](./how-to/install/verify-artifacts.md)
+- [Upgrade from 0.79 to 0.80](./how-to/upgrade-0.80.md)
 - [Upgrade from 0.77 to 0.78](./how-to/upgrade-0.78.md)
 - [Upgrade from 0.78 to 0.79](./how-to/upgrade-0.79.md)
 - [Define a schema](./how-to/define-schema/index.md)

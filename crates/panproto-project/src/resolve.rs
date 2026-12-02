@@ -18,7 +18,7 @@ pub struct ResolveConfig {
 }
 
 /// A rule for matching imports to exports in a specific protocol.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ResolveRule {
     /// Protocol this rule applies to (e.g., "typescript", "rust", "python").
     pub protocol: String,
@@ -33,7 +33,7 @@ pub struct ResolveRule {
 }
 
 /// A resolved import link.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedImport {
     /// The import vertex in the coproduct schema (prefixed with the source file path).
     pub import_vertex: Name,
@@ -707,7 +707,7 @@ mod tests {
         let resolved = resolve_imports(&mut schema, &file_map, &protocol_map, &rules);
 
         // No resolution because "lodash" is not in the project.
-        assert!(resolved.is_empty());
+        assert_eq!(resolved, []);
         assert_eq!(schema.edge_count(), 0);
     }
 
