@@ -1153,8 +1153,9 @@ pp_lens_get_record (
  *  position `get` produced takes back the id `get` gave it and a node the
  *  view adds takes a fresh one; its computed fields are folded back among
  *  their nodes' fields with `lens::fold_computed_children_into_fields`; and
- *  it is put with `lens::put`. On success, `out` receives the restored
- *  record as JSON bytes.
+ *  it is put with `lens::gate::put_serialized`, which returns the source
+ *  only once its JSON, read back, has a `get` whose JSON is the view's. On
+ *  success, `out` receives the restored record as JSON bytes.
  *
  *  A complement that records no view positions, a view that does not
  *  parse under the target schema, and a put that refuses the view are
