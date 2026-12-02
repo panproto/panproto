@@ -8,6 +8,8 @@ tested by what it rejects and what it reports, not only by what passes.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import panproto
@@ -723,3 +725,35 @@ def test_chains_apply_across_a_fleet_derive_from_diffs_and_lift() -> None:
     identity = TheoryMorphism.identity(carrier_only("ThGraph", "Vertex"))
     lifted = panproto.lift_protolens(chain, identity)
     assert len(lifted) == len(chain)
+
+
+def counter_schema(*fields: str) -> panproto.Schema:
+    builder = panproto.get_builtin_protocol("atproto").schema()
+    builder.vertex("r:body", "object")
+    for field in fields:
+        builder.vertex(f"r:body.{field}", "integer")
+        builder.edge("r:body", f"r:body.{field}", "prop", field)
+    return builder.build()
+
+
+def test_a_fleet_carries_the_chain_s_value_level_field_transforms() -> None:
+    proto = panproto.get_builtin_protocol("atproto")
+    doc = {
+        "id": "derive",
+        "source": "s",
+        "target": "t",
+        "steps": [{"compute_field": {"target": "derived", "expr": "add count 1"}}],
+    }
+    chain = panproto.ProtolensChain.from_dsl_json(json.dumps(doc), "r:body")
+    schemas = {
+        "wide": counter_schema("count", "derived"),
+        "narrow": counter_schema("count", "derived", "spare"),
+    }
+    fleet = panproto.apply_to_fleet(chain, schemas, proto)
+    assert set(fleet.applied) == {"wide", "narrow"}
+    assert fleet.skipped == {}
+    for name, schema in schemas.items():
+        record = panproto.Instance.from_json(schema, "r:body", '{"count": 5}')
+        direct = chain.instantiate(schema, proto).get(record)[0].to_json()
+        through_fleet = fleet.applied[name].get(record)[0].to_json()
+        assert json.loads(through_fleet) == json.loads(direct) == {"count": 5, "derived": 6}
