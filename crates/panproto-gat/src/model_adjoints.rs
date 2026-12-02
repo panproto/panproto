@@ -1431,6 +1431,54 @@ mod tests {
         );
     }
 
+    /// `f : A -> B` interpreted as the constant 7 leaves the carrier `{0}`
+    /// of `B`, so `M` is not a model and neither extension is defined.
+    #[test]
+    fn both_extensions_refuse_an_operation_that_leaves_its_carrier() {
+        let domain = Theory::new(
+            "D",
+            vec![Sort::simple("A"), Sort::simple("B")],
+            vec![Operation::unary("f", "a", "A", "B")],
+            vec![],
+        );
+        let codomain = Theory::new(
+            "C",
+            vec![Sort::simple("T"), Sort::simple("U")],
+            vec![Operation::unary("g", "t", "T", "U")],
+            vec![],
+        );
+        let f = TheoryMorphism::new(
+            "F",
+            "D",
+            "C",
+            HashMap::from([
+                (Arc::from("A"), Arc::from("T")),
+                (Arc::from("B"), Arc::from("U")),
+            ]),
+            HashMap::from([(Arc::from("f"), Arc::from("g"))]),
+        );
+        let mut m = Model::new("D");
+        m.add_sort("A", vec![ModelValue::Int(0)]);
+        m.add_sort("B", vec![ModelValue::Int(0)]);
+        m.add_op("f", |_: &[ModelValue]| Ok(ModelValue::Int(7)));
+        let budget = ModelBudget::default();
+        for (name, outcome) in [
+            (
+                "pi",
+                pi_model(&f, &domain, &codomain, &m, &budget).map(|_| ()),
+            ),
+            (
+                "sigma",
+                sigma_model(&f, &domain, &codomain, &m, &budget).map(|_| ()),
+            ),
+        ] {
+            assert!(
+                matches!(&outcome, Err(GatError::ModelError(detail)) if detail.contains("not in the carrier of 'B'")),
+                "{name}: {outcome:?}"
+            );
+        }
+    }
+
     #[test]
     fn reduct_evaluates_derived_terms_and_migrate_refuses_them() -> Result<(), GatError> {
         let monoid = Theory::new(
