@@ -1501,6 +1501,43 @@ mod tests {
         }
     }
 
+    /// `point : c() = x` does not typecheck (no operation fixes the sort
+    /// of `x`), so the theory has no models to extend into, and both
+    /// extensions refuse it rather than skip the law.
+    #[test]
+    fn both_extensions_refuse_a_theory_that_does_not_typecheck() {
+        let domain = Theory::new("D", vec![Sort::simple("S")], vec![], vec![]);
+        let codomain = Theory::new(
+            "C",
+            vec![Sort::simple("T")],
+            vec![Operation::nullary("c", "T")],
+            vec![Equation::new("point", app("c", vec![]), var("x"))],
+        );
+        let f = morphism("F", "D", "C", &[("S", "T")]);
+        let mut m = Model::new("D");
+        m.add_sort("S", vec![ModelValue::Int(0), ModelValue::Int(1)]);
+        let budget = ModelBudget::default();
+        for (name, outcome) in [
+            (
+                "sigma",
+                sigma_model(&f, &domain, &codomain, &m, &budget).map(|_| ()),
+            ),
+            (
+                "pi",
+                pi_model(&f, &domain, &codomain, &m, &budget).map(|_| ()),
+            ),
+            (
+                "sigma, swapped",
+                sigma_model(&f, &codomain, &domain, &m, &budget).map(|_| ()),
+            ),
+        ] {
+            assert!(
+                matches!(&outcome, Err(GatError::UnboundVariable(v)) if v == "x"),
+                "{name}: {outcome:?}"
+            );
+        }
+    }
+
     #[test]
     fn reduct_evaluates_derived_terms_and_migrate_refuses_them() -> Result<(), GatError> {
         let monoid = Theory::new(
