@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use panproto_gat::Name;
 use panproto_inst::{Node, RestrictPlan, WInstance, wtype_restrict_with_plan};
-use panproto_mig::{Migration, compile, compose};
+use panproto_mig::{ExistenceError, Migration, check_existence, compile, compose};
 use panproto_schema::{Edge, Protocol, Schema, SchemaBuilder};
 
 fn edge(src: &str, tgt: &str, name: Option<&str>) -> Edge {
@@ -87,17 +87,52 @@ fn the_identity_composes_on_a_hyper_edge_of_many_labels() {
 
 #[test]
 fn existence_reports_what_compilation_refuses_of_severed_edges() {
-    let s = schema(&["a", "b"], &[edge("a", "b", Some("x"))]);
-    let mut undeclared = identity(&s);
-    undeclared.severed.insert(edge("a", "b", Some("y")));
-    let mut mapped = identity(&s);
-    mapped.severed.insert(edge("a", "b", Some("x")));
-    for m in [undeclared, mapped] {
-        assert!(compile(&s, &s, &m).is_err());
-        let report =
-            panproto_mig::check_existence(&Protocol::default(), &s, &s, &m, &HashMap::new());
-        assert!(!report.valid, "{report:?}");
-    }
+    let mapped = edge("a", "b", Some("x"));
+    let missing = edge("a", "b", Some("y"));
+    let schema = schema(&["a", "b"], std::slice::from_ref(&mapped));
+    let protocol = Protocol::default();
+    let registry = HashMap::new();
+
+    let mut migration = identity(&schema);
+    migration.severed.extend([missing.clone(), mapped.clone()]);
+    let report = check_existence(&protocol, &schema, &schema, &migration, &registry);
+    assert!(!report.valid, "{report:?}");
+    assert!(
+        matches!(
+            report.errors.as_slice(),
+            [
+                ExistenceError::SeveredEdgeHasImage { edge, image },
+                ExistenceError::UndeclaredSeveredEdge { edge: undeclared },
+            ] if **edge == mapped && **image == mapped && **undeclared == missing
+        ),
+        "{report:?}"
+    );
+    let compiled = compile(&schema, &schema, &migration);
+    assert!(
+        matches!(
+            &compiled,
+            Err(ExistenceError::SeveredEdgeHasImage { edge, image })
+                if **edge == mapped && **image == mapped
+        ),
+        "{compiled:?}"
+    );
+
+    migration.severed.remove(&mapped);
+    let compiled = compile(&schema, &schema, &migration);
+    assert!(
+        matches!(
+            &compiled,
+            Err(ExistenceError::UndeclaredSeveredEdge { edge }) if **edge == missing
+        ),
+        "{compiled:?}"
+    );
+
+    migration.severed.remove(&missing);
+    migration.edge_map.remove(&mapped);
+    migration.severed.insert(mapped);
+    let report = check_existence(&protocol, &schema, &schema, &migration, &registry);
+    assert!(report.valid, "{report:?}");
+    assert!(compile(&schema, &schema, &migration).is_ok());
 }
 
 /// Three migrations in sequence and the left fold of their composites: the
