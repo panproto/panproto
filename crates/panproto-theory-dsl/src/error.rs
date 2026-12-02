@@ -4,7 +4,11 @@ use miette::Diagnostic;
 use thiserror::Error;
 
 /// Errors arising from loading, evaluating, or compiling theory documents.
+///
+/// Non-exhaustive: a match outside this crate keeps a wildcard arm, so a
+/// new kind of error is not a breaking change.
 #[derive(Debug, Error, Diagnostic)]
+#[non_exhaustive]
 pub enum TheoryDslError {
     /// Nickel evaluation failed, with no locatable source span.
     ///
@@ -225,6 +229,22 @@ pub enum TheoryDslError {
         class: String,
         /// The offending binding key.
         name: String,
+    },
+
+    /// An instance binds a class sort to a derived term; a sort binds to a
+    /// sort name only.
+    #[error(
+        "instance '{instance}' binds sort '{sort}' of class '{class}' to a term; \
+         a sort binds to a sort name"
+    )]
+    #[diagnostic(code(panproto_theory_dsl::instance_sort_binding))]
+    InstanceSortBinding {
+        /// The instance name.
+        instance: String,
+        /// The class theory name.
+        class: String,
+        /// The sort bound to a term.
+        sort: String,
     },
 
     /// Sample-based coercion law check detected a declared coercion

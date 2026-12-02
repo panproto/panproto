@@ -134,20 +134,48 @@ pub fn compile_theory_with_resolver(
     spec: &TheorySpec,
     resolver: &dyn Fn(&str) -> Option<Theory>,
 ) -> Result<Theory, TheoryDslError> {
-    let spec = if spec.imports.is_empty() {
-        spec.clone()
+    let inlined = if spec.imports.is_empty() {
+        Resolved {
+            spec: spec.clone(),
+            laws: ImportedLaws::default(),
+        }
     } else {
         resolve_imports(spec, resolver)?
     };
-    compile_theory_inner(&spec)
+    compile_theory_inner(&inlined.spec, inlined.laws)
 }
 
+/// A theory spec with its imports resolved, and the laws the imports
+/// bring with them.
+struct Resolved {
+    spec: TheorySpec,
+    laws: ImportedLaws,
+}
+
+/// The equations and directed equations of imported theories, renamed
+/// as the import renames the imported operations.
+#[derive(Default)]
+struct ImportedLaws {
+    eqs: Vec<Equation>,
+    directed_eqs: Vec<DirectedEquation>,
+}
+
+/// Inline each import as an inclusion of the imported theory.
+///
+/// An import brings the imported theory's sorts and operations, and its
+/// equations and directed equations, under the canonical names
+/// [`canonical_name`] gives (the alias or theory prefix, or the bare name
+/// for an exposed symbol). Laws are renamed structurally: each operation
+/// and case constructor of the imported theory is replaced by its
+/// canonical name, and variables are untouched. A law's own name follows
+/// the same rule.
 fn resolve_imports(
     spec: &TheorySpec,
     resolver: &dyn Fn(&str) -> Option<Theory>,
-) -> Result<TheorySpec, TheoryDslError> {
+) -> Result<Resolved, TheoryDslError> {
     let mut out = spec.clone();
     out.imports = Vec::new();
+    let mut laws = ImportedLaws::default();
     for imp in &spec.imports {
         let imported = resolver(&imp.from).ok_or_else(|| TheoryDslError::TheoryNotFound {
             name: imp.from.clone(),
@@ -158,6 +186,16 @@ fn resolve_imports(
             std::collections::HashMap::new();
         let rename =
             |name: &str| canonical_name(name, &imp.from, imp.alias.as_deref(), &expose_set);
+        // The imported theory's own signatures name its sorts and
+        // operations bare, whatever the import's alias and exposure, so
+        // they are rewritten by the imported names' canonical forms.
+        let imported_names: std::collections::HashMap<String, String> = imported
+            .sorts
+            .iter()
+            .map(|s| &s.name)
+            .chain(imported.ops.iter().map(|o| &o.name))
+            .map(|n| (n.to_string(), rename(n)))
+            .collect();
         for s in &imported.sorts {
             let canonical = rename(&s.name);
             record_rewrite(
@@ -168,7 +206,8 @@ fn resolve_imports(
                 &expose_set,
                 &imp.from,
             );
-            out.sorts.insert(0, imported_sort_to_spec(s, canonical));
+            out.sorts
+                .insert(0, imported_sort_to_spec(s, canonical, &imported_names));
         }
         for op in &imported.ops {
             let canonical = rename(&op.name);
@@ -181,11 +220,28 @@ fn resolve_imports(
                 &imp.from,
             );
             out.ops
-                .insert(0, imported_op_to_spec(op, canonical, &name_rewrite));
+                .insert(0, imported_op_to_spec(op, canonical, &imported_names));
         }
         rewrite_inplace(&mut out, &name_rewrite);
+        let op_rename: std::collections::HashMap<Arc<str>, Arc<str>> = imported
+            .ops
+            .iter()
+            .map(|op| (Arc::clone(&op.name), Arc::from(rename(&op.name).as_str())))
+            .collect();
+        for eq in &imported.eqs {
+            let mut renamed = eq.rename_ops(&op_rename);
+            renamed.name = Arc::from(rename(&eq.name).as_str());
+            laws.eqs.push(renamed);
+        }
+        for deq in &imported.directed_eqs {
+            let mut renamed = deq.clone();
+            renamed.name = Arc::from(rename(&deq.name).as_str());
+            renamed.lhs = deq.lhs.rename_ops(&op_rename);
+            renamed.rhs = deq.rhs.rename_ops(&op_rename);
+            laws.directed_eqs.push(renamed);
+        }
     }
-    Ok(out)
+    Ok(Resolved { spec: out, laws })
 }
 
 fn canonical_name(
@@ -232,7 +288,11 @@ fn record_rewrite(
     }
 }
 
-fn imported_sort_to_spec(s: &Sort, canonical: String) -> SortSpec {
+fn imported_sort_to_spec(
+    s: &Sort,
+    canonical: String,
+    imported_names: &std::collections::HashMap<String, String>,
+) -> SortSpec {
     SortSpec {
         name: canonical,
         params: s
@@ -240,7 +300,7 @@ fn imported_sort_to_spec(s: &Sort, canonical: String) -> SortSpec {
             .iter()
             .map(|p| crate::document::ParamSpec {
                 name: p.name.to_string(),
-                sort: p.sort.to_string(),
+                sort: rewrite_sort_string(&p.sort.to_string(), imported_names),
                 implicit: false,
             })
             .collect(),
@@ -262,9 +322,16 @@ fn imported_sort_to_spec(s: &Sort, canonical: String) -> SortSpec {
         },
         closed: match &s.closure {
             panproto_gat::SortClosure::Open => None,
-            panproto_gat::SortClosure::Closed(cs) => {
-                Some(cs.iter().map(ToString::to_string).collect())
-            }
+            panproto_gat::SortClosure::Closed(cs) => Some(
+                cs.iter()
+                    .map(|c| {
+                        imported_names
+                            .get(c.as_ref())
+                            .cloned()
+                            .unwrap_or_else(|| c.to_string())
+                    })
+                    .collect(),
+            ),
         },
     }
 }
@@ -337,7 +404,10 @@ fn rewrite_sort_string(s: &str, rewrite: &std::collections::HashMap<String, Stri
     result
 }
 
-fn compile_theory_inner(spec: &TheorySpec) -> Result<Theory, TheoryDslError> {
+fn compile_theory_inner(
+    spec: &TheorySpec,
+    imported: ImportedLaws,
+) -> Result<Theory, TheoryDslError> {
     let sorts: Vec<Sort> = spec
         .sorts
         .iter()
@@ -348,16 +418,14 @@ fn compile_theory_inner(spec: &TheorySpec) -> Result<Theory, TheoryDslError> {
         .iter()
         .map(|o| compile_op(o, &spec.theory))
         .collect::<Result<Vec<_>, _>>()?;
-    let eqs: Vec<Equation> = spec
-        .equations
-        .iter()
-        .map(|eq| compile_equation(eq, &spec.theory))
-        .collect::<Result<Vec<_>, _>>()?;
-    let directed_eqs: Vec<DirectedEquation> = spec
-        .directed_equations
-        .iter()
-        .map(|deq| compile_directed_eq(deq, &spec.theory))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut eqs: Vec<Equation> = imported.eqs;
+    for eq in &spec.equations {
+        eqs.push(compile_equation(eq, &spec.theory)?);
+    }
+    let mut directed_eqs: Vec<DirectedEquation> = imported.directed_eqs;
+    for deq in &spec.directed_equations {
+        directed_eqs.push(compile_directed_eq(deq, &spec.theory)?);
+    }
     let policies: Vec<ConflictPolicy> = spec
         .policies
         .iter()

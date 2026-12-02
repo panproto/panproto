@@ -499,40 +499,116 @@ pub fn infer_var_sorts(eq: &Equation, theory: &Theory) -> Result<VarContext, Gat
     Ok(ctx)
 }
 
-/// Recursive helper: walk a term and constrain each variable argument
-/// to the expected input sort of its enclosing operation (with the
-/// running substitution θ applied so earlier arguments flow into later
-/// expected sorts).
-fn collect_constraints(
-    term: &Term,
-    theory: &Theory,
+/// A step of [`collect_constraints`]: a term to visit, or an application
+/// whose explicit arguments are being visited in order.
+enum ConstraintStep<'a> {
+    Visit(&'a Term),
+    Arguments(ApplicationWalk<'a>),
+}
+
+/// An application whose arguments [`collect_constraints`] is visiting:
+/// the operation, the arguments, the substitution θ of the inputs read so
+/// far (implicit inputs as metavariables), and the next input and
+/// explicit argument.
+struct ApplicationWalk<'a> {
+    op: &'a Arc<str>,
+    operation: &'a Operation,
+    args: &'a [Term],
+    theta: FxHashMap<Arc<str>, Term>,
+    input: usize,
+    explicit: usize,
+}
+
+/// Walk a term and constrain each variable argument to the expected input
+/// sort of its enclosing operation (with the running substitution θ
+/// applied so earlier arguments flow into later expected sorts).
+///
+/// The walk visits the term in preorder from an explicit stack, so its
+/// call depth does not grow with the term's depth.
+fn collect_constraints<'a>(
+    term: &'a Term,
+    theory: &'a Theory,
     ctx: &mut VarContext,
     term_eqs: &mut Vec<(Term, Term)>,
     next_implicit_scope: &mut usize,
 ) -> Result<(), GatError> {
-    let (op, args) = match term {
-        Term::App { op, args } => (op, args),
-        Term::Case {
-            scrutinee,
-            branches,
-        } => {
-            collect_constraints(scrutinee, theory, ctx, term_eqs, next_implicit_scope)?;
-            for b in branches {
-                collect_constraints(&b.body, theory, ctx, term_eqs, next_implicit_scope)?;
+    let mut stack = vec![ConstraintStep::Visit(term)];
+    while let Some(step) = stack.pop() {
+        match step {
+            ConstraintStep::Visit(term) => match term {
+                Term::App { op, args } => {
+                    stack.push(ConstraintStep::Arguments(enter_application(
+                        op,
+                        args,
+                        theory,
+                        next_implicit_scope,
+                    )?));
+                }
+                Term::Case {
+                    scrutinee,
+                    branches,
+                } => {
+                    stack.extend(
+                        branches
+                            .iter()
+                            .rev()
+                            .map(|b| ConstraintStep::Visit(&b.body)),
+                    );
+                    stack.push(ConstraintStep::Visit(scrutinee));
+                }
+                Term::Let { bound, body, .. } => {
+                    stack.push(ConstraintStep::Visit(body));
+                    stack.push(ConstraintStep::Visit(bound));
+                }
+                Term::Var(_) | Term::Hole { .. } => {}
+            },
+            ConstraintStep::Arguments(mut walk) => {
+                while let Some((param_name, declared_sort, implicit)) =
+                    walk.operation.inputs.get(walk.input)
+                {
+                    walk.input += 1;
+                    if matches!(implicit, Implicit::Yes) {
+                        continue;
+                    }
+                    let Some(arg) = walk.args.get(walk.explicit) else {
+                        return Err(GatError::TermArityMismatch {
+                            op: walk.op.to_string(),
+                            expected: walk.operation.explicit_arity(),
+                            got: walk.args.len(),
+                        });
+                    };
+                    walk.explicit += 1;
+                    let expected = declared_sort.subst(&walk.theta);
+                    walk.theta.insert(Arc::clone(param_name), arg.clone());
+                    if let Term::Var(var_name) = arg {
+                        if let Some(existing) = ctx.get(var_name).cloned() {
+                            unify_sort_exprs(&existing, &expected, var_name, term_eqs)?;
+                        } else {
+                            ctx.insert(Arc::clone(var_name), expected);
+                        }
+                    } else {
+                        stack.push(ConstraintStep::Arguments(walk));
+                        stack.push(ConstraintStep::Visit(arg));
+                        break;
+                    }
+                }
             }
-            return Ok(());
         }
-        Term::Let { bound, body, .. } => {
-            collect_constraints(bound, theory, ctx, term_eqs, next_implicit_scope)?;
-            collect_constraints(body, theory, ctx, term_eqs, next_implicit_scope)?;
-            return Ok(());
-        }
-        Term::Var(_) | Term::Hole { .. } => return Ok(()),
-    };
+    }
+    Ok(())
+}
+
+/// Start walking the application `op(args)`: check its arity and give
+/// each implicit input a metavariable of a fresh scope.
+fn enter_application<'a>(
+    op: &'a Arc<str>,
+    args: &'a [Term],
+    theory: &'a Theory,
+    next_implicit_scope: &mut usize,
+) -> Result<ApplicationWalk<'a>, GatError> {
     let operation = theory
         .find_op(op)
         .ok_or_else(|| GatError::OpNotFound(op.to_string()))?;
-
     let explicit_count = operation.explicit_arity();
     if args.len() != explicit_count {
         return Err(GatError::TermArityMismatch {
@@ -541,7 +617,6 @@ fn collect_constraints(
             got: args.len(),
         });
     }
-
     let mut theta: FxHashMap<Arc<str>, Term> = FxHashMap::default();
     let implicit_scope = *next_implicit_scope;
     *next_implicit_scope += 1;
@@ -552,35 +627,14 @@ fn collect_constraints(
             theta.insert(Arc::clone(param_name), Term::Var(metavariable));
         }
     }
-
-    let mut explicit_args = args.iter();
-    for (param_name, declared_sort, implicit) in &operation.inputs {
-        if matches!(implicit, Implicit::Yes) {
-            continue;
-        }
-        let Some(arg) = explicit_args.next() else {
-            return Err(GatError::TermArityMismatch {
-                op: op.to_string(),
-                expected: explicit_count,
-                got: args.len(),
-            });
-        };
-        let expected = declared_sort.subst(&theta);
-        match arg {
-            Term::Var(var_name) => {
-                if let Some(existing) = ctx.get(var_name).cloned() {
-                    unify_sort_exprs(&existing, &expected, var_name, term_eqs)?;
-                } else {
-                    ctx.insert(Arc::clone(var_name), expected);
-                }
-            }
-            Term::App { .. } | Term::Case { .. } | Term::Hole { .. } | Term::Let { .. } => {
-                collect_constraints(arg, theory, ctx, term_eqs, next_implicit_scope)?;
-            }
-        }
-        theta.insert(Arc::clone(param_name), arg.clone());
-    }
-    Ok(())
+    Ok(ApplicationWalk {
+        op,
+        operation,
+        args,
+        theta,
+        input: 0,
+        explicit: 0,
+    })
 }
 
 /// Push pairwise equality constraints between two sort expressions.

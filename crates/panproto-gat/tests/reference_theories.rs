@@ -2806,6 +2806,121 @@ fn randomized_theory_differential() {
     }
 }
 
+/// A random term over `c`, `d`, `f`, `g` and `m` of depth at most
+/// `depth`, its variables drawn from `variables`.
+fn random_term(next: &mut impl FnMut() -> u64, depth: u32, variables: &[&str]) -> r::Term {
+    use outside_scope::{app, var};
+    let pick = next() % if depth == 0 { 3 } else { 6 };
+    match pick {
+        0 => app("c", Vec::new()),
+        1 => app("d", Vec::new()),
+        2 => var(variables[usize::try_from(next()).unwrap_or(0) % variables.len()]),
+        3 => app("f", vec![random_term(next, depth - 1, variables)]),
+        4 => app("g", vec![random_term(next, depth - 1, variables)]),
+        _ => app(
+            "m",
+            vec![
+                random_term(next, depth - 1, variables),
+                random_term(next, depth - 1, variables),
+            ],
+        ),
+    }
+}
+
+/// Production and the reference decide equation preservation alike on
+/// random laws, many of them with a variable on one side only or growing
+/// every saturation (`f(x) = f(g(x))`), so that the saturation is often
+/// stopped by its budget and the counter-model search decides. Each of
+/// 240 fixed pseudo-random cases takes a codomain over one sort with the
+/// constants `c`, `d`, the unary `f`, `g` and the binary `m`, carrying one
+/// to three equations and up to two directed equations of depth at most 2,
+/// and a domain on the same signature carrying one goal equation of depth
+/// at most 2, and compares the identity morphism's outcomes. The tally of
+/// outcomes is pinned, so the three verdicts each stay exercised.
+#[test]
+fn equation_decisions_agree_with_the_reference_on_random_laws() {
+    use outside_scope::{directed, morphism, named, op, sort, theory};
+    let ops = || {
+        vec![
+            op("c", &[], named("A")),
+            op("d", &[], named("A")),
+            op("f", &[("u", "A")], named("A")),
+            op("g", &[("u", "A")], named("A")),
+            op("m", &[("u", "A"), ("v", "A")], named("A")),
+        ]
+    };
+    let identity = morphism(
+        "D",
+        "C",
+        &[("A", "A")],
+        ["c", "d", "f", "g", "m"]
+            .into_iter()
+            .map(|o| (o, r::OpImage::Op(o.to_owned())))
+            .collect(),
+    );
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    for case in 0..240 {
+        let variables = ["x", "y", "z"];
+        let mut codomain = theory("C", vec![sort("A", vec![])], ops());
+        for k in 0..=next() % 3 {
+            codomain.eqs.push(r::Equation {
+                name: format!("e{k}"),
+                lhs: random_term(&mut next, 2, &variables),
+                rhs: random_term(&mut next, 2, &variables),
+            });
+        }
+        for k in 0..next() % 3 {
+            codomain.directed_eqs.push(directed(
+                &format!("r{k}"),
+                random_term(&mut next, 2, &variables),
+                random_term(&mut next, 2, &variables),
+                "x",
+            ));
+        }
+        let mut domain = theory("D", vec![sort("A", vec![])], ops());
+        domain.eqs.push(r::Equation {
+            name: "goal".to_owned(),
+            lhs: random_term(&mut next, 2, &["x", "y"]),
+            rhs: random_term(&mut next, 2, &["x", "y"]),
+        });
+        let (production, reference) = morphism_outcomes(&domain, &codomain, &identity);
+        assert!(
+            same_morphism_outcome(&production, &reference),
+            "case {case}: production {production:?}, reference {reference:?}\n  \
+             domain: {domain:?}\n  codomain: {codomain:?}"
+        );
+        let verdict = match &reference {
+            Ok(()) => "preserved".to_owned(),
+            Err(e) => format!("{e:?}")
+                .split(['(', ' ', '{'])
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        *tally.entry(verdict).or_default() += 1;
+    }
+    println!("{tally:?}");
+    let pinned: BTreeMap<String, usize> = PINNED_RANDOM_LAW_OUTCOMES
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), *v))
+        .collect();
+    assert_eq!(tally, pinned);
+}
+
+/// The outcomes of [`equation_decisions_agree_with_the_reference_on_random_laws`].
+const PINNED_RANDOM_LAW_OUTCOMES: &[(&str, usize)] = &[
+    ("EquationNotPreserved", 78),
+    ("EquationPreservationUnknown", 11),
+    ("preserved", 151),
+];
+
 // ─── worked counterexamples outside the enumerated scopes ──────────
 
 mod outside_scope {

@@ -36,9 +36,11 @@ pub struct EquationViolation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VerificationStatus {
-    /// Every equation was checked exhaustively and holds.
+    /// Every equation was checked exhaustively and holds (and, from
+    /// [`verify_algebra`], the interpretation is total into its carriers).
     Passed,
-    /// At least one equation was checked and refuted.
+    /// At least one equation was checked and refuted, or (from
+    /// [`verify_algebra`]) the interpretation has a defect.
     Failed,
     /// The check did not run to completion, so neither satisfaction nor
     /// violation was established.
@@ -104,14 +106,55 @@ impl std::fmt::Display for Incompleteness {
     }
 }
 
+/// How a model's interpretation fails to be a total function from its
+/// input carriers into its output carrier.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InterpretationDefect {
+    /// A sort of the theory has no carrier.
+    MissingCarrier {
+        /// The sort.
+        sort: Arc<str>,
+    },
+    /// An operation of the theory has no interpretation.
+    MissingOperation {
+        /// The operation.
+        op: Arc<str>,
+    },
+    /// The interpretation fails on arguments drawn from its input
+    /// carriers.
+    Undefined {
+        /// The operation.
+        op: Arc<str>,
+        /// The arguments, one per explicit input.
+        args: Vec<ModelValue>,
+        /// The failure the interpretation reported.
+        error: String,
+    },
+    /// The interpretation returns, on arguments drawn from its input
+    /// carriers, a value outside its output carrier.
+    OutsideCarrier {
+        /// The operation.
+        op: Arc<str>,
+        /// The arguments, one per explicit input.
+        args: Vec<ModelValue>,
+        /// The value returned.
+        value: ModelValue,
+        /// The output sort, whose carrier lacks `value`.
+        sort: Arc<str>,
+    },
+}
+
 /// What verifying one model against one theory established.
 ///
-/// Returned by [`verify_model`], which reports failure in this value
-/// rather than as an `Err`. That is the point: an `Err` is easy to
-/// print and step past, and a caller that does so goes on to treat the
-/// unchecked theory as one that passed.
+/// Returned by [`verify_model`] and [`verify_algebra`], which report
+/// failure in this value rather than as an `Err`. That is the point: an
+/// `Err` is easy to print and step past, and a caller that does so goes
+/// on to treat the unchecked theory as one that passed.
 #[derive(Debug)]
 pub struct VerificationReport {
+    /// How the interpretation fails to be total into its carriers; empty
+    /// from [`verify_model`], which does not check it.
+    pub interpretation: Vec<InterpretationDefect>,
     /// The equations that were checked and refuted.
     pub violations: Vec<EquationViolation>,
     /// Why the check did not complete, or `None` when it did.
@@ -130,7 +173,7 @@ impl VerificationReport {
     pub const fn status(&self) -> VerificationStatus {
         if self.incomplete.is_some() {
             VerificationStatus::Incomplete
-        } else if self.violations.is_empty() {
+        } else if self.violations.is_empty() && self.interpretation.is_empty() {
             VerificationStatus::Passed
         } else {
             VerificationStatus::Failed
@@ -148,7 +191,10 @@ impl VerificationReport {
 /// inferring one from an empty violation list.
 ///
 /// Prefer this over [`check_model_with_options`] at any boundary where
-/// the answer decides whether to accept a schema.
+/// the answer decides whether to accept a schema. It trusts the
+/// interpretation: an operation may be partial where no equation applies
+/// it, and a value outside a carrier is compared like any other. Use
+/// [`verify_algebra`] to check the interpretation as well.
 #[must_use]
 pub fn verify_model(
     model: &Model,
@@ -157,20 +203,172 @@ pub fn verify_model(
 ) -> VerificationReport {
     if let Err(e) = crate::typecheck::typecheck_theory(theory) {
         return VerificationReport {
+            interpretation: Vec::new(),
             violations: Vec::new(),
             incomplete: Some(Incompleteness::TheoryTypeError(e)),
         };
     }
     match check_model_with_options(model, theory, options) {
         Ok(violations) => VerificationReport {
+            interpretation: Vec::new(),
             violations,
             incomplete: None,
         },
         Err(e) => VerificationReport {
+            interpretation: Vec::new(),
             violations: Vec::new(),
             incomplete: Some(Incompleteness::CheckError(e)),
         },
     }
+}
+
+/// Verify that a model is an algebra of a theory satisfying its
+/// equations.
+///
+/// Typechecks `theory`, then checks the interpretation with
+/// [`check_interpretation`]: every sort has a carrier, and every
+/// operation is interpreted, defined on every tuple of its input
+/// carriers, and returns a value of its output carrier. A defect fails
+/// the verification without checking the equations, which are
+/// meaningless over a structure that is not an algebra; otherwise every
+/// equation is checked as [`verify_model`] does. Each bound is
+/// `options.max_assignments`, and exceeding one, like an ill-typed
+/// theory, leaves the verification incomplete.
+#[must_use]
+pub fn verify_algebra(
+    model: &Model,
+    theory: &Theory,
+    options: &CheckModelOptions,
+) -> VerificationReport {
+    if let Err(e) = crate::typecheck::typecheck_theory(theory) {
+        return VerificationReport {
+            interpretation: Vec::new(),
+            violations: Vec::new(),
+            incomplete: Some(Incompleteness::TheoryTypeError(e)),
+        };
+    }
+    match check_interpretation(model, theory, options) {
+        Err(e) => VerificationReport {
+            interpretation: Vec::new(),
+            violations: Vec::new(),
+            incomplete: Some(Incompleteness::CheckError(e)),
+        },
+        Ok(defects) if !defects.is_empty() => VerificationReport {
+            interpretation: defects,
+            violations: Vec::new(),
+            incomplete: None,
+        },
+        Ok(_) => verify_model(model, theory, options),
+    }
+}
+
+/// Every way `model` fails to interpret `theory` by total functions into
+/// its carriers.
+///
+/// The defects are a sort with no carrier, an operation with no
+/// interpretation, and, for each operation, each tuple of its input
+/// carriers (one per explicit input, read by the input sort's head) on
+/// which it fails or returns a value outside its output carrier. The list
+/// is empty when the interpretation is total and closed.
+///
+/// # Errors
+///
+/// [`GatError::ModelInterpretationLimitExceeded`] when an operation's
+/// input carriers hold more tuples than `options.max_assignments` (0
+/// disables the bound), so it was not checked.
+pub fn check_interpretation(
+    model: &Model,
+    theory: &Theory,
+    options: &CheckModelOptions,
+) -> Result<Vec<InterpretationDefect>, GatError> {
+    let mut defects = Vec::new();
+    for sort in &theory.sorts {
+        if !model.sort_interp.contains_key(sort.name.as_ref()) {
+            defects.push(InterpretationDefect::MissingCarrier {
+                sort: Arc::clone(&sort.name),
+            });
+        }
+    }
+    for op in &theory.ops {
+        if !model.op_interp.contains_key(op.name.as_ref()) {
+            defects.push(InterpretationDefect::MissingOperation {
+                op: Arc::clone(&op.name),
+            });
+            continue;
+        }
+        let inputs: Option<Vec<&[ModelValue]>> = op
+            .inputs
+            .iter()
+            .filter(|(_, _, implicit)| matches!(implicit, crate::op::Implicit::No))
+            .map(|(_, sort, _)| {
+                model
+                    .sort_interp
+                    .get(sort.head().as_ref())
+                    .map(Vec::as_slice)
+            })
+            .collect();
+        let output = model.sort_interp.get(op.output.head().as_ref());
+        let (Some(inputs), Some(output)) = (inputs, output) else {
+            // A missing carrier is already a defect of its sort.
+            continue;
+        };
+        let total = inputs
+            .iter()
+            .map(|carrier| carrier.len())
+            .try_fold(1usize, usize::checked_mul)
+            .unwrap_or(usize::MAX);
+        if options.max_assignments > 0 && total > options.max_assignments {
+            return Err(GatError::ModelInterpretationLimitExceeded {
+                op: op.name.to_string(),
+                required: total,
+                limit: options.max_assignments,
+            });
+        }
+        if total == 0 {
+            continue;
+        }
+        let mut indices = vec![0usize; inputs.len()];
+        loop {
+            let args: Vec<ModelValue> = inputs
+                .iter()
+                .zip(&indices)
+                .map(|(carrier, &i)| carrier[i].clone())
+                .collect();
+            match model.eval(&op.name, &args) {
+                Err(e) => defects.push(InterpretationDefect::Undefined {
+                    op: Arc::clone(&op.name),
+                    args,
+                    error: e.to_string(),
+                }),
+                Ok(value) => {
+                    if !output.contains(&value) {
+                        defects.push(InterpretationDefect::OutsideCarrier {
+                            op: Arc::clone(&op.name),
+                            args,
+                            value,
+                            sort: Arc::clone(op.output.head()),
+                        });
+                    }
+                }
+            }
+            if !advance(&mut indices, &inputs) {
+                break;
+            }
+        }
+    }
+    Ok(defects)
+}
+
+/// Odometer step over the tuples of `carriers`; `false` after the last.
+fn advance(indices: &mut [usize], carriers: &[&[ModelValue]]) -> bool {
+    for i in (0..indices.len()).rev() {
+        indices[i] += 1;
+        if indices[i] < carriers[i].len() {
+            return true;
+        }
+        indices[i] = 0;
+    }
+    false
 }
 
 /// Options for model checking.
@@ -341,7 +539,7 @@ fn check_equation(
 }
 
 /// Evaluate a term under a variable-to-ModelValue assignment.
-fn eval_term(
+pub fn eval_term(
     term: &Term,
     assignment: &FxHashMap<Arc<str>, ModelValue>,
     model: &Model,
@@ -487,6 +685,102 @@ mod tests {
         });
         model.add_op("unit", |_: &[ModelValue]| Ok(ModelValue::Int(0)));
         model
+    }
+
+    #[test]
+    fn an_algebra_satisfying_its_laws_passes_verify_algebra() {
+        let report = verify_algebra(
+            &valid_z5_model(),
+            &monoid_theory(),
+            &CheckModelOptions::default(),
+        );
+        assert_eq!(report.status(), VerificationStatus::Passed, "{report:?}");
+        assert_eq!(report.interpretation, Vec::new());
+    }
+
+    /// `mul` and `unit` constant 7 leave the carrier {0..4}. `verify_model`
+    /// compares values and refutes `left_id`; `verify_algebra` refuses the
+    /// interpretation itself, without consulting the laws.
+    #[test]
+    fn verify_algebra_fails_an_interpretation_outside_its_carrier() {
+        let mut model = Model::new("Monoid");
+        model.add_sort("Carrier", (0..5).map(ModelValue::Int).collect());
+        model.add_op("mul", |_: &[ModelValue]| Ok(ModelValue::Int(7)));
+        model.add_op("unit", |_: &[ModelValue]| Ok(ModelValue::Int(7)));
+        let options = CheckModelOptions::default();
+        assert_eq!(
+            verify_model(&model, &monoid_theory(), &options).status(),
+            VerificationStatus::Failed,
+            "left_id compares mul(7, a) = 7 with a"
+        );
+        let report = verify_algebra(&model, &monoid_theory(), &options);
+        assert_eq!(report.status(), VerificationStatus::Failed);
+        assert!(report.violations.is_empty());
+        assert_eq!(report.interpretation.len(), 25 + 1);
+        assert!(report.interpretation.iter().all(|d| matches!(
+            d,
+            InterpretationDefect::OutsideCarrier { value: ModelValue::Int(7), sort, .. }
+                if sort.as_ref() == "Carrier"
+        )));
+    }
+
+    #[test]
+    fn verify_algebra_reports_missing_and_partial_interpretations() {
+        let mut model = Model::new("Monoid");
+        model.add_sort("Carrier", (0..2).map(ModelValue::Int).collect());
+        model.add_op("mul", |args: &[ModelValue]| match (&args[0], &args[1]) {
+            (ModelValue::Int(0), ModelValue::Int(0)) => {
+                Err(GatError::ModelError("undefined at (0, 0)".into()))
+            }
+            _ => Ok(ModelValue::Int(0)),
+        });
+        let report = verify_algebra(&model, &monoid_theory(), &CheckModelOptions::default());
+        assert_eq!(report.status(), VerificationStatus::Failed);
+        assert_eq!(
+            report.interpretation,
+            vec![
+                InterpretationDefect::Undefined {
+                    op: Arc::from("mul"),
+                    args: vec![ModelValue::Int(0), ModelValue::Int(0)],
+                    error: "model error: undefined at (0, 0)".to_owned(),
+                },
+                InterpretationDefect::MissingOperation {
+                    op: Arc::from("unit")
+                },
+            ]
+        );
+        let empty = Model::new("Monoid");
+        let report = verify_algebra(&empty, &monoid_theory(), &CheckModelOptions::default());
+        assert_eq!(
+            report.interpretation,
+            vec![
+                InterpretationDefect::MissingCarrier {
+                    sort: Arc::from("Carrier")
+                },
+                InterpretationDefect::MissingOperation {
+                    op: Arc::from("mul")
+                },
+                InterpretationDefect::MissingOperation {
+                    op: Arc::from("unit")
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn verify_algebra_is_incomplete_past_its_bound() {
+        let report = verify_algebra(
+            &valid_z5_model(),
+            &monoid_theory(),
+            &CheckModelOptions {
+                max_assignments: 24,
+            },
+        );
+        assert_eq!(report.status(), VerificationStatus::Incomplete);
+        assert!(matches!(
+            report.incomplete,
+            Some(Incompleteness::CheckError(GatError::ModelInterpretationLimitExceeded { ref op, required: 25, limit: 24 })) if op == "mul"
+        ));
     }
 
     #[test]

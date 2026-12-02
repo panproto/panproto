@@ -22,6 +22,7 @@ panproto-reference = { workspace = true }
 serde_json = { workspace = true }
 proptest = { workspace = true }
 divan = { workspace = true }
+cap = { workspace = true }
 
 [[bench]]
 name = "gat_bench"
