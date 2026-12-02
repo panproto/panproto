@@ -54,8 +54,9 @@ mod typecheck;
 pub mod witness;
 
 pub use check_model::{
-    CheckModelOptions, EquationViolation, Incompleteness, VerificationReport, VerificationStatus,
-    check_model, check_model_with_options, verify_model,
+    CheckModelOptions, EquationViolation, Incompleteness, InterpretationDefect, VerificationReport,
+    VerificationStatus, check_interpretation, check_model, check_model_with_options,
+    verify_algebra, verify_model,
 };
 pub use check_status::CheckStatus;
 pub use colimit::{ColimitResult, colimit, colimit_by_name, pushout_by_name};

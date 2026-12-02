@@ -41,6 +41,7 @@ from panproto._native import (
     HyperEdge,
     # Instance
     Instance,
+    InterpretationDefect,
     IoError,
     # I/O
     IoRegistry,
@@ -261,6 +262,7 @@ __all__ = [
     "HyperEdge",
     # Instance
     "Instance",
+    "InterpretationDefect",
     "IoError",
     # I/O
     "IoRegistry",

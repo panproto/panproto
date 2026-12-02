@@ -612,6 +612,19 @@ pub enum GatError {
         limit: usize,
     },
 
+    /// Checking a model's interpretation of an operation would enumerate
+    /// more argument tuples than the configured bound allows, so the
+    /// operation's totality and closure were not checked.
+    #[error("operation `{op}` requires {required} argument tuples, exceeding the bound of {limit}")]
+    ModelInterpretationLimitExceeded {
+        /// The operation whose argument tuples exceeded the bound.
+        op: String,
+        /// The number of argument tuples its input carriers hold.
+        required: usize,
+        /// The configured bound.
+        limit: usize,
+    },
+
     /// A diagram step of a composition recipe carries two inline theories
     /// with one name, so a node of that name has no single theory to
     /// resolve to. Replay refuses the step before resolving any node.

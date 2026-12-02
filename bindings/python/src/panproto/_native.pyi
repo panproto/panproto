@@ -267,8 +267,17 @@ class EquationViolation:
     lhs_value: ModelValue
     rhs_value: ModelValue
 
+class InterpretationDefect:
+    kind: str
+    op: str | None
+    sort: str | None
+    args: list[ModelValue]
+    value: ModelValue | None
+    error: str | None
+
 class ModelVerification:
     status: str
+    interpretation: list[InterpretationDefect]
     violations: list[EquationViolation]
     incomplete: str | None
 

@@ -744,10 +744,99 @@ impl PyEquationViolation {
     }
 }
 
+/// One way a model's interpretation fails to be a total function from
+/// its input carriers into its output carrier.
+#[pyclass(name = "InterpretationDefect", frozen, module = "panproto._native")]
+pub struct PyInterpretationDefect {
+    inner: gat::InterpretationDefect,
+}
+
+#[pymethods]
+impl PyInterpretationDefect {
+    /// ``"missing_carrier"``, ``"missing_operation"``, ``"undefined"``
+    /// (the interpretation raised on ``args``), or ``"outside_carrier"``
+    /// (it returned ``value``, which the carrier of ``sort`` lacks).
+    #[getter]
+    const fn kind(&self) -> &'static str {
+        match &self.inner {
+            gat::InterpretationDefect::MissingCarrier { .. } => "missing_carrier",
+            gat::InterpretationDefect::MissingOperation { .. } => "missing_operation",
+            gat::InterpretationDefect::Undefined { .. } => "undefined",
+            gat::InterpretationDefect::OutsideCarrier { .. } => "outside_carrier",
+        }
+    }
+
+    /// The operation, or ``None`` for a missing carrier.
+    #[getter]
+    fn op(&self) -> Option<String> {
+        match &self.inner {
+            gat::InterpretationDefect::MissingCarrier { .. } => None,
+            gat::InterpretationDefect::MissingOperation { op }
+            | gat::InterpretationDefect::Undefined { op, .. }
+            | gat::InterpretationDefect::OutsideCarrier { op, .. } => Some(op.to_string()),
+        }
+    }
+
+    /// The sort whose carrier is missing, or which lacks the value
+    /// returned; ``None`` otherwise.
+    #[getter]
+    fn sort(&self) -> Option<String> {
+        match &self.inner {
+            gat::InterpretationDefect::MissingCarrier { sort }
+            | gat::InterpretationDefect::OutsideCarrier { sort, .. } => Some(sort.to_string()),
+            gat::InterpretationDefect::MissingOperation { .. }
+            | gat::InterpretationDefect::Undefined { .. } => None,
+        }
+    }
+
+    /// The arguments the defect occurs at; empty for a missing carrier or
+    /// operation.
+    #[getter]
+    fn args(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        match &self.inner {
+            gat::InterpretationDefect::Undefined { args, .. }
+            | gat::InterpretationDefect::OutsideCarrier { args, .. } => {
+                args.iter().map(|v| value_to_py(py, v)).collect()
+            }
+            gat::InterpretationDefect::MissingCarrier { .. }
+            | gat::InterpretationDefect::MissingOperation { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// The value returned outside the carrier, or ``None``.
+    #[getter]
+    fn value(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match &self.inner {
+            gat::InterpretationDefect::OutsideCarrier { value, .. } => {
+                value_to_py(py, value).map(Some)
+            }
+            gat::InterpretationDefect::MissingCarrier { .. }
+            | gat::InterpretationDefect::MissingOperation { .. }
+            | gat::InterpretationDefect::Undefined { .. } => Ok(None),
+        }
+    }
+
+    /// What the interpretation raised, or ``None``.
+    #[getter]
+    fn error(&self) -> Option<String> {
+        match &self.inner {
+            gat::InterpretationDefect::Undefined { error, .. } => Some(error.clone()),
+            gat::InterpretationDefect::MissingCarrier { .. }
+            | gat::InterpretationDefect::MissingOperation { .. }
+            | gat::InterpretationDefect::OutsideCarrier { .. } => None,
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!("InterpretationDefect({:?})", self.inner)
+    }
+}
+
 /// What verifying a model against a theory established.
 #[pyclass(name = "ModelVerification", frozen, module = "panproto._native")]
 pub struct PyModelVerification {
     status: &'static str,
+    interpretation: Vec<Py<PyInterpretationDefect>>,
     violations: Vec<Py<PyEquationViolation>>,
     incomplete: Option<String>,
 }
@@ -758,6 +847,16 @@ impl PyModelVerification {
     #[getter]
     const fn status(&self) -> &'static str {
         self.status
+    }
+
+    /// How the interpretation fails to be total into its carriers; when
+    /// it is not empty, the equations were not checked.
+    #[getter]
+    fn interpretation(&self, py: Python<'_>) -> Vec<Py<PyInterpretationDefect>> {
+        self.interpretation
+            .iter()
+            .map(|d| d.clone_ref(py))
+            .collect()
     }
 
     /// The equations checked and refuted.
@@ -774,19 +873,27 @@ impl PyModelVerification {
 
     fn __repr__(&self) -> String {
         format!(
-            "ModelVerification({}, violations={})",
+            "ModelVerification({}, interpretation={}, violations={})",
             self.status,
+            self.interpretation.len(),
             self.violations.len()
         )
     }
 }
 
-/// Verify a model against a theory, reporting whether the check completed.
+/// Verify that a model is a model of a theory, reporting whether the
+/// check completed.
 ///
-/// Every equation is checked over every assignment of carrier elements to
-/// its variables, up to ``max_assignments`` per equation; a theory that
-/// does not typecheck, or an equation past the bound, makes the result
-/// ``"incomplete"`` rather than passing.
+/// The theory is typechecked first. Then the interpretation is checked:
+/// every sort has a carrier, and every operation is interpreted, defined
+/// on every tuple of its input carriers, and returns a value of its
+/// output carrier; each failure is an ``InterpretationDefect`` in
+/// ``interpretation``, the result is ``"failed"``, and the equations are
+/// not checked. Otherwise every equation is checked over every assignment
+/// of carrier elements to its variables. Each check enumerates at most
+/// ``max_assignments`` tuples per operation or equation; a theory that
+/// does not typecheck, or an operation or equation past the bound, makes
+/// the result ``"incomplete"`` rather than passing.
 #[pyfunction]
 #[pyo3(signature = (model, theory, max_assignments=1_000_000))]
 pub fn verify_model(
@@ -795,7 +902,7 @@ pub fn verify_model(
     theory: &PyTheory,
     max_assignments: usize,
 ) -> PyResult<PyModelVerification> {
-    let report = gat::verify_model(
+    let report = gat::verify_algebra(
         &model.inner,
         &theory.inner,
         &gat::CheckModelOptions { max_assignments },
@@ -826,8 +933,14 @@ pub fn verify_model(
             )
         })
         .collect::<PyResult<Vec<_>>>()?;
+    let interpretation = report
+        .interpretation
+        .into_iter()
+        .map(|inner| Py::new(py, PyInterpretationDefect { inner }))
+        .collect::<PyResult<Vec<_>>>()?;
     Ok(PyModelVerification {
         status,
+        interpretation,
         violations,
         incomplete: report.incomplete.map(|i| i.to_string()),
     })
@@ -1903,6 +2016,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     parent.add_class::<PyRuleViolation>()?;
     parent.add_class::<PyRewriteSystemReport>()?;
     parent.add_class::<PyEquationViolation>()?;
+    parent.add_class::<PyInterpretationDefect>()?;
     parent.add_class::<PyModelVerification>()?;
     parent.add_function(wrap_pyfunction!(check_morphism_with_witnesses, parent)?)?;
     parent.add_function(wrap_pyfunction!(normalize_term, parent)?)?;

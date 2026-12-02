@@ -46,3 +46,7 @@ op_map.insert("twice".to_owned(), ImageSpec::Term { term: "add(x, x)".to_owned()
 
 `classify_theory_change` reports an undecided client inclusion as `incomplete`, and the verdict counts it as breaking. `ComposeOptions::rewrite_budget` and the budget of `Composition::verify_universal_within` are this budget rather than a count of rewrite steps.
 
+## `VerificationReport` has `interpretation`
+
+`VerificationReport` carries the `InterpretationDefect`s `verify_algebra` finds, empty from `verify_model`, so a report written as a struct literal adds `interpretation: Vec::new()`. `verify_model` keeps checking equations only; call `verify_algebra` to check that every operation is interpreted, total on its input carriers and closed in its output carrier first. Python's `verify_model` does both.
+
