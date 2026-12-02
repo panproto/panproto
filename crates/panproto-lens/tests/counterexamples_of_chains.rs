@@ -461,7 +461,7 @@ fn an_edge_added_beside_a_contraction_does_not_unsettle_it() {
 }
 
 // ---------------------------------------------------------------------------
-// Defaults
+// Default fields and reads across stages
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -501,6 +501,75 @@ fn a_step_on_a_field_that_an_earlier_step_added() {
             one(elementary::add_edge("r", "n", "n", "prop")),
         ],
         &source,
+    );
+}
+
+#[test]
+fn a_coercion_reads_the_edge_kind_given_by_an_earlier_step() {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::{CoercionClass, TheoryConstraint, TheoryEndofunctor};
+    use panproto_lens::{ComplementConstructor, Composition, Protolens, StagedLens};
+    use panproto_schema::CoercionSpec;
+
+    let label = ("r", "x", "prop", Some("x"));
+    let mut s = schema(&[("r", "object"), ("x", "string")], &[label]);
+    s.coercions.insert(
+        ("string".into(), "boolean".into()),
+        CoercionSpec {
+            forward: Expr::Builtin(
+                BuiltinOp::HasEdge,
+                vec![
+                    Expr::Lit(Literal::Int(0)),
+                    Expr::Lit(Literal::Str("renamed".into())),
+                ],
+            ),
+            inverse: None,
+            class: CoercionClass::Opaque,
+        },
+    );
+
+    let rename = elementary::rename_op("prop", "renamed");
+    let read_edge = Protolens {
+        name: "read_edge".into(),
+        source: TheoryEndofunctor {
+            name: "id".into(),
+            precondition: TheoryConstraint::Unconstrained,
+            transform: TheoryTransform::Identity,
+        },
+        target: TheoryEndofunctor {
+            name: "boolean".into(),
+            precondition: TheoryConstraint::Unconstrained,
+            transform: TheoryTransform::ChangeSchemaVertexKind {
+                vertex_id: "x".into(),
+                old_kind: "string".into(),
+                new_kind: "boolean".into(),
+            },
+        },
+        complement_constructor: ComplementConstructor::Empty,
+        composition: Composition::Step,
+    };
+    let source = tree("r", &[(0, label, Some("before"))]);
+    let protocol = Protocol::default();
+    let first = rename.instantiate(&s, &protocol).unwrap();
+    let second = read_edge.instantiate(&first.tgt_schema, &protocol).unwrap();
+    let sequential = StagedLens::new(first, vec![second])
+        .unwrap()
+        .get(&source)
+        .unwrap()
+        .0;
+    assert_eq!(
+        sequential.nodes[&1].value,
+        Some(FieldPresence::Present(Value::Bool(true)))
+    );
+
+    let chain = ProtolensChain::new(vec![rename, read_edge]);
+    let candidate = chain.instantiate_staged(&s, &protocol).unwrap();
+    let actual = candidate.get(&source).unwrap().0;
+    assert_eq!(
+        actual.nodes[&1].value,
+        sequential.nodes[&1].value,
+        "chain ran as {} stage(s)",
+        candidate.stage_count(),
     );
 }
 
