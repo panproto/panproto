@@ -32,6 +32,8 @@ pub struct StepStatement {
     edges: HashMap<Edge, Edge>,
     /// The source edges that the step severs.
     severed: BTreeSet<Edge>,
+    /// The edges of the source schema, standing or not.
+    source_edges: HashSet<Edge>,
     /// The source edges whose data the step nests, with the vertices it is
     /// nested under, the parent first.
     nested: BTreeMap<Edge, Vec<Name>>,
@@ -49,6 +51,7 @@ impl StepStatement {
                 .map(|edge| (edge.clone(), edge.clone()))
                 .collect(),
             severed: BTreeSet::new(),
+            source_edges: schema.edges.keys().cloned().collect(),
             nested: BTreeMap::new(),
         }
     }
@@ -155,7 +158,13 @@ impl StepStatement {
                             .collect();
                         self.standing_as(|edge| removed.contains(&edge.tgt))
                     }
-                    SeveredEdges::These(these) => self.standing_as(|edge| these.contains(edge)),
+                    // Named edges of the source, which an earlier step may
+                    // have dropped already.
+                    SeveredEdges::These(these) => these
+                        .iter()
+                        .filter(|edge| self.source_edges.contains(*edge))
+                        .cloned()
+                        .collect(),
                 };
                 self.severed.extend(severed);
             }
