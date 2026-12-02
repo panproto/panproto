@@ -1,13 +1,17 @@
 //! The content hash of a theory against the reference definition of
-//! same content.
+//! same content (L-theories-10).
 //!
-//! Every pair drawn from a family of presentations of one small dependent
-//! theory, and of changes to it, hashes alike exactly when
-//! `panproto_reference::content::same_content` holds: reordered,
-//! repeated, renamed-binder, reoriented and relabeled presentations agree,
-//! and a renamed operation, a changed side, a swapped variable, an added
-//! law, a flipped implicit flag, a changed constructor list and a
-//! reoriented rewrite rule do not.
+//! The family is every theory of a small dependent signature carrying a
+//! subset of seven content atoms (two equations differing in one side, a
+//! `let` and `case` law and its variant with a swapped variable, an
+//! involution, a rewrite rule, and an implicit flag), each in five
+//! presentations: as written, with every bound name and label renamed,
+//! with its declarations reversed and a law repeated, with every
+//! equation reoriented, and with every case analysis's branches and every
+//! constructor list reversed. Every ordered pair hashes alike exactly
+//! when `panproto_reference::content::same_content` holds, and the pairs
+//! of one content are pinned by count, so the presentations are seen to
+//! agree and the atoms to differ.
 
 use std::sync::Arc;
 
@@ -33,131 +37,29 @@ fn hom(a: &str, b: &str) -> SortExpr {
     SortExpr::app("Hom", vec![var(a), var(b)])
 }
 
-/// The names a presentation gives its binders and labels.
-#[derive(Clone)]
-struct Names {
-    theory: &'static str,
-    a: &'static str,
-    b: &'static str,
-    x: &'static str,
-    y: &'static str,
-    f: &'static str,
-    eq: &'static str,
-    local: &'static str,
-}
+/// The number of content atoms; a content is a subset of them.
+const ATOMS: usize = 7;
 
-const NAMES: Names = Names {
-    theory: "Cat",
-    a: "a",
-    b: "b",
-    x: "x",
-    y: "y",
-    f: "f",
-    eq: "left_id",
-    local: "u",
-};
+/// The number of presentations of each content.
+const PRESENTATIONS: usize = 5;
 
-/// The one thing a variant changes, if any.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Change {
-    None,
-    Reorder,
-    RepeatLaw,
-    FlipOrientation,
-    ListConstructorsApart,
-    RenameOp,
-    OtherSide,
-    SwapVariable,
-    AddLaw,
-    Implicit,
-    ReorientRule,
-}
-
-fn sorts(n: &Names, c: Change) -> Vec<Sort> {
-    let constructors = if c == Change::ListConstructorsApart {
-        vec![Arc::from("t"), Arc::from("ff")]
-    } else {
-        vec![Arc::from("ff"), Arc::from("t")]
-    };
-    vec![
-        Sort::simple("Ob"),
-        Sort::dependent(
-            "Hom",
-            vec![SortParam::new(n.a, "Ob"), SortParam::new(n.b, "Ob")],
-        ),
-        Sort {
-            closure: SortClosure::Closed(constructors),
-            ..Sort::simple("Bool")
-        },
-    ]
-}
-
-const fn id_name(c: Change) -> &'static str {
-    if matches!(c, Change::RenameOp) {
-        "ident"
-    } else {
-        "id"
+fn bool_sort() -> Sort {
+    Sort {
+        closure: SortClosure::Closed(vec![Arc::from("t"), Arc::from("ff")]),
+        ..Sort::simple("Bool")
     }
 }
 
-fn ops(n: &Names, c: Change) -> Vec<Operation> {
-    let flag = if c == Change::Implicit {
-        Implicit::Yes
-    } else {
-        Implicit::No
-    };
-    vec![
-        Operation::with_implicit(
-            id_name(c),
-            vec![(Arc::from(n.x), SortExpr::from("Ob"), Implicit::No)],
-            hom(n.x, n.x),
-        ),
-        Operation::with_implicit(
-            "comp",
-            vec![
-                (Arc::from(n.x), SortExpr::from("Ob"), flag),
-                (Arc::from(n.y), SortExpr::from("Ob"), Implicit::No),
-                (Arc::from(n.f), hom(n.x, n.y), Implicit::No),
-            ],
-            hom(n.x, n.y),
-        ),
-        Operation::nullary("t", "Bool"),
-        Operation::nullary("ff", "Bool"),
-        Operation::with_implicit(
-            "not",
-            vec![(Arc::from(n.x), SortExpr::from("Bool"), Implicit::No)],
-            "Bool",
-        ),
-    ]
-}
-
-fn left_identity(n: &Names, c: Change) -> Equation {
-    let lhs = app(
-        "comp",
-        vec![var(n.a), var(n.b), app(id_name(c), vec![var(n.a)])],
-    );
-    let image = if c == Change::OtherSide { n.b } else { n.a };
-    let rhs = app(id_name(c), vec![var(image)]);
-    if c == Change::FlipOrientation {
-        Equation::new(n.eq, rhs, lhs)
-    } else {
-        Equation::new(n.eq, lhs, rhs)
-    }
-}
-
-fn negation(n: &Names, c: Change) -> Equation {
-    let last = if c == Change::SwapVariable {
-        var(n.local)
-    } else {
-        app("t", vec![])
-    };
+/// `neg`: `let u = not(x) in case u of t => ff | ff => last`, equal to
+/// `not(not(x))`.
+fn negation(last: Term) -> Equation {
     Equation::new(
         "neg",
         Term::Let {
-            name: Arc::from(n.local),
-            bound: Box::new(app("not", vec![var(n.x)])),
+            name: Arc::from("u"),
+            bound: Box::new(app("not", vec![var("x")])),
             body: Box::new(Term::Case {
-                scrutinee: Box::new(var(n.local)),
+                scrutinee: Box::new(var("u")),
                 branches: vec![
                     CaseBranch {
                         constructor: Arc::from("t"),
@@ -166,47 +68,238 @@ fn negation(n: &Names, c: Change) -> Equation {
                     },
                     CaseBranch {
                         constructor: Arc::from("ff"),
-                        binders: vec![],
+                        binders: vec![Arc::from("w")],
                         body: last,
                     },
                 ],
             }),
         },
-        app("not", vec![app("not", vec![var(n.x)])]),
+        app("not", vec![app("not", vec![var("x")])]),
     )
 }
 
-fn rule(c: Change) -> DirectedEquation {
-    let (lhs, rhs) = (app("not", vec![app("t", vec![])]), app("ff", vec![]));
-    let (lhs, rhs) = if c == Change::ReorientRule {
-        (rhs, lhs)
-    } else {
-        (lhs, rhs)
-    };
-    DirectedEquation::new("not_t", lhs, rhs, panproto_expr::Expr::Var("v".into()))
-}
-
-fn theory(n: &Names, c: Change) -> Theory {
-    let mut sorts = sorts(n, c);
-    let mut ops = ops(n, c);
-    let mut eqs = vec![left_identity(n, c), negation(n, c)];
-    if c == Change::RepeatLaw {
-        let again = left_identity(n, c);
-        eqs.push(Equation::new("again", again.lhs, again.rhs));
+/// The theory carrying the atoms in `mask`, as written.
+fn content(mask: usize) -> Theory {
+    let has = |i: usize| mask & (1 << i) != 0;
+    let flag = if has(6) { Implicit::Yes } else { Implicit::No };
+    let sorts = vec![
+        Sort::simple("Ob"),
+        Sort::dependent(
+            "Hom",
+            vec![SortParam::new("a", "Ob"), SortParam::new("b", "Ob")],
+        ),
+        bool_sort(),
+    ];
+    let ops = vec![
+        Operation::with_implicit(
+            "id",
+            vec![(Arc::from("x"), SortExpr::from("Ob"), Implicit::No)],
+            hom("x", "x"),
+        ),
+        Operation::with_implicit(
+            "comp",
+            vec![
+                (Arc::from("x"), SortExpr::from("Ob"), flag),
+                (Arc::from("y"), SortExpr::from("Ob"), Implicit::No),
+                (Arc::from("f"), hom("x", "y"), Implicit::No),
+            ],
+            hom("x", "y"),
+        ),
+        Operation::nullary("t", "Bool"),
+        Operation::nullary("ff", "Bool"),
+        Operation::unary("not", "x", "Bool", "Bool"),
+    ];
+    let left = || app("comp", vec![var("a"), var("b"), app("id", vec![var("a")])]);
+    let mut eqs = Vec::new();
+    if has(0) {
+        eqs.push(Equation::new("left_id", left(), app("id", vec![var("a")])));
     }
-    if c == Change::AddLaw {
+    if has(1) {
         eqs.push(Equation::new(
-            "involution",
-            app("not", vec![app("not", vec![var(n.y)])]),
-            var(n.y),
+            "left_id_b",
+            left(),
+            app("id", vec![var("b")]),
         ));
     }
-    if c == Change::Reorder {
-        sorts.reverse();
-        ops.reverse();
-        eqs.reverse();
+    if has(2) {
+        eqs.push(negation(app("t", vec![])));
     }
-    Theory::full(n.theory, vec![], sorts, ops, eqs, vec![rule(c)], vec![])
+    if has(3) {
+        eqs.push(negation(var("w")));
+    }
+    if has(4) {
+        eqs.push(Equation::new(
+            "involution",
+            app("not", vec![app("not", vec![var("y")])]),
+            var("y"),
+        ));
+    }
+    let mut directed = Vec::new();
+    if has(5) {
+        directed.push(DirectedEquation::new(
+            "not_t",
+            app("not", vec![app("t", vec![])]),
+            app("ff", vec![]),
+            panproto_expr::Expr::Var("v".into()),
+        ));
+    }
+    Theory::full("T", vec![], sorts, ops, eqs, directed, vec![])
+}
+
+/// `term` with every variable and binder name given the suffix `'`.
+fn renamed(term: &Term) -> Term {
+    let name = |n: &Arc<str>| Arc::from(format!("{n}'"));
+    match term {
+        Term::Var(v) => Term::Var(name(v)),
+        Term::App { op, args } => Term::App {
+            op: Arc::clone(op),
+            args: args.iter().map(renamed).collect(),
+        },
+        Term::Hole { .. } => Term::Hole {
+            name: Some(Arc::from("label")),
+        },
+        Term::Let {
+            name: binder,
+            bound,
+            body,
+        } => Term::Let {
+            name: name(binder),
+            bound: Box::new(renamed(bound)),
+            body: Box::new(renamed(body)),
+        },
+        Term::Case {
+            scrutinee,
+            branches,
+        } => Term::Case {
+            scrutinee: Box::new(renamed(scrutinee)),
+            branches: branches
+                .iter()
+                .map(|b| CaseBranch {
+                    constructor: Arc::clone(&b.constructor),
+                    binders: b.binders.iter().map(name).collect(),
+                    body: renamed(&b.body),
+                })
+                .collect(),
+        },
+    }
+}
+
+fn renamed_sort(sort: &SortExpr) -> SortExpr {
+    match sort {
+        SortExpr::Name(_) => sort.clone(),
+        SortExpr::App { name, args } => SortExpr::App {
+            name: Arc::clone(name),
+            args: args.iter().map(renamed).collect(),
+        },
+    }
+}
+
+/// `term` with every case analysis's branches in reverse order.
+fn branches_reversed(term: &Term) -> Term {
+    match term {
+        Term::Var(_) | Term::Hole { .. } => term.clone(),
+        Term::App { op, args } => Term::App {
+            op: Arc::clone(op),
+            args: args.iter().map(branches_reversed).collect(),
+        },
+        Term::Let { name, bound, body } => Term::Let {
+            name: Arc::clone(name),
+            bound: Box::new(branches_reversed(bound)),
+            body: Box::new(branches_reversed(body)),
+        },
+        Term::Case {
+            scrutinee,
+            branches,
+        } => Term::Case {
+            scrutinee: Box::new(branches_reversed(scrutinee)),
+            branches: branches
+                .iter()
+                .rev()
+                .map(|b| CaseBranch {
+                    constructor: Arc::clone(&b.constructor),
+                    binders: b.binders.clone(),
+                    body: branches_reversed(&b.body),
+                })
+                .collect(),
+        },
+    }
+}
+
+/// Presentation `k` of `t`, each with `t`'s content.
+fn present(t: &Theory, k: usize) -> Theory {
+    let mut sorts = t.sorts.clone();
+    let mut ops = t.ops.clone();
+    let mut eqs = t.eqs.clone();
+    let mut directed = t.directed_eqs.clone();
+    let mut name = t.name.to_string();
+    match k {
+        1 => {
+            "Renamed".clone_into(&mut name);
+            for sort in &mut sorts {
+                for p in &mut sort.params {
+                    p.name = Arc::from(format!("{}'", p.name));
+                    p.sort = renamed_sort(&p.sort);
+                }
+            }
+            for op in &mut ops {
+                for (n, s, _) in &mut op.inputs {
+                    *n = Arc::from(format!("{n}'"));
+                    *s = renamed_sort(s);
+                }
+                op.output = renamed_sort(&op.output);
+            }
+            for eq in &mut eqs {
+                *eq = Equation::new(
+                    format!("{}_label", eq.name),
+                    renamed(&eq.lhs),
+                    renamed(&eq.rhs),
+                );
+            }
+            for de in &mut directed {
+                de.name = Arc::from(format!("{}_label", de.name));
+                de.lhs = renamed(&de.lhs);
+                de.rhs = renamed(&de.rhs);
+            }
+        }
+        2 => {
+            sorts.reverse();
+            ops.reverse();
+            if let Some(first) = eqs.first().cloned() {
+                eqs.push(Equation::new("again", first.lhs, first.rhs));
+            }
+            eqs.reverse();
+            directed.reverse();
+        }
+        3 => {
+            for eq in &mut eqs {
+                *eq = Equation::new(Arc::clone(&eq.name), eq.rhs.clone(), eq.lhs.clone());
+            }
+        }
+        4 => {
+            for eq in &mut eqs {
+                *eq = Equation::new(
+                    Arc::clone(&eq.name),
+                    branches_reversed(&eq.lhs),
+                    branches_reversed(&eq.rhs),
+                );
+            }
+            for sort in &mut sorts {
+                if let SortClosure::Closed(cs) = &mut sort.closure {
+                    cs.reverse();
+                }
+            }
+        }
+        _ => {}
+    }
+    Theory::full(
+        name,
+        t.extends.clone(),
+        sorts,
+        ops,
+        eqs,
+        directed,
+        t.policies.clone(),
+    )
 }
 
 fn reference_term(t: &Term) -> r::Term {
@@ -313,73 +406,53 @@ fn reference(t: &Theory) -> r::Theory {
     }
 }
 
-fn family() -> Vec<(&'static str, Theory)> {
-    let renamed = Names {
-        theory: "Category",
-        a: "p",
-        b: "q",
-        x: "s",
-        y: "w",
-        f: "g",
-        eq: "unit_law",
-        local: "z",
-    };
-    vec![
-        ("base", theory(&NAMES, Change::None)),
-        ("renamed binders and labels", theory(&renamed, Change::None)),
-        ("reordered", theory(&NAMES, Change::Reorder)),
-        ("repeated law", theory(&NAMES, Change::RepeatLaw)),
-        (
-            "flipped orientation",
-            theory(&renamed, Change::FlipOrientation),
-        ),
-        (
-            "constructors listed apart",
-            theory(&NAMES, Change::ListConstructorsApart),
-        ),
-        ("renamed operation", theory(&NAMES, Change::RenameOp)),
-        ("changed side", theory(&NAMES, Change::OtherSide)),
-        ("swapped variable", theory(&NAMES, Change::SwapVariable)),
-        ("added law", theory(&NAMES, Change::AddLaw)),
-        ("implicit flag", theory(&NAMES, Change::Implicit)),
-        ("reoriented rule", theory(&NAMES, Change::ReorientRule)),
-    ]
-}
-
 #[test]
 fn content_hashes_agree_exactly_when_the_reference_says_the_content_is_the_same()
 -> Result<(), Box<dyn std::error::Error>> {
-    let family = family();
-    let mut same_pairs = 0;
-    let mut different_pairs = 0;
-    for (name_a, a) in &family {
-        for (name_b, b) in &family {
-            let hashes_agree = hash_theory_content(a)? == hash_theory_content(b)?;
-            let same = r::same_content(&reference(a), &reference(b));
-            assert_eq!(
-                hashes_agree, same,
-                "{name_a} vs {name_b}: hash agreement {hashes_agree}, same content {same}"
-            );
-            if same {
-                same_pairs += 1;
-            } else {
-                different_pairs += 1;
-            }
+    let mut family = Vec::new();
+    for mask in 0..1usize << ATOMS {
+        let written = content(mask);
+        for k in 0..PRESENTATIONS {
+            let t = present(&written, k);
+            family.push((mask, k, hash_theory_content(&t)?, reference(&t)));
         }
     }
-    // The first six presentations have one content; each of the six
-    // changes has its own.
-    assert_eq!(same_pairs, 6 * 6 + 6);
-    assert_eq!(different_pairs, 12 * 12 - same_pairs);
+    let mut same_pairs = 0usize;
+    for (mask_a, k_a, hash_a, a) in &family {
+        for (mask_b, k_b, hash_b, b) in &family {
+            let hashes_agree = hash_a == hash_b;
+            let same = r::same_content(a, b);
+            assert_eq!(
+                hashes_agree, same,
+                "atoms {mask_a:#b} presentation {k_a} vs atoms {mask_b:#b} presentation {k_b}: \
+                 hash agreement {hashes_agree}, same content {same}"
+            );
+            same_pairs += usize::from(same);
+        }
+    }
+    // The presentations of one content agree, and no two subsets of the
+    // atoms have one content.
+    let contents = 1usize << ATOMS;
+    assert_eq!(same_pairs, contents * PRESENTATIONS * PRESENTATIONS);
+    Ok(())
+}
+
+/// The order of a case analysis's branches is not content.
+#[test]
+fn branch_order_is_not_content() -> Result<(), Box<dyn std::error::Error>> {
+    let written = content(0b100);
+    assert_eq!(
+        hash_theory_content(&written)?,
+        hash_theory_content(&present(&written, 4))?
+    );
     Ok(())
 }
 
 #[test]
 fn the_object_address_still_sees_every_byte() -> Result<(), Box<dyn std::error::Error>> {
-    let family = family();
-    let base = &family[0].1;
-    let renamed = &family[1].1;
-    assert_ne!(hash_theory(base)?, hash_theory(renamed)?);
-    assert_eq!(hash_theory_content(base)?, hash_theory_content(renamed)?);
+    let base = content(0b111_1111);
+    let renamed = present(&base, 1);
+    assert_ne!(hash_theory(&base)?, hash_theory(&renamed)?);
+    assert_eq!(hash_theory_content(&base)?, hash_theory_content(&renamed)?);
     Ok(())
 }
