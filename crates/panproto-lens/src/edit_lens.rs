@@ -444,8 +444,8 @@ impl EditLens {
     /// The classification follows from the data-preservation properties
     /// of the compiled migration:
     ///
-    /// - **Iso**: all source vertices and edges survive (bijection) *and*
-    ///   every value transform is invertible.
+    /// - **Iso**: all source vertices and edges survive, none severed
+    ///   (bijection), *and* every value transform is invertible.
     /// - **Lens**: some vertices or edges are dropped but none added
     ///   (projection), or the structure is a bijection but a value
     ///   transform loses information.
@@ -470,11 +470,11 @@ impl EditLens {
             .vertices
             .keys()
             .all(|v| self.compiled.surviving_verts.contains(v));
-        let all_src_edges_survive = self
-            .src_schema
-            .edges
-            .keys()
-            .all(|e| self.compiled.surviving_edges.contains(e));
+        // A severed edge is in the target, but get removes what lies below
+        // it, so it is not kept.
+        let all_src_edges_survive = self.src_schema.edges.keys().all(|e| {
+            self.compiled.surviving_edges.contains(e) && !self.compiled.severed.contains(e)
+        });
         let values_are_invertible = self.compiled.coercion_class() == CoercionClass::Iso;
 
         if all_src_verts_survive && all_src_edges_survive {
