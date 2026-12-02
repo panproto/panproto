@@ -60,7 +60,6 @@ func catalogRelabelAndDrop(on schema: Schema) -> Migration {
     return mapping
 }
 
-
 /// The chain two lens generations produce, run one after the other.
 func catalogChainSummary(_ first: ProtolensChain, _ second: ProtolensChain) -> String {
     let whole = first + second

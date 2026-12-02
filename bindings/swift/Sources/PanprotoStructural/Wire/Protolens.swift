@@ -425,7 +425,8 @@ public enum ElementaryStep: String, Codable, Hashable, Sendable, CaseIterable {
         switch self {
         case .renameSort, .renameOp, .renameEdgeName: .iso
         case .scoped: nil
-        case .addSort, .addSortWithDefault, .dropSort, .removeSort, .addOp, .dropOp, .addEdge, .dropEdge,
+        case .addSort, .addSortWithDefault, .dropSort, .removeSort, .addOp, .dropOp, .addEdge,
+            .dropEdge,
             .addEquation, .dropEquation, .pullback, .directedEquation, .dropDirectedEquation,
             .sortCoerce, .addSchemaVertex, .addSchemaEdge, .dropSchemaVertex, .dropSchemaEdge:
             .lens
@@ -443,7 +444,8 @@ public enum ElementaryStep: String, Codable, Hashable, Sendable, CaseIterable {
         case .renameSort, .renameOp, .renameEdgeName, .addEquation, .dropEquation, .pullback,
             .dropDirectedEquation:
             true
-        case .addSort, .addSortWithDefault, .dropSort, .removeSort, .addOp, .dropOp, .addEdge, .dropEdge,
+        case .addSort, .addSortWithDefault, .dropSort, .removeSort, .addOp, .dropOp, .addEdge,
+            .dropEdge,
             .addSchemaVertex, .addSchemaEdge, .dropSchemaVertex, .dropSchemaEdge:
             false
         case .directedEquation, .sortCoerce, .scoped: nil
