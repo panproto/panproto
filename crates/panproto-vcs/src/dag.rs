@@ -982,6 +982,106 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_path_refuses_a_relabel_that_exposes_reordered_siblings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use panproto_mig::{ComposeError, ComposeRefusal};
+        use panproto_schema::{Edge, Protocol, SchemaBuilder};
+
+        let edge = |src: &str, tgt: &str, name: Option<&str>| Edge {
+            src: src.into(),
+            tgt: tgt.into(),
+            kind: "prop".into(),
+            name: name.map(Name::from),
+        };
+        let schema = |vertices: &[&str], edges: &[Edge]| {
+            let protocol = Protocol::default();
+            let mut builder = SchemaBuilder::new(&protocol);
+            for vertex in vertices {
+                builder = builder.vertex(vertex, "object", None)?;
+            }
+            for edge in edges {
+                builder = builder.edge(&edge.src, &edge.tgt, &edge.kind, edge.name.as_deref())?;
+            }
+            builder.build()
+        };
+        let migration = |vertices: &[&str], images: &[(Edge, Edge)]| Migration {
+            vertex_map: vertices.iter().map(|&v| (v.into(), v.into())).collect(),
+            edge_map: images.iter().cloned().collect(),
+            ..Migration::empty()
+        };
+
+        let (ad, dx) = (edge("a", "d", Some("d")), edge("d", "x", Some("x")));
+        let (aq, qy) = (edge("a", "q", Some("q")), edge("q", "y", Some("y")));
+        let (named_x, y) = (edge("a", "x", Some("x")), edge("a", "y", None));
+        let unnamed_x = edge("a", "x", None);
+        let src = schema(
+            &["a", "d", "q", "x", "y"],
+            &[ad, dx, aq.clone(), qy.clone()],
+        )?;
+        let first = schema(
+            &["a", "q", "x", "y"],
+            &[aq.clone(), qy.clone(), named_x.clone()],
+        )?;
+        let second = schema(&["a", "x", "y"], &[named_x.clone(), y.clone()])?;
+        let last = schema(&["a", "x", "y"], &[unnamed_x.clone(), y.clone()])?;
+
+        // The first two steps synthesize x and y in that order. A prefix
+        // composite can change their relative order while x is named. The
+        // final relabel makes both arcs unnamed, so the order is observed.
+        let steps = [
+            (
+                first,
+                migration(&["a", "q", "x", "y"], &[(aq.clone(), aq), (qy.clone(), qy)]),
+            ),
+            (
+                second,
+                migration(&["a", "x", "y"], &[(named_x.clone(), named_x.clone())]),
+            ),
+            (
+                last,
+                migration(&["a", "x", "y"], &[(named_x, unnamed_x), (y.clone(), y)]),
+            ),
+        ];
+        let mut store = MemStore::new();
+        let mut src = crate::tree::store_schema_as_tree(&mut store, src)?;
+        let mut parent = store.put(&Object::Commit(
+            CommitObject::builder(src, "test", "test", "source")
+                .timestamp(0)
+                .build(),
+        ))?;
+        let mut path = vec![parent];
+        for (schema, mapping) in steps {
+            let tgt = crate::tree::store_schema_as_tree(&mut store, schema)?;
+            let migration_id = store.put(&Object::Migration { src, tgt, mapping })?;
+            parent = store.put(&Object::Commit(
+                CommitObject::builder(tgt, "test", "test", "step")
+                    .timestamp(1)
+                    .parents(vec![parent])
+                    .migration_id(migration_id)
+                    .build(),
+            ))?;
+            path.push(parent);
+            src = tgt;
+        }
+
+        compose_path(&store, &path[..3])?;
+        let plain = compose_path(&store, &path);
+        let checked = compose_path_with_coherence(&store, &path);
+        for result in [plain, checked.map(|result| result.migration)] {
+            assert!(
+                matches!(
+                    &result,
+                    Err(VcsError::Compose(ComposeError::Inexpressible(
+                        ComposeRefusal::SiblingOrder { vertex },
+                    ))) if vertex == "a"
+                ),
+                "{result:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn coherence_short_path_no_warnings() -> Result<(), Box<dyn std::error::Error>> {
         let (store, ids) = build_migration_history()?;
         let result = compose_path_with_coherence(&store, &ids[0..1])?;
