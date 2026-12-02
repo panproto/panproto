@@ -22,9 +22,9 @@ import PackageDescription
 // quote and writes it back verbatim, so the line break and its indentation
 // survive every republish.
 private let releaseXCFrameworkURL =
-    "https://github.com/panproto/panproto/releases/download/v0.78.0/panproto_c.xcframework.zip"
+    "https://github.com/panproto/panproto/releases/download/v0.78.1/panproto_c.xcframework.zip"
 private let releaseXCFrameworkChecksum =
-    "7750cddea39e88a0b8233f3b1aadcee8787bdf319f2be3bca8157be8e8726102"
+    "8354dc332b7f90191e5e0b59454d3b8a06b11cef530e12e7161a59c6a55cef62"
 
 // MARK: - Build configuration
 //
