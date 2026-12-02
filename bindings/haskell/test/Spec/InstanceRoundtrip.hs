@@ -15,6 +15,7 @@ import Codec.CBOR.Read qualified as CBOR
 import Codec.CBOR.Write qualified as CBOR
 import Data.ByteString.Lazy qualified as LBS
 import Data.HashMap.Strict qualified as HM
+import Data.List (isInfixOf)
 import Data.Text qualified as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit ((@?=), assertFailure, testCase)
@@ -56,6 +57,7 @@ tests =
         , testCase "complement encode . decode = id (empty)" (complementRoundTrip emptyComplement)
         , testCase "complement encode . decode = id (populated)" (complementRoundTrip sampleComplement)
         , testCase "complement list encode . decode = id" complementListRoundTrip
+        , testCase "staged complement is rejected" rejectStagedComplement
         , testCase "instance accessors" instanceAccessors
         , testCase "complement accessors" complementAccessors
         , testCase "unknown node-shape kind is rejected" rejectUnknownNodeShape
@@ -156,6 +158,20 @@ complementListRoundTrip = do
     case decodeComplements (encodeComplements cs) of
         Right cs' -> cs' @?= cs
         Left err -> assertFailure ("complement list decode failed: " <> err)
+
+rejectStagedComplement :: IO ()
+rejectStagedComplement = do
+    let withKey key =
+            CBOR.toLazyByteString $
+                Enc.encodeMapLen 1
+                    <> Enc.encodeString key
+                    <> Enc.encodeListLen 2
+                    <> Enc.encodeBytes (LBS.toStrict (encodeComplement sampleComplement))
+                    <> Enc.encodeBytes (LBS.toStrict (encodeComplement emptyComplement))
+    decodeComplement (withKey "future_key") @?= Right emptyComplement
+    case decodeComplement (withKey "stages") of
+        Left err | "staged complement" `isInfixOf` err -> pure ()
+        result -> assertFailure ("expected a staged-complement decode error, got " <> show result)
 
 rejectUnknownNodeShape :: IO ()
 rejectUnknownNodeShape = do

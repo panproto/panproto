@@ -676,7 +676,8 @@ encodeList enc xs =
 decodeInstance :: LBS.ByteString -> Either String Instance
 decodeInstance = runDecoder instanceDecoder "instance"
 
--- | Decode CBOR @Complement@ bytes into a structured 'Complement'.
+-- | Decode a single-stage CBOR complement into a structured 'Complement'.
+-- A staged complement yields a decode error.
 decodeComplement :: LBS.ByteString -> Either String Complement
 decodeComplement = runDecoder complementDecoder "complement"
 
@@ -732,6 +733,7 @@ complementDecoder = decodeMapWith emptyComplement onKey
         "view_positions" ->
             (\v -> acc {viewPositions = v}) <$> decodeWordMap decodeWireTerm
         "identity" -> (\v -> acc {identity = Just v}) <$> decodeWireTerm
+        "stages" -> fail "staged complements are unsupported"
         _ -> skipTerm >> pure acc
 
 -- The struct decoders below build positionally rather than via record
