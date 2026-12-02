@@ -1869,6 +1869,18 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_model_adjoints",
               "test": "pi_along_a_path_equation_is_right_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_along_random_morphisms_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_random_morphisms_is_right_adjoint"
             }
           ]
         },

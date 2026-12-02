@@ -310,7 +310,7 @@ mod tests {
         );
         let result = migrate_model(&morphism, &model);
         assert!(
-            matches!(result, Err(ref e) if e.to_string().contains("`mul`")),
+            matches!(result, Err(GatError::DerivedTermNeedsDomain { ref op }) if op == "mul"),
             "{result:?}"
         );
     }

@@ -599,3 +599,299 @@ fn pi_along_a_path_equation_is_right_adjoint() -> Result<(), GatError> {
     assert!(checked > 0);
     Ok(())
 }
+
+// ─── randomized differentials ──────────────────────────────────────
+
+/// A xorshift generator: every run draws the same cases.
+struct Rng(u64);
+
+impl Rng {
+    const fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            usize::try_from(self.next() % n as u64).unwrap_or(0)
+        }
+    }
+}
+
+/// A term of sort `sort` over `ops` and the variables `vars` (name,
+/// sort), at most `depth` applications deep.
+fn random_term(
+    rng: &mut Rng,
+    ops: &[Operation],
+    sort: &str,
+    vars: &[(String, String)],
+    depth: usize,
+) -> Option<Term> {
+    let var_choices: Vec<&(String, String)> = vars.iter().filter(|(_, s)| s == sort).collect();
+    let op_choices: Vec<&Operation> = ops
+        .iter()
+        .filter(|o| o.output.head().as_ref() == sort)
+        .collect();
+    for _ in 0..8 {
+        let use_var =
+            !var_choices.is_empty() && (depth == 0 || op_choices.is_empty() || rng.below(3) == 0);
+        if use_var {
+            let (name, _) = var_choices[rng.below(var_choices.len())];
+            return Some(var(name));
+        }
+        if depth == 0 {
+            let constants: Vec<&&Operation> =
+                op_choices.iter().filter(|o| o.inputs.is_empty()).collect();
+            if constants.is_empty() {
+                return None;
+            }
+            return Some(app(&constants[rng.below(constants.len())].name, vec![]));
+        }
+        if op_choices.is_empty() {
+            return None;
+        }
+        let op = op_choices[rng.below(op_choices.len())];
+        let args: Option<Vec<Term>> = op
+            .inputs
+            .iter()
+            .map(|(_, s, _)| random_term(rng, ops, s.head(), vars, depth - 1))
+            .collect();
+        if let Some(args) = args {
+            return Some(app(&op.name, args));
+        }
+    }
+    None
+}
+
+/// `n` operations named `{prefix}{i}` over `sorts`, unary or of arity 0
+/// to 2.
+fn random_ops(
+    rng: &mut Rng,
+    prefix: &str,
+    sorts: &[String],
+    n: usize,
+    unary: bool,
+) -> Vec<Operation> {
+    (0..n)
+        .map(|i| {
+            let arity = if unary { 1 } else { rng.below(3) };
+            let inputs = (0..arity)
+                .map(|j| {
+                    let sort = sorts[rng.below(sorts.len())].as_str();
+                    (Arc::from(format!("p{j}")), SortExpr::from(sort))
+                })
+                .collect();
+            let output = sorts[rng.below(sorts.len())].as_str();
+            Operation::new(format!("{prefix}{i}"), inputs, output)
+        })
+        .collect()
+}
+
+/// Up to `n` equations over `ops`: between two terms in the variables `x`
+/// and `y`, or, for `paths`, between two paths from one variable.
+fn random_eqs(
+    rng: &mut Rng,
+    sorts: &[String],
+    ops: &[Operation],
+    n: usize,
+    paths: bool,
+) -> Vec<Equation> {
+    let mut out = Vec::new();
+    for _ in 0..40 {
+        if out.len() == n {
+            break;
+        }
+        let mut vars = vec![("x".to_owned(), sorts[rng.below(sorts.len())].clone())];
+        if !paths {
+            vars.push(("y".to_owned(), sorts[rng.below(sorts.len())].clone()));
+        }
+        let target = sorts[rng.below(sorts.len())].clone();
+        let (Some(lhs), Some(rhs)) = (
+            random_term(rng, ops, &target, &vars, 2),
+            random_term(rng, ops, &target, &vars, 2),
+        ) else {
+            continue;
+        };
+        if lhs == rhs
+            || (paths && (lhs.free_vars().len() != 1 || lhs.free_vars() != rhs.free_vars()))
+        {
+            continue;
+        }
+        out.push(Equation::new(format!("e{}", out.len()), lhs, rhs));
+    }
+    out
+}
+
+/// A domain, a codomain with one to three sorts, and a theory morphism
+/// between them, all drawn from `rng`; `None` when a theory does not
+/// typecheck or the drawn maps are not a theory morphism.
+fn random_case(rng: &mut Rng, unary: bool) -> Option<(Theory, Theory, TheoryMorphism)> {
+    let dsorts: Vec<String> = (0..=rng.below(2)).map(|i| format!("S{i}")).collect();
+    let csorts: Vec<String> = (0..=rng.below(if unary { 3 } else { 2 }))
+        .map(|i| format!("T{i}"))
+        .collect();
+    let nd = rng.below(3);
+    let dops = random_ops(rng, "d", &dsorts, nd, unary);
+    let nc = 1 + rng.below(if csorts.len() > 1 { 2 } else { 3 });
+    let cops = random_ops(rng, "c", &csorts, nc, unary);
+    let nde = rng.below(2);
+    let deqs = random_eqs(rng, &dsorts, &dops, nde, unary);
+    let nce = rng.below(3);
+    let ceqs = random_eqs(rng, &csorts, &cops, nce, unary);
+    let simple = |names: &[String]| names.iter().map(|s| Sort::simple(s.as_str())).collect();
+    let domain = Theory::new("D", simple(&dsorts), dops.clone(), deqs);
+    let codomain = Theory::new("C", simple(&csorts), cops.clone(), ceqs);
+    panproto_gat::typecheck_theory(&domain).ok()?;
+    panproto_gat::typecheck_theory(&codomain).ok()?;
+    let sorts: BTreeMap<String, String> = dsorts
+        .iter()
+        .map(|s| (s.clone(), csorts[rng.below(csorts.len())].clone()))
+        .collect();
+    let mut ops = std::collections::HashMap::new();
+    for d in &dops {
+        let inputs: Vec<&String> = d
+            .inputs
+            .iter()
+            .map(|(_, s, _)| &sorts[s.head().as_ref()])
+            .collect();
+        let output = &sorts[d.output.head().as_ref()];
+        let renames: Vec<&Operation> = cops
+            .iter()
+            .filter(|c| {
+                c.output.head().as_ref() == output.as_str()
+                    && c.inputs.len() == inputs.len()
+                    && c.inputs
+                        .iter()
+                        .zip(&inputs)
+                        .all(|((_, s, _), i)| s.head().as_ref() == i.as_str())
+            })
+            .collect();
+        let image = if !renames.is_empty() && rng.below(2) == 0 {
+            OpAssignment::op(renames[rng.below(renames.len())].name.as_ref())
+        } else {
+            let vars: Vec<(String, String)> = d
+                .inputs
+                .iter()
+                .zip(&inputs)
+                .map(|((n, _, _), s)| (n.to_string(), (*s).clone()))
+                .collect();
+            OpAssignment::Term(random_term(rng, &cops, output, &vars, 2)?)
+        };
+        ops.insert(Arc::clone(&d.name), image);
+    }
+    let morphism = TheoryMorphism::new(
+        "F",
+        "D",
+        "C",
+        sorts
+            .iter()
+            .map(|(a, b)| (Arc::from(a.as_str()), Arc::from(b.as_str())))
+            .collect(),
+        ops,
+    );
+    panproto_gat::check_morphism(&morphism, &domain, &codomain).ok()?;
+    Some((domain, codomain, morphism))
+}
+
+/// What a run of random cases did.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Tally {
+    /// Cases whose theories did not typecheck or whose maps were not a
+    /// theory morphism.
+    drawn_apart: usize,
+    /// Cases a construction refused within the small budget (an infinite
+    /// or large free model).
+    over_budget: usize,
+    /// Cases whose universal property was checked.
+    checked: usize,
+    /// Of those, the cases whose codomain has more than one sort.
+    multi_sorted: usize,
+    /// Pairs `(M, N)` compared across the checked cases.
+    pairs: usize,
+}
+
+/// Check the universal property of `Σ` (or `Π`, for `unary`) on every
+/// case drawn from the seeds.
+fn random_differential(unary: bool, seeds: std::ops::Range<u64>) -> Result<Tally, GatError> {
+    let budget = ModelBudget {
+        max_elements: 8,
+        max_assignments: 5_000,
+    };
+    let mut tally = Tally::default();
+    for seed in seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let Some((domain, codomain, f)) = random_case(&mut rng, unary) else {
+            tally.drawn_apart += 1;
+            continue;
+        };
+        let mut over_budget = false;
+        for sizes in size_assignments(&domain, 2) {
+            for m in all_models(&domain, &sizes) {
+                let m = production_model(&m, &domain);
+                let outcome = if unary {
+                    pi_model(&f, &domain, &codomain, &m, &budget).map(|_| ())
+                } else {
+                    sigma_model(&f, &domain, &codomain, &m, &budget).map(|_| ())
+                };
+                match outcome {
+                    Ok(()) => {}
+                    Err(GatError::ModelBudgetExhausted { .. }) => over_budget = true,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if over_budget {
+            tally.over_budget += 1;
+            continue;
+        }
+        tally.checked += 1;
+        tally.multi_sorted += usize::from(codomain.sorts.len() > 1);
+        tally.pairs += if unary {
+            check_pi(&f, &domain, &codomain, 2)?
+        } else {
+            check_sigma(&f, &domain, &codomain, 2)?
+        };
+    }
+    Ok(tally)
+}
+
+/// `Σ` along random theory morphisms between random theories of arity at
+/// most two, codomains of one or two sorts. The tally is pinned, so a
+/// change in what is drawn, refused or checked is seen.
+#[test]
+fn sigma_along_random_morphisms_is_left_adjoint() -> Result<(), GatError> {
+    let tally = random_differential(false, 1..201)?;
+    assert_eq!(
+        tally,
+        Tally {
+            drawn_apart: 152,
+            over_budget: 27,
+            checked: 21,
+            multi_sorted: 15,
+            pairs: 14_815,
+        }
+    );
+    Ok(())
+}
+
+/// `Π` along random theory morphisms between random unary theories,
+/// codomains of one to three sorts, the tally pinned.
+#[test]
+fn pi_along_random_morphisms_is_right_adjoint() -> Result<(), GatError> {
+    let tally = random_differential(true, 1..601)?;
+    assert_eq!(
+        tally,
+        Tally {
+            drawn_apart: 90,
+            over_budget: 247,
+            checked: 263,
+            multi_sorted: 228,
+            pairs: 57_185,
+        }
+    );
+    Ok(())
+}
