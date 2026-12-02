@@ -2,6 +2,14 @@
 
 Release 0.78 makes a committed data set record the protocol its records are records under. The protocol was looked up by name in the commit the data was read at, so redefining a name, merging, amending or replaying commits could change what committed data meant or make it unreadable. [Committed data](../explanation/semantics/pushouts-and-merge.md#committed-data) and [Protocol environments](../explanation/semantics/pushouts-and-merge.md#protocol-environments) give the model. The [changelog](https://github.com/panproto/panproto/blob/main/CHANGELOG.md) lists every change.
 
+## Lens complements in 0.78.1
+
+Run `get` again on the original source with 0.78.1 before putting a view whose complement came from an earlier version. Use the new complement with the edited view. This records the original values of fields that a rewrite changes or leaves hidden on a child.
+
+Tree put and graph put check that the source they return produces the requested view. The JSON route checks this after reading the returned source under its schema. Returning the original source from an unedited JSON view also requires that writing and rereading both the source and its view preserve them. For instance, JSON has one key where a tree can hold a value on a child and a different value on its parent under that key.
+
+The changelog lists the changes to lens put. The lens laws state the conditions for each route. [0.78.1 changelog](https://github.com/panproto/panproto/blob/v0.78.1/CHANGELOG.md#0781---2026-12-01) · [Lens laws](../correctness/lenses.md#L-lenses-5)
+
 ## Repositories
 
 Do not use a repository 0.78 has written to with an earlier release. Each data set has a further field, and a commit's environment is an object kind that earlier releases do not know, so they cannot read its data or collect its garbage: both fail with a decoding error and change nothing. They still read its commits and schemas, and still commit schemas to it, and such a commit records no environment.
