@@ -226,3 +226,35 @@ fn a_counter_model_search_is_decided_in_bounded_memory() {
         "{result:?}"
     );
 }
+
+/// A singleton codomain forces every cell of each wide operation to the
+/// same value. Those operations need no stored cells, even over a
+/// two-element argument sort.
+#[test]
+fn singleton_result_operations_do_not_allocate_tables() {
+    bounded();
+    let f = |t: Term| Term::app("f", vec![t]);
+    let s = |t: Term| Term::app("s", vec![t]);
+    let mut ops = vec![
+        Operation::nullary("c", "A"),
+        Operation::unary("s", "x", "A", "A"),
+        Operation::unary("f", "x", "A", "A"),
+    ];
+    let mut laws = vec![Equation::new("shift", f(x()), f(s(x())))];
+    for operator in 0..20 {
+        let name = format!("wide{operator}");
+        let args = (0..20)
+            .map(|param| (Arc::from(format!("a{param}")), "A".into()))
+            .collect();
+        ops.push(Operation::new(name.as_str(), args, "B"));
+        let side = Term::app(name.as_str(), vec![x(); 20]);
+        laws.push(Equation::new(format!("law{operator}"), side.clone(), side));
+    }
+    let theory = Theory::new("T", vec![Sort::simple("B"), Sort::simple("A")], ops, laws);
+    let lhs = f(Term::constant("c"));
+    let rhs = s(lhs.clone());
+    assert_eq!(
+        panproto_gat::decide_equation(&lhs, &rhs, &theory, 0),
+        panproto_gat::Derivability::NotDerivable
+    );
+}
