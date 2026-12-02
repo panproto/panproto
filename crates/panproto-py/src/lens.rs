@@ -481,6 +481,71 @@ impl PyProtolensChain {
         Self::from_stages(stages)
     }
 
+    /// The lens the chain's stages instantiate at `schema`, the path joined
+    /// into one lens. Adjacent stages without value-level field transforms
+    /// are one sequence of schema steps and are instantiated as one chain;
+    /// a stage with field transforms is instantiated alone, so no transform
+    /// moves across another stage's steps. Each is instantiated against the
+    /// target schema of the one before.
+    ///
+    /// # Errors
+    ///
+    /// The reason, when a run does not instantiate, its restriction plan
+    /// does not compile, or the path has more than one normal-form group,
+    /// which no single lens can hold.
+    pub(crate) fn instantiate_at(
+        &self,
+        schema: &panproto_core::schema::Schema,
+        protocol: &panproto_core::schema::Protocol,
+    ) -> Result<Lens, String> {
+        let none = HashMap::new();
+        let mut runs: Vec<(lens::ProtolensChain, &HashMap<Name, Vec<FieldTransform>>)> = Vec::new();
+        let mut pending = Vec::new();
+        for stage in self.stages.iter() {
+            if stage.field_transforms.is_empty() {
+                pending.extend(stage.chain.steps.iter().cloned());
+                continue;
+            }
+            if !pending.is_empty() {
+                runs.push((
+                    lens::ProtolensChain::new(std::mem::take(&mut pending)),
+                    &none,
+                ));
+            }
+            runs.push((stage.chain.clone(), &stage.field_transforms));
+        }
+        if !pending.is_empty() {
+            runs.push((lens::ProtolensChain::new(pending), &none));
+        }
+        let mut lens_path: Option<LensPath> = None;
+        for (chain, field_transforms) in runs {
+            let running_schema = lens_path.as_ref().map_or(schema, LensPath::tgt_schema);
+            let mut stage_lens = chain
+                .instantiate(running_schema, protocol)
+                .map_err(|e| e.to_string())?;
+            extend_field_transforms(&mut stage_lens.compiled.field_transforms, field_transforms);
+            RestrictPlan::compile_with_protocols(
+                &stage_lens.src_schema,
+                &stage_lens.tgt_schema,
+                &stage_lens.compiled,
+                BoundaryProtocols {
+                    src: protocol,
+                    tgt: protocol,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let stage_path = LensPath::single(stage_lens);
+            lens_path = Some(match lens_path {
+                Some(accumulated) => accumulated.then(&stage_path).map_err(|e| e.to_string())?,
+                None => stage_path,
+            });
+        }
+        lens_path
+            .unwrap_or_else(|| LensPath::identity(schema))
+            .into_single()
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
         let mut steps = Vec::new();
         let mut field_transforms = HashMap::new();
@@ -643,8 +708,8 @@ impl PyProtolensChain {
     /// Instantiate against a concrete schema to produce a ``Lens``.
     ///
     /// The stages are instantiated in order, each against the target
-    /// schema of the one before, and the resulting path is returned as one
-    /// lens.
+    /// schema of the one before (adjacent stages without field transforms
+    /// as one), and the resulting path is returned as one lens.
     ///
     /// Raises
     /// ------
@@ -652,44 +717,8 @@ impl PyProtolensChain {
     ///     If a stage does not instantiate, or the path has more than one
     ///     normal-form group, which no single ``Lens`` can hold.
     fn instantiate(&self, schema: &PySchema, protocol: &PyProtocol) -> PyResult<PyLens> {
-        let mut lens_path: Option<LensPath> = None;
-        for stage in self.stages.iter() {
-            let running_schema = lens_path
-                .as_ref()
-                .map_or_else(|| schema.inner.as_ref(), LensPath::tgt_schema);
-            let mut stage_lens = stage
-                .chain
-                .instantiate(running_schema, &protocol.inner)
-                .map_err(|e| {
-                    crate::error::LensError::new_err(format!("instantiate failed: {e}"))
-                })?;
-            extend_field_transforms(
-                &mut stage_lens.compiled.field_transforms,
-                &stage.field_transforms,
-            );
-            RestrictPlan::compile_with_protocols(
-                &stage_lens.src_schema,
-                &stage_lens.tgt_schema,
-                &stage_lens.compiled,
-                BoundaryProtocols {
-                    src: &protocol.inner,
-                    tgt: &protocol.inner,
-                },
-            )
-            .map_err(|error| {
-                crate::error::LensError::new_err(format!("instantiate failed: {error}"))
-            })?;
-            let stage_path = LensPath::single(stage_lens);
-            lens_path = Some(match lens_path {
-                Some(accumulated) => accumulated.then(&stage_path).map_err(|e| {
-                    crate::error::LensError::new_err(format!("instantiate failed: {e}"))
-                })?,
-                None => stage_path,
-            });
-        }
-        let lens_obj = lens_path
-            .unwrap_or_else(|| LensPath::identity(&schema.inner))
-            .into_single()
+        let lens_obj = self
+            .instantiate_at(&schema.inner, &protocol.inner)
             .map_err(|e| crate::error::LensError::new_err(format!("instantiate failed: {e}")))?;
         Ok(PyLens {
             inner: Arc::new(lens_obj),

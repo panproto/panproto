@@ -2,16 +2,16 @@
 //! schemas: lifting along a theory morphism, applying to a fleet of
 //! schemas, and deriving a chain from a schema diff.
 //!
-//! Thin wrappers over [`panproto_core::lens::lift_chain`],
-//! [`panproto_core::lens::apply_to_fleet`] and
-//! [`panproto_core::lens::diff_to_protolens`].
+//! Wrappers over [`panproto_core::lens::lift_chain`] and
+//! [`panproto_core::lens::diff_to_protolens`]; fleet application reads
+//! each schema's applicability from the chain and instantiates it with
+//! the chain's stages, as ``ProtolensChain.instantiate`` does.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
 
-use panproto_core::gat::Name;
 use panproto_core::lens::{self, DiffSpec, KindChange};
 
 use crate::error::LensError;
@@ -73,8 +73,10 @@ impl PyFleetResult {
 /// Apply a protolens chain to every schema of a fleet.
 ///
 /// Each schema whose every step applies (checked at the schema its
-/// predecessor produces) gets the lens the chain instantiates there; the
-/// others are reported with the failing step's reasons.
+/// predecessor produces) gets the lens the chain instantiates there, as
+/// ``ProtolensChain.instantiate`` builds it, value-level field transforms
+/// included; the others are reported with the failing step's reasons, or
+/// the reason the chain did not instantiate.
 #[pyfunction]
 pub fn apply_to_fleet(
     py: Python<'_>,
@@ -82,29 +84,31 @@ pub fn apply_to_fleet(
     schemas: BTreeMap<String, PySchema>,
     protocol: &PyProtocol,
 ) -> PyResult<PyFleetResult> {
-    let fleet: Vec<(Name, panproto_core::schema::Schema)> = schemas
-        .into_iter()
-        .map(|(name, schema)| (Name::from(name.as_str()), schema.inner.as_ref().clone()))
-        .collect();
-    let result = lens::apply_to_fleet(&chain.inner, &fleet, &protocol.inner);
-    let applied = result
-        .applied
-        .into_iter()
-        .map(|(name, lens)| {
-            Py::new(
-                py,
-                PyLens {
-                    inner: Arc::new(lens),
-                },
-            )
-            .map(|l| (name.to_string(), l))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let skipped = result
-        .skipped
-        .into_iter()
-        .map(|(name, reasons)| (name.to_string(), reasons))
-        .collect();
+    let mut applied = Vec::new();
+    let mut skipped = BTreeMap::new();
+    for (name, schema) in schemas {
+        if let Err(reasons) = chain
+            .inner
+            .check_applicability_with(&schema.inner, &protocol.inner)
+        {
+            skipped.insert(name, reasons);
+            continue;
+        }
+        match chain.instantiate_at(&schema.inner, &protocol.inner) {
+            Ok(lens) => applied.push((
+                name,
+                Py::new(
+                    py,
+                    PyLens {
+                        inner: Arc::new(lens),
+                    },
+                )?,
+            )),
+            Err(e) => {
+                skipped.insert(name, vec![format!("instantiation failed: {e}")]);
+            }
+        }
+    }
     Ok(PyFleetResult { applied, skipped })
 }
 
