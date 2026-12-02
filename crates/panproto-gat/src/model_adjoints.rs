@@ -229,7 +229,8 @@ pub fn sigma_model(
 ///   `budget.max_elements` homomorphisms.
 /// - [`GatError::MissingSortMapping`], [`GatError::MissingOpMapping`],
 ///   [`GatError::OpNotFound`], or [`GatError::ModelError`] as for
-///   [`sigma_model`].
+///   [`sigma_model`], including an operation of `model` that returns a
+///   value outside a carrier.
 pub fn pi_model(
     morphism: &TheoryMorphism,
     domain: &Theory,
@@ -243,6 +244,7 @@ pub fn pi_model(
     require_unary(domain, CONSTRUCTION)?;
     require_unary(codomain, CONSTRUCTION)?;
     let images = MorphismImages::new(morphism, domain, codomain, CONSTRUCTION)?;
+    require_closed_unary(model, domain)?;
 
     // The free model on one generator at each codomain sort.
     let mut free: Vec<(Arc<str>, Algebra<'_>, usize)> = Vec::with_capacity(codomain.sorts.len());
@@ -327,6 +329,26 @@ pub fn pi_model(
 }
 
 // ─── requirements ──────────────────────────────────────────────────
+
+/// Refuse a model of a theory of unary operations in which an operation
+/// sends an element of its input carrier outside its output carrier.
+fn require_closed_unary(model: &Model, domain: &Theory) -> Result<(), GatError> {
+    for op in &domain.ops {
+        let input = carrier(model, op.inputs[0].1.head())?;
+        let output = carrier(model, op.output.head())?;
+        for value in input {
+            let result = model.eval(&op.name, std::slice::from_ref(value))?;
+            if !output.contains(&result) {
+                return Err(GatError::ModelError(format!(
+                    "operation '{}' returned {result:?}, which is not in the carrier of '{}'",
+                    op.name,
+                    op.output.head()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Refuse a theory whose sorts have parameters or whose equations use
 /// `case`, `let`, or holes.
