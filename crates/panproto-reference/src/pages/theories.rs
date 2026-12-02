@@ -3298,10 +3298,10 @@ pub mod theory {
                 *steps -= 1;
                 let carrier: BTreeMap<&Name, usize> =
                     signature.sorts.iter().zip(sizes.iter().copied()).collect();
-                let Some((table, open)) = empty_table(&signature, &carrier) else {
+                let Some(open) = open_cells(&signature, &carrier) else {
                     continue;
                 };
-                match fill(&signature, &carrier, &goal, table, &open, steps) {
+                match fill(&signature, &carrier, &goal, &open, steps) {
                     Some(true) => return true,
                     Some(false) => {}
                     None => return false,
@@ -3311,24 +3311,42 @@ pub mod theory {
         false
     }
 
-    /// Every size assignment of `count` sorts, each 1 to
-    /// `COUNTER_MODEL_ELEMENTS`, totalling `total`, lexicographically.
-    fn sizes_with_total(count: usize, total: usize) -> Vec<Vec<usize>> {
-        if count == 0 {
-            return if total == 0 {
-                vec![Vec::new()]
-            } else {
-                Vec::new()
-            };
-        }
-        let mut out = Vec::new();
-        for first in 1..=COUNTER_MODEL_ELEMENTS.min(total) {
-            for mut rest in sizes_with_total(count - 1, total - first) {
-                rest.insert(0, first);
-                out.push(rest);
+    /// The size assignments of `count` sorts, each 1 to
+    /// `COUNTER_MODEL_ELEMENTS`, totalling `total`, in lexicographic order.
+    /// Keep only the current assignment so the search can stop at its
+    /// step bound even when there are many sorts.
+    fn sizes_with_total(count: usize, total: usize) -> impl Iterator<Item = Vec<usize>> {
+        fn smallest(sizes: &mut [usize], mut total: usize) {
+            let count = sizes.len();
+            for (i, size) in sizes.iter_mut().enumerate() {
+                let suffix_capacity = (count - i - 1) * COUNTER_MODEL_ELEMENTS;
+                *size = total.saturating_sub(suffix_capacity).max(1);
+                total -= *size;
             }
         }
-        out
+
+        let mut next = (count..=count * COUNTER_MODEL_ELEMENTS)
+            .contains(&total)
+            .then(|| {
+                let mut sizes = vec![1; count];
+                smallest(&mut sizes, total);
+                sizes
+            });
+        std::iter::from_fn(move || {
+            let sizes = next.take()?;
+            let mut suffix_total = 0;
+            for (i, &size) in sizes.iter().enumerate().rev() {
+                if size < COUNTER_MODEL_ELEMENTS && suffix_total > count - i - 1 {
+                    let mut following = sizes.clone();
+                    following[i] += 1;
+                    smallest(&mut following[i + 1..], suffix_total - 1);
+                    next = Some(following);
+                    break;
+                }
+                suffix_total += size;
+            }
+            Some(sizes)
+        })
     }
 
     /// The operations a law or the goal mentions, the sorts of their
@@ -3472,44 +3490,45 @@ pub mod theory {
         Some((lhs.clone(), rhs.clone(), variables))
     }
 
-    /// The table with every cell whose output carrier has one element
-    /// filled with 0, and the other cells in search order: operations by
-    /// name, argument tuples lexicographically. `None` when the open
-    /// cells outnumber `COUNTER_MODEL_STEPS`.
-    fn empty_table(
+    /// The undecided cells in search order:
+    /// operations by name, argument tuples lexicographically. An operation
+    /// into a singleton has a single possible output, represented without
+    /// a table. `None` when the open cells outnumber `COUNTER_MODEL_STEPS`.
+    fn open_cells(
         signature: &FiniteSignature,
         carrier: &BTreeMap<&Name, usize>,
-    ) -> Option<(Table, Vec<OpenCell>)> {
-        let mut table = Table::new();
+    ) -> Option<Vec<OpenCell>> {
         let mut open = Vec::new();
         for (name, (inputs, output)) in &signature.operations {
+            let results = carrier[output];
+            if results == 1 {
+                continue;
+            }
+            let room = COUNTER_MODEL_STEPS - open.len();
             let mut tuples: Vec<Vec<usize>> = vec![Vec::new()];
             for input in inputs {
-                let mut grown = Vec::new();
+                let size = carrier[input];
+                let count = tuples.len().checked_mul(size).filter(|&n| n <= room)?;
+                let mut grown = Vec::with_capacity(count);
                 for tuple in &tuples {
-                    for element in 0..carrier[input] {
+                    for element in 0..size {
                         let mut tuple = tuple.clone();
                         tuple.push(element);
                         grown.push(tuple);
                     }
                 }
-                if grown.len() > COUNTER_MODEL_STEPS {
-                    return None;
-                }
                 tuples = grown;
             }
-            for tuple in tuples {
-                if carrier[output] == 1 {
-                    table.entry(name.clone()).or_default().insert(tuple, 0);
-                } else {
-                    open.push((name.clone(), tuple, carrier[output]));
-                }
-            }
-            if open.len() > COUNTER_MODEL_STEPS {
+            if tuples.len() > room {
                 return None;
             }
+            open.extend(
+                tuples
+                    .into_iter()
+                    .map(|tuple| (name.clone(), tuple, results)),
+            );
         }
-        Some((table, open))
+        Some(open)
     }
 
     /// Fill `open` depth first: `Some(true)` when a complete table
@@ -3520,15 +3539,15 @@ pub mod theory {
         signature: &FiniteSignature,
         carrier: &BTreeMap<&Name, usize>,
         goal: &(Term, Term, BTreeMap<Name, Name>),
-        mut table: Table,
         open: &[OpenCell],
         steps: &mut usize,
     ) -> Option<bool> {
+        let mut table = Table::new();
         let mut chosen: Vec<usize> = Vec::new();
         loop {
             let mut abandoned = false;
             for law in &signature.laws {
-                if finitely_broken(law, &table, carrier, steps)? {
+                if finitely_broken(law, signature, &table, carrier, steps)? {
                     abandoned = true;
                     break;
                 }
@@ -3543,7 +3562,7 @@ pub mod theory {
                     chosen.push(0);
                     continue;
                 }
-                if finitely_broken(goal, &table, carrier, steps)? {
+                if finitely_broken(goal, signature, &table, carrier, steps)? {
                     return Some(true);
                 }
             }
@@ -3575,17 +3594,28 @@ pub mod theory {
     /// steps run out.
     fn finitely_broken(
         (lhs, rhs, variables): &(Term, Term, BTreeMap<Name, Name>),
+        signature: &FiniteSignature,
         table: &Table,
         carrier: &BTreeMap<&Name, usize>,
         steps: &mut usize,
     ) -> Option<bool> {
-        fn value(term: &Term, table: &Table, elements: &BTreeMap<Name, usize>) -> Option<usize> {
+        fn value(
+            term: &Term,
+            signature: &FiniteSignature,
+            table: &Table,
+            carrier: &BTreeMap<&Name, usize>,
+            elements: &BTreeMap<Name, usize>,
+        ) -> Option<usize> {
             match term {
                 Term::Var(x) => elements.get(x).copied(),
                 Term::App(operation, arguments) => {
+                    let (_, output) = signature.operations.get(operation)?;
+                    if carrier[output] == 1 {
+                        return Some(0);
+                    }
                     let arguments = arguments
                         .iter()
-                        .map(|a| value(a, table, elements))
+                        .map(|a| value(a, signature, table, carrier, elements))
                         .collect::<Option<Vec<usize>>>()?;
                     table.get(operation)?.get(&arguments).copied()
                 }
@@ -3608,8 +3638,10 @@ pub mod theory {
                 return Some(false);
             }
             *steps = steps.checked_sub(1)?;
-            if let (Some(l), Some(r)) = (value(lhs, table, &elements), value(rhs, table, &elements))
-                && l != r
+            if let (Some(l), Some(r)) = (
+                value(lhs, signature, table, carrier, &elements),
+                value(rhs, signature, table, carrier, &elements),
+            ) && l != r
             {
                 return Some(true);
             }

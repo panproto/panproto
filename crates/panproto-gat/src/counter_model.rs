@@ -22,7 +22,7 @@
 //! For each it fills the operations' tables depth first: the operations by
 //! name, each one's cells by input tuple (the first input most
 //! significant), each cell's values in increasing order, a cell whose
-//! output carrier has one element filled at once. It abandons a partial
+//! output carrier has one element represented by the constant 0. It abandons a partial
 //! table as soon as a law fails under some assignment of elements to its
 //! variables (both sides having values, and different ones; the
 //! assignments taken in order with the first variable by name changing
@@ -388,23 +388,21 @@ struct Model<'s> {
 }
 
 impl<'s> Model<'s> {
-    /// The empty tables under `sizes`, or `None` when an operation has
-    /// more input tuples than [`COUNTER_MODEL_STEPS`], too many to fill
-    /// within the steps.
+    /// The empty tables under `sizes`, or `None` when the total number of
+    /// undecided cells exceeds [`COUNTER_MODEL_STEPS`]. An operation into
+    /// a singleton has one possible result for every tuple, so it has
+    /// no cells to store.
     fn new(signature: &Signature, sizes: &'s [usize]) -> Option<Self> {
         let mut tables = Vec::with_capacity(signature.symbols.len());
         let mut open = Vec::new();
         for (index, symbol) in signature.symbols.iter().enumerate() {
-            let count = cells(symbol, sizes).filter(|&n| n <= COUNTER_MODEL_STEPS)?;
             if sizes[symbol.output] == 1 {
-                tables.push(vec![Some(0); count]);
-            } else {
-                tables.push(vec![None; count]);
-                open.extend((0..count).map(|cell| (index, cell)));
-                if open.len() > COUNTER_MODEL_STEPS {
-                    return None;
-                }
+                tables.push(Vec::new());
+                continue;
             }
+            let count = cells(symbol, sizes).filter(|&n| n <= COUNTER_MODEL_STEPS - open.len())?;
+            tables.push(vec![None; count]);
+            open.extend((0..count).map(|cell| (index, cell)));
         }
         Some(Self {
             sizes,
@@ -507,8 +505,12 @@ impl<'s> Model<'s> {
         match expr {
             Expr::Var(position) => values.get(*position).copied(),
             Expr::App(symbol, args) => {
+                let declaration = &signature.symbols[*symbol];
+                if self.sizes[declaration.output] == 1 {
+                    return Some(0);
+                }
                 let mut cell = 0;
-                for (arg, &sort) in args.iter().zip(&signature.symbols[*symbol].inputs) {
+                for (arg, &sort) in args.iter().zip(&declaration.inputs) {
                     cell = cell * self.sizes[sort] + self.eval(signature, arg, values)?;
                 }
                 *self.tables[*symbol].get(cell)?
