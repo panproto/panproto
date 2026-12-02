@@ -1133,23 +1133,80 @@ fn model_err(py: Python<'_>, context: &str, e: &gat::GatError) -> PyErr {
 ///     The domain (source) theory.
 /// codomain : Theory
 ///     The codomain (target) theory.
+/// budget : int
+///     How many distinct terms the decision of each equation image may add
+///     to those of the image (see `decide_equation`); by default
+///     ``EQUATION_DECISION_BUDGET``.
 ///
 /// Raises
 /// ------
 /// `MorphismError`
-///     Naming the first violation: ``kind`` is the failure (for instance
-///     ``"equation_not_preserved"`` or ``"equation_preservation_unknown"``)
-///     and ``detail`` its fields.
+///     Naming the first violation: ``kind`` is the failure and ``detail``
+///     its fields. An equation image the codomain does not entail is
+///     ``"equation_not_preserved"``; one whose entailment the bounded
+///     decision leaves open is ``"equation_preservation_unknown"``, so the
+///     call returns only when every equation is shown preserved.
 #[pyfunction]
+#[pyo3(signature = (morphism, domain, codomain, budget=gat::EQUATION_DECISION_BUDGET))]
 pub fn check_morphism(
     py: Python<'_>,
     morphism: &Bound<'_, PyAny>,
     domain: &PyTheory,
     codomain: &PyTheory,
+    budget: usize,
 ) -> PyResult<()> {
     let morph = extract_morphism(morphism)?;
-    gat::check_morphism(&morph, &domain.inner, &codomain.inner)
+    gat::check_morphism_within(&morph, &domain.inner, &codomain.inner, budget)
         .map_err(|e| morphism_err(py, "morphism check failed", &e))
+}
+
+/// Decide whether a theory entails an equation, its variables
+/// universally quantified, by a search bounded in memory and time.
+///
+/// Parameters
+/// ----------
+/// theory : Theory
+///     The theory whose equations and directed equations are the laws.
+/// lhs : str
+///     The left side, in the theory-DSL term syntax.
+/// rhs : str
+///     The right side, in the theory-DSL term syntax.
+/// budget : int
+///     How many distinct terms the search may add to those of the two
+///     sides; by default ``EQUATION_DECISION_BUDGET``.
+///
+/// Returns
+/// -------
+/// str
+///     ``"derivable"`` when the laws derive the equation;
+///     ``"not_derivable"`` when the search shows the theory does not
+///     entail it (it saturated without joining the sides, or found a
+///     finite model of the theory, every carrier of at most 3 elements,
+///     in which they differ); ``"unknown"`` when it cannot
+///     tell within the budget, which says nothing about whether the
+///     equation holds.
+///
+/// Raises
+/// ------
+/// `GatError`
+///     When a side does not parse.
+#[pyfunction]
+#[pyo3(signature = (theory, lhs, rhs, budget=gat::EQUATION_DECISION_BUDGET))]
+pub fn decide_equation(
+    theory: &PyTheory,
+    lhs: &str,
+    rhs: &str,
+    budget: usize,
+) -> PyResult<&'static str> {
+    let lhs = crate::hom::parse_gat_term(lhs, "decide_equation lhs")?;
+    let rhs = crate::hom::parse_gat_term(rhs, "decide_equation rhs")?;
+    Ok(
+        match gat::decide_equation(&lhs, &rhs, &theory.inner, budget) {
+            gat::Derivability::Derivable => "derivable",
+            gat::Derivability::NotDerivable => "not_derivable",
+            gat::Derivability::Unknown => "unknown",
+        },
+    )
 }
 
 /// A witness that two terms are equal, with how the equality was
@@ -1834,6 +1891,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     parent.add_function(wrap_pyfunction!(create_theory, parent)?)?;
     parent.add_function(wrap_pyfunction!(colimit_theories, parent)?)?;
     parent.add_function(wrap_pyfunction!(check_morphism, parent)?)?;
+    parent.add_function(wrap_pyfunction!(decide_equation, parent)?)?;
+    parent.add("EQUATION_DECISION_BUDGET", gat::EQUATION_DECISION_BUDGET)?;
     parent.add_function(wrap_pyfunction!(migrate_model, parent)?)?;
     parent.add_function(wrap_pyfunction!(free_model, parent)?)?;
     parent.add_function(wrap_pyfunction!(check_model, parent)?)?;

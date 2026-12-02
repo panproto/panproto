@@ -29,7 +29,9 @@ pub mod check_status;
 mod colimit;
 pub mod compose;
 pub mod composition;
+mod counter_model;
 mod enrichment;
+mod entailment;
 mod eq;
 mod error;
 mod factorize;
@@ -67,10 +69,12 @@ pub use compose::{
 pub use composition::{CompositionSpec, CompositionStep, RecipeEdge, RecipeOpImage, recompose};
 pub use factorize::{Factorization, factorize, validate_factorization};
 
+pub use counter_model::{COUNTER_MODEL_ELEMENTS, COUNTER_MODEL_STEPS};
 pub use enrichment::{
     Adjacency, EnrichmentKind, LayoutPolicySpec, LayoutRole, LayoutSpec, RuleLayout,
     is_interstitial_text_sort, is_layout_sort,
 };
+pub use entailment::{Derivability, decide_equation};
 pub use eq::{
     CaseBranch, DirectedEquation, Equation, Term, alpha_equivalent, alpha_equivalent_equation,
     compose_subst, match_pattern, normalize, normalize_with_status, normalize_with_witness,
@@ -80,7 +84,10 @@ pub use free_model::{FreeModelConfig, FreeModelResult, free_model};
 pub use ident::{Ident, Name, NameSite, ScopeTag, SiteRename};
 pub use model::{Model, ModelValue, migrate_model, reduct_model};
 pub use model_adjoints::{ModelBudget, SigmaResult, pi_model, sigma_model};
-pub use morphism::{OpAssignment, TheoryMorphism, check_morphism, check_morphism_with_witnesses};
+pub use morphism::{
+    EQUATION_DECISION_BUDGET, OpAssignment, TheoryMorphism, check_morphism,
+    check_morphism_with_witnesses, check_morphism_within,
+};
 pub use nat_transform::{
     NaturalTransformation, check_interchange, check_natural_transformation, horizontal_compose,
     vertical_compose,

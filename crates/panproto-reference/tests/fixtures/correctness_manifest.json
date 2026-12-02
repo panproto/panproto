@@ -1806,6 +1806,12 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_theories",
+              "test": "equation_decisions_agree_with_the_reference_on_random_laws"
             }
           ]
         },

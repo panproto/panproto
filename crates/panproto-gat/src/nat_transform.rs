@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::eq::{Term, normalize_with_status};
+use crate::entailment::{Derivability, decide_equation};
+use crate::eq::Term;
 use crate::error::GatError;
 use crate::morphism::{OpAssignment, TheoryMorphism, equal_in_context};
 use crate::theory::Theory;
 
-/// Step budget for normalizing the two sides of a naturality square before
-/// comparison. A comparison that exhausts this budget is reported as
-/// [`GatError::RewriteBudgetExhausted`] rather than a spurious violation.
+/// The budget [`decide_equation`] gets for one naturality square. A square
+/// it leaves undecided is reported as [`GatError::RewriteBudgetExhausted`]
+/// rather than a spurious violation.
 const NAT_STEP_LIMIT: usize = 1000;
 
 /// A natural transformation between two theory morphisms F, G: T1 -> T2.
@@ -133,76 +134,27 @@ pub fn check_natural_transformation(
         }
         let rhs = Term::app(g_op, rhs_args);
 
-        // Normalize both sides with respect to the codomain's full equational
-        // theory (directed equations plus undirected equations applied
-        // bidirectionally) before comparison.
-        let all_rules = full_rewrite_rules(codomain);
-        let (lhs_norm, lhs_exhausted) = normalize_with_status(&lhs, &all_rules, NAT_STEP_LIMIT);
-        let (rhs_norm, rhs_exhausted) = normalize_with_status(&rhs, &all_rules, NAT_STEP_LIMIT);
-
         // The two sides share the variables x0, ..., xn-1, so they are
-        // compared with those variables held fixed.
-        if !equal_in_context(&lhs_norm, &rhs_norm) {
-            // A truncated normalization cannot decide the naturality square:
-            // report budget exhaustion rather than a spurious violation.
-            if lhs_exhausted || rhs_exhausted {
+        // decided with those variables held fixed, read as constants.
+        match decide_equation(&lhs, &rhs, codomain, NAT_STEP_LIMIT) {
+            Derivability::Derivable => {}
+            Derivability::Unknown => {
                 return Err(GatError::RewriteBudgetExhausted {
                     context: format!("naturality square of `{}`", op.name),
                     limit: NAT_STEP_LIMIT,
                 });
             }
-            return Err(GatError::NaturalityViolation {
-                op: op.name.to_string(),
-                lhs: format!("{lhs_norm:?}"),
-                rhs: format!("{rhs_norm:?}"),
-            });
+            Derivability::NotDerivable => {
+                return Err(GatError::NaturalityViolation {
+                    op: op.name.to_string(),
+                    lhs: format!("{lhs:?}"),
+                    rhs: format!("{rhs:?}"),
+                });
+            }
         }
     }
 
     Ok(())
-}
-
-/// Build a combined set of rewrite rules from a theory's directed equations
-/// and its undirected equations (applied bidirectionally).
-///
-/// Undirected equations `lhs = rhs` produce two rewrite rules: `lhs -> rhs`
-/// and `rhs -> lhs`. This is sound (both directions preserve the equational
-/// theory) but not complete (some equivalences require multi-step reasoning
-/// that innermost rewriting cannot reach). The naturality check normalizes
-/// both sides and compares, which catches the common cases.
-pub fn full_rewrite_rules(theory: &Theory) -> Vec<crate::eq::DirectedEquation> {
-    use crate::eq::DirectedEquation;
-    use crate::sort::CoercionClass;
-
-    let mut rules: Vec<DirectedEquation> = theory.directed_eqs.clone();
-
-    // Convert undirected equations to bidirectional rewrite rules.
-    for eq in &theory.eqs {
-        // Forward: lhs -> rhs
-        rules.push(DirectedEquation {
-            name: Arc::from(format!("{}_fwd", eq.name)),
-            lhs: eq.lhs.clone(),
-            rhs: eq.rhs.clone(),
-            impl_term: panproto_expr::Expr::Var("__id__".into()),
-            inverse: None,
-            source_kind: None,
-            target_kind: None,
-            coercion_class: CoercionClass::Iso,
-        });
-        // Backward: rhs -> lhs
-        rules.push(DirectedEquation {
-            name: Arc::from(format!("{}_bwd", eq.name)),
-            lhs: eq.rhs.clone(),
-            rhs: eq.lhs.clone(),
-            impl_term: panproto_expr::Expr::Var("__id__".into()),
-            inverse: None,
-            source_kind: None,
-            target_kind: None,
-            coercion_class: CoercionClass::Iso,
-        });
-    }
-
-    rules
 }
 
 /// Recursively validate that all operations used in a term exist in the codomain theory.
@@ -556,32 +508,42 @@ mod tests {
     fn naturality_budget_exhaustion_reported() {
         // Domain has f: A -> B.
         let theory = two_sort_theory();
-        // Codomain adds a looping bidirectional equation `bad = bad2`, which
-        // full_rewrite_rules turns into bad -> bad2 and bad2 -> bad; normalizing
-        // either constant cycles forever and exhausts the step budget.
+        // Codomain adds `shift : f(y) = f(s(y))`, which grows a new class
+        // `s(t)` under every `f(t)`, round after round, so deciding the
+        // square outgrows the budget, and `period : f(y) = t^9(f(y))`.
+        let t = |n: usize, term: Term| (0..n).fold(term, |term, _| Term::app("t", vec![term]));
         let codomain = Theory::new(
             "T",
             vec![Sort::simple("A"), Sort::simple("B")],
             vec![
                 Operation::unary("f", "x", "A", "B"),
-                Operation::nullary("bad", "B"),
-                Operation::nullary("bad2", "B"),
+                Operation::unary("s", "x", "A", "A"),
+                Operation::unary("t", "x", "B", "B"),
             ],
-            vec![crate::eq::Equation::new(
-                "swap",
-                Term::constant("bad"),
-                Term::constant("bad2"),
-            )],
+            vec![
+                crate::eq::Equation::new(
+                    "shift",
+                    Term::app("f", vec![Term::var("y")]),
+                    Term::app("f", vec![Term::app("s", vec![Term::var("y")])]),
+                ),
+                crate::eq::Equation::new(
+                    "period",
+                    Term::app("f", vec![Term::var("y")]),
+                    t(9, Term::app("f", vec![Term::var("y")])),
+                ),
+            ],
         );
         let morph = identity_morphism(&codomain, "id");
 
-        // Same shape as the violation test: alpha_A = x, alpha_B = bad. The
-        // naturality square for f compares a `bad`-rooted term (which loops)
-        // against f(x), so normalization is truncated and the check reports
-        // budget exhaustion rather than a spurious violation.
+        // alpha_A = x, alpha_B = t^3(x). The naturality square for f
+        // compares `t^3(f(x))` with `f(x)`. The codomain does not entail
+        // it (a nine-element cycle for `t`), every model of at most three
+        // elements satisfies it (there `t^3 = t^9`), and the search for a
+        // derivation stops at its budget, so the check reports budget
+        // exhaustion rather than a violation.
         let mut components = HashMap::new();
         components.insert(Arc::from("A"), Term::var("x"));
-        components.insert(Arc::from("B"), Term::constant("bad"));
+        components.insert(Arc::from("B"), t(3, Term::var("x")));
         let nt = NaturalTransformation {
             name: Arc::from("loopy_nt"),
             source: Arc::from("id"),

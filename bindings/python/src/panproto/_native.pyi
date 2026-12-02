@@ -13,7 +13,7 @@ or ``pyclass``.
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from os import PathLike
-from typing import Self
+from typing import Literal, Self
 
 type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 
@@ -414,9 +414,18 @@ def free_model(
 ) -> Model: ...
 def check_model(model: Model, theory: Theory) -> list[str]: ...
 def typecheck_theory(theory: Theory) -> None: ...
+
+EQUATION_DECISION_BUDGET: int
+
 def check_morphism(
-    morphism: TheoryMorphism | Mapping[str, JsonValue], domain: Theory, codomain: Theory
+    morphism: TheoryMorphism | Mapping[str, JsonValue],
+    domain: Theory,
+    codomain: Theory,
+    budget: int = ...,
 ) -> None: ...
+def decide_equation(
+    theory: Theory, lhs: str, rhs: str, budget: int = ...
+) -> Literal["derivable", "not_derivable", "unknown"]: ...
 def migrate_model(
     morphism: TheoryMorphism | Mapping[str, JsonValue],
     model: Model,

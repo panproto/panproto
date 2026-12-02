@@ -1,6 +1,6 @@
 # Upgrade from 0.78 to 0.79
 
-Release 0.79 makes the theory engine reachable from Python and fixes three places where a theory operation silently lost information. The [changelog](https://github.com/panproto/panproto/blob/main/CHANGELOG.md) lists every change; the four below need a change in calling code.
+Release 0.79 makes the theory engine reachable from Python, fixes three places where a theory operation silently lost information, and decides equation preservation by a bounded search. The [changelog](https://github.com/panproto/panproto/blob/main/CHANGELOG.md) lists every change; the ones below need a change in calling code or change an outcome.
 
 ## `migrate_model` refuses derived terms
 
@@ -36,3 +36,13 @@ op_map.insert("twice".to_owned(), ImageSpec::Term { term: "add(x, x)".to_owned()
 ## Python `TheoryMorphism.op_map` lists renames only
 
 `op_map` listed every operation's image, rendering a derived term as text beside the renamed operations, so a term and an operation name could not be told apart. It now lists the renamed operations, and `term_map` the operations sent to derived terms.
+
+## Equation preservation is decided by saturation
+
+`check_morphism` decides an equation image that no codomain equation states with `decide_equation`: it saturates an e-graph of the image's two sides under every law of the codomain, each law applied only at its variables' sorts and the directed equations first read as rewrite rules, adding at most `EQUATION_DECISION_BUDGET` (512) distinct terms to the image's own. A chain of directed rewrites a few hundred steps long is still joined; a theory whose derivations need more passes a larger budget to `check_morphism_within` (in Python, `check_morphism(..., budget=...)`). The search is bounded in memory where rewriting in both orientations was not, and it accepts more: an image joined through ground instances (`h(c()) = k(c())` from `h(c()) = c()` and `k(c()) = c()`), through a chain of laws, or through a commuted side (`mul(x, inv(x)) = e()` from `mul(inv(x), x) = e()` and commutativity). Two outcomes move:
+
+- An image that does not typecheck in the codomain, the sorts of its variables read from the argument positions they fill (a side that is a variable taking the other side's sort), is refused with `EquationPreservationUnknown`, not `EquationNotPreserved`.
+- `EquationNotPreserved` means the codomain does not entail the image: the saturation ended without joining the sides, or a finite model of the codomain in which they differ was found, by completing the saturation or by the counter-model search (carriers of at most 3 elements, at most 1048576 steps). Rewriting in both orientations reported it for images the codomain entails, so a morphism refused before may now be accepted. An image whose search grows past the budget is `EquationPreservationUnknown`, and so is one whose codomain has a law the search cannot use (with a `case`, a `let`, or a variable whose sort cannot be read).
+
+`classify_theory_change` reports an undecided client inclusion as `incomplete`, and the verdict counts it as breaking. `ComposeOptions::rewrite_budget` and the budget of `Composition::verify_universal_within` are this budget rather than a count of rewrite steps.
+

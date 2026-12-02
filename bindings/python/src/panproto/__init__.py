@@ -5,8 +5,8 @@ bidirectional migrations with lens laws, breaking change detection, instance
 I/O across 50 protocol codecs, GAT operations, and schematic version control.
 """
 
-from panproto._native import AstParserRegistry as _AstParserRegistryNative
 from panproto._native import (
+    EQUATION_DECISION_BUDGET,
     # VCS
     BisectState,
     # Errors
@@ -107,6 +107,7 @@ from panproto._native import (
     compose,
     compose_migrations,
     create_theory,
+    decide_equation,
     default_resolve_rules,
     # Protocol registry
     define_protocol,
@@ -151,6 +152,7 @@ from panproto._native import (
     validate_rewrite_system,
     verify_model,
 )
+from panproto._native import AstParserRegistry as _AstParserRegistryNative
 
 _GRAMMAR_ENTRY_POINT_GROUP = "panproto.grammars"
 
@@ -222,6 +224,7 @@ except ImportError:  # pragma: no cover  # Python < 3.8 (unsupported)
     __version__ = "0.0.0+unknown"
 
 __all__ = [
+    "EQUATION_DECISION_BUDGET",
     # Parse + ParseEmitLens
     "AstParserRegistry",
     # VCS
@@ -326,6 +329,7 @@ __all__ = [
     "compose",
     "compose_migrations",
     "create_theory",
+    "decide_equation",
     "default_resolve_rules",
     # Protocol registry
     "define_protocol",

@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::eq::{Term, alpha_equivalent_equation, normalize_with_status, normalize_with_witness};
+use crate::entailment::{Derivability, decide_equation};
+use crate::eq::{Term, alpha_equivalent_equation, normalize_with_witness};
 use crate::error::GatError;
 use crate::ident::{NameSite, SiteRename};
 use crate::sort::{SortExpr, sort_exprs_agree};
@@ -430,18 +431,18 @@ impl TheoryMorphism {
 ///
 /// For every domain equation `lhs = rhs`, the mapped pair `F(lhs) = F(rhs)` is
 /// preserved when it is alpha-equivalent, in either orientation, to an
-/// equation already listed in the codomain (syntactic membership) or, failing that, when its two sides are
-/// provably equal in the codomain's equational theory: both sides are
-/// normalized with the codomain's directed equations, and then, if that does
-/// not decide it, with the congruence closure over all codomain equations
-/// (undirected equations oriented both ways). Equal normal forms establish the
-/// equation; distinct normal forms reject it with
-/// [`GatError::EquationNotPreserved`]. When normalization exhausts its step
-/// budget the result is inconclusive and the morphism is rejected with
+/// equation already listed in the codomain (syntactic membership) or, failing
+/// that, when [`decide_equation`] derives it from the codomain's laws within
+/// [`EQUATION_DECISION_BUDGET`]. An equation the decision shows underivable,
+/// by a saturation that ends or by a finite counter-model (carriers of at
+/// most [`crate::COUNTER_MODEL_ELEMENTS`] elements, found within
+/// [`crate::COUNTER_MODEL_STEPS`] steps), is
+/// refused with [`GatError::EquationNotPreserved`]; one it leaves undecided, a
+/// search that would outgrow its bound included, is refused with
 /// [`GatError::EquationPreservationUnknown`] rather than accepted. The check is
-/// therefore sound (it never accepts an unpreserved equation) but, like any
-/// rewriting-based decision procedure, incomplete for theories whose equality
-/// is undecidable within the budget.
+/// therefore sound (it never accepts an unpreserved equation) but incomplete,
+/// as any bounded decision of equational entailment must be: use
+/// [`check_morphism_within`] for a larger budget.
 ///
 /// Check that a theory morphism is valid.
 ///
@@ -486,6 +487,22 @@ pub fn check_morphism(
     m: &TheoryMorphism,
     domain: &Theory,
     codomain: &Theory,
+) -> Result<(), GatError> {
+    check_morphism_within(m, domain, codomain, EQUATION_DECISION_BUDGET)
+}
+
+/// [`check_morphism`], deciding each equation image with [`decide_equation`]
+/// within `budget` instead of [`EQUATION_DECISION_BUDGET`].
+///
+/// # Errors
+///
+/// Returns a [`GatError`] variant describing the first violation found, as
+/// [`check_morphism`] does.
+pub fn check_morphism_within(
+    m: &TheoryMorphism,
+    domain: &Theory,
+    codomain: &Theory,
+    budget: usize,
 ) -> Result<(), GatError> {
     // 1. All domain sorts must be mapped.
     for sort in &domain.sorts {
@@ -564,7 +581,7 @@ pub fn check_morphism(
         }
     }
 
-    check_equations_preserved(m, domain, codomain)?;
+    check_equations_preserved(m, domain, codomain, budget)?;
     check_directed_equations_preserved(m, domain, codomain)?;
 
     Ok(())
@@ -891,75 +908,6 @@ fn check_closure_preservation(
     Ok(())
 }
 
-/// How many levels a rewrite sequence may deepen a term beyond the deeper
-/// of the term itself and every rule side before [`normalize_bounded`]
-/// gives up.
-const REWRITE_DEPTH_HEADROOM: usize = 64;
-
-/// The nesting depth of `term`: 1 for a variable or hole, one more than
-/// the deepest subterm otherwise.
-fn term_depth(term: &Term) -> usize {
-    match term {
-        Term::Var(_) | Term::Hole { .. } => 1,
-        Term::App { args, .. } => 1 + args.iter().map(term_depth).max().unwrap_or(0),
-        Term::Case {
-            scrutinee,
-            branches,
-        } => {
-            1 + branches
-                .iter()
-                .map(|b| term_depth(&b.body))
-                .fold(term_depth(scrutinee), usize::max)
-        }
-        Term::Let { bound, body, .. } => 1 + term_depth(bound).max(term_depth(body)),
-    }
-}
-
-/// Normalize `term` by `rules` within `max_steps` rewrite steps, returning
-/// the result and whether the budget ran out, as
-/// [`normalize_with_status`] does, except that rewriting also gives up (as
-/// an exhausted budget) once the term grows deeper than
-/// [`REWRITE_DEPTH_HEADROOM`] levels past its starting depth and every
-/// rule side's depth.
-///
-/// An equation used right to left can grow a term at every step (`x`
-/// rewrites to `h(h(x))`), and normalizing a term thousands of levels deep
-/// recurses as deep, beyond a thread's stack. Since exhaustion is only
-/// ever read as "undecided", giving up early keeps every decision sound.
-pub fn normalize_bounded(
-    term: &Term,
-    rules: &[crate::eq::DirectedEquation],
-    max_steps: usize,
-) -> (Term, bool) {
-    let limit = rules
-        .iter()
-        .map(|r| term_depth(&r.lhs).max(term_depth(&r.rhs)))
-        .fold(term_depth(term), usize::max)
-        + REWRITE_DEPTH_HEADROOM;
-    let mut current = term.clone();
-    for _ in 0..max_steps {
-        let (next, reducible) = normalize_with_status(&current, rules, 1);
-        if !reducible {
-            return (next, false);
-        }
-        current = next;
-        if term_depth(&current) > limit {
-            return (current, true);
-        }
-    }
-    (current, true)
-}
-
-/// Whether a mapped equation's two sides can be shown equal in the codomain.
-enum Derivability {
-    /// The two sides normalize to a common form under the codomain's theory.
-    Derivable,
-    /// The two sides normalize to distinct forms (no common reduct found).
-    NotDerivable,
-    /// Normalization exhausted its step budget before deciding.
-    Unknown,
-}
-
 /// Whether two terms in one ambient context are alpha-equivalent.
 ///
 /// [`alpha_equivalent_equation`] fixes the free-variable correspondence while
@@ -970,60 +918,40 @@ pub fn equal_in_context(lhs: &Term, rhs: &Term) -> bool {
     alpha_equivalent_equation(lhs, rhs, lhs, lhs)
 }
 
-/// Decide whether `lhs = rhs` holds in the codomain: at once when the two
-/// sides agree in one context, otherwise by rewriting, first with the
-/// codomain's directed equations alone (which terminate when the system is
-/// sound), then, if their normal forms differ, with the congruence closure
-/// over all codomain equations (undirected equations applied in both
-/// directions).
+/// The budget [`check_morphism`] gives [`decide_equation`] for each
+/// equation image.
 ///
-/// Returns [`Derivability::Derivable`] only when the sides agree or a common
-/// normal form is found without exhausting the budget, and
-/// [`Derivability::Unknown`] as soon as a normalization exhausts it, so the
-/// check never accepts on inconclusive evidence.
-fn equation_image_derivable(lhs: &Term, rhs: &Term, codomain: &Theory) -> Derivability {
-    const BUDGET: usize = 512;
-
-    if equal_in_context(lhs, rhs) {
-        return Derivability::Derivable;
-    }
-
-    // Tier 1: the codomain's directed equations only.
-    let (lnf, lex) = normalize_bounded(lhs, &codomain.directed_eqs, BUDGET);
-    let (rnf, rex) = normalize_bounded(rhs, &codomain.directed_eqs, BUDGET);
-    if lex || rex {
-        return Derivability::Unknown;
-    }
-    if equal_in_context(&lnf, &rnf) {
-        return Derivability::Derivable;
-    }
-
-    // Tier 2: congruence closure over every codomain equation, undirected ones
-    // oriented in both directions.
-    let rules = crate::nat_transform::full_rewrite_rules(codomain);
-    let (lnf2, lex2) = normalize_bounded(lhs, &rules, BUDGET);
-    let (rnf2, rex2) = normalize_bounded(rhs, &rules, BUDGET);
-    if lex2 || rex2 {
-        return Derivability::Unknown;
-    }
-    if equal_in_context(&lnf2, &rnf2) {
-        Derivability::Derivable
-    } else {
-        Derivability::NotDerivable
-    }
-}
+/// The search may add at most this many distinct terms to those of the
+/// image, and keep no list longer than the image's terms plus this many.
+///
+/// The bound is what keeps a morphism check's memory and time finite. A
+/// law with a variable for a side can grow a term at every step of a
+/// derivation (`mul(x, x) = x` read right to left rewrites `t` to
+/// `mul(t, t)`), and the laws a codomain states are not otherwise
+/// restricted, so an unbounded search may never end. Within the bound a
+/// check holds memory linear in the image's size plus the budget (a few
+/// megabytes for an image of a few hundred terms), and an equation it
+/// cannot settle there is refused as
+/// [`GatError::EquationPreservationUnknown`]. A directed equation
+/// `g(s(x)) -> g(x)` joins `g(s^511(c))` with `g(c)` in 511 terms, so
+/// rewrite chains of a few hundred steps are decided; a caller whose
+/// theories need longer derivations passes a larger budget to
+/// [`check_morphism_within`].
+pub const EQUATION_DECISION_BUDGET: usize = 512;
 
 /// Check that all equations in the domain are preserved under the morphism.
 ///
 /// The mapped equation is preserved if it is alpha-equivalent to some codomain
-/// equation (syntactic membership) or, failing that, if its two sides are
-/// provably equal in the codomain's equational theory ([`equation_image_derivable`]).
-/// A budget-exhausted derivability check rejects with
-/// [`GatError::EquationPreservationUnknown`] rather than accepting.
+/// equation (syntactic membership) or, failing that, if [`decide_equation`]
+/// derives it in the codomain within `budget`. An
+/// equation the decision leaves open is refused with
+/// [`GatError::EquationPreservationUnknown`], one it shows underivable with
+/// [`GatError::EquationNotPreserved`].
 fn check_equations_preserved(
     m: &TheoryMorphism,
     domain: &Theory,
     codomain: &Theory,
+    budget: usize,
 ) -> Result<(), GatError> {
     for eq in &domain.eqs {
         let mapped_lhs = m.apply_to_term_substituting(&eq.lhs, domain);
@@ -1037,19 +965,19 @@ fn check_equations_preserved(
             continue;
         }
 
-        match equation_image_derivable(&mapped_lhs, &mapped_rhs, codomain) {
+        match decide_equation(&mapped_lhs, &mapped_rhs, codomain, budget) {
             Derivability::Derivable => {}
             Derivability::NotDerivable => {
                 return Err(GatError::EquationNotPreserved {
                     equation: eq.name.to_string(),
-                    detail: "mapped equation is neither present in nor derivable from the codomain"
-                        .to_owned(),
+                    detail: "the codomain does not entail the mapped equation".to_owned(),
                 });
             }
             Derivability::Unknown => {
                 return Err(GatError::EquationPreservationUnknown {
                     equation: eq.name.to_string(),
-                    detail: "normalization to a common form exhausted its step budget".to_owned(),
+                    detail: "the codomain's entailment of the mapped equation is undecided"
+                        .to_owned(),
                 });
             }
         }
@@ -1627,58 +1555,48 @@ mod tests {
         );
     }
 
-    /// Morphism where equation variable multiplicity differs should fail.
-    /// Domain: f(x, x) = g(x). Codomain: f(a, b) = g(a).
-    /// These are NOT α-equivalent because x maps to both a and b.
+    /// `f(a, b) = g(a)` entails its instance `f(x, x) = g(x)`, and not the
+    /// converse: with `f` the second projection and `g` the identity,
+    /// `f(x, x) = g(x)` holds and `f(a, b) = g(a)` fails for `a != b`.
     #[test]
-    fn morphism_equation_multiplicity_mismatch_fails() {
-        let domain = Theory::new(
-            "D",
-            vec![Sort::simple("S")],
-            vec![
-                Operation::new(
-                    "f",
-                    vec![("a".into(), "S".into()), ("b".into(), "S".into())],
-                    "S",
-                ),
-                Operation::unary("g", "x", "S", "S"),
-            ],
-            vec![Equation::new(
-                "eq1",
-                Term::app("f", vec![Term::var("x"), Term::var("x")]),
-                Term::app("g", vec![Term::var("x")]),
-            )],
-        );
-
-        // Codomain has f(a, b) = g(a) which is not α-equivalent to f(x,x) = g(x).
-        let codomain = Theory::new(
-            "C",
-            vec![Sort::simple("S")],
-            vec![
-                Operation::new(
-                    "f",
-                    vec![("a".into(), "S".into()), ("b".into(), "S".into())],
-                    "S",
-                ),
-                Operation::unary("g", "x", "S", "S"),
-            ],
-            vec![Equation::new(
+    fn an_equation_entails_its_instance_and_not_the_converse() {
+        let theory = |name: &str, eq: Equation| {
+            Theory::new(
+                name,
+                vec![Sort::simple("S")],
+                vec![
+                    Operation::new(
+                        "f",
+                        vec![("a".into(), "S".into()), ("b".into(), "S".into())],
+                        "S",
+                    ),
+                    Operation::unary("g", "x", "S", "S"),
+                ],
+                vec![eq],
+            )
+        };
+        let general = theory(
+            "General",
+            Equation::new(
                 "eq1",
                 Term::app("f", vec![Term::var("a"), Term::var("b")]),
                 Term::app("g", vec![Term::var("a")]),
-            )],
+            ),
         );
-
-        let sort_map = HashMap::from([(Arc::from("S"), Arc::from("S"))]);
-        let op_map = HashMap::from([
-            (Arc::from("f"), Arc::from("f")),
-            (Arc::from("g"), Arc::from("g")),
-        ]);
-
-        let m = TheoryMorphism::new("bad", "D", "C", sort_map, op_map);
+        let instance = theory(
+            "Instance",
+            Equation::new(
+                "eq1",
+                Term::app("f", vec![Term::var("x"), Term::var("x")]),
+                Term::app("g", vec![Term::var("x")]),
+            ),
+        );
+        let forward = check_morphism(&inclusion(&instance, &general), &instance, &general);
+        assert!(forward.is_ok(), "{forward:?}");
+        let backward = check_morphism(&inclusion(&general, &instance), &general, &instance);
         assert!(
-            check_morphism(&m, &domain, &codomain).is_err(),
-            "morphism should fail: equations have different variable multiplicity"
+            matches!(&backward, Err(GatError::EquationNotPreserved { equation, .. }) if equation == "eq1"),
+            "{backward:?}"
         );
     }
 
@@ -2957,12 +2875,13 @@ mod tests {
         );
     }
 
-    /// An equation used right to left can grow a term without bound
-    /// (`x` rewrites to `h(h(x))`). Checking that `h(h(x)) = h(x)` holds
-    /// in a theory with only `h(h(x)) = x` then gives up as unknown on a
-    /// default thread stack instead of overflowing it.
+    /// An equation read right to left grows a term without bound (`x`
+    /// to `h(h(x))`), yet `h(h(x)) = x` saturates: every class already
+    /// holds `h(h(t))` for each of its terms `t`. It does not entail
+    /// `h(h(x)) = h(x)` (negation on two elements is a counter-model), and
+    /// the check says so on a default thread stack.
     #[test]
-    fn preservation_by_growing_rewrites_is_unknown_on_a_default_stack() {
+    fn preservation_by_growing_rewrites_is_decided_on_a_default_stack() {
         let h = |t: Term| Term::app("h", vec![t]);
         let theory = |name: &str, eq: Equation| {
             Theory::new(
@@ -2984,7 +2903,7 @@ mod tests {
         let m = TheoryMorphism::new("m", "T", "Q", m.sort_map, m.op_map);
         let result = check_morphism(&m, &domain, &codomain);
         assert!(
-            matches!(result, Err(GatError::EquationPreservationUnknown { .. })),
+            matches!(&result, Err(GatError::EquationNotPreserved { equation, .. }) if equation == "e"),
             "{result:?}"
         );
     }
@@ -3013,6 +2932,44 @@ mod tests {
         assert!(
             matches!(&result, Err(GatError::EquationNotPreserved { equation, .. }) if equation == "e"),
             "{result:?}"
+        );
+    }
+
+    #[test]
+    fn distinct_variables_under_a_variable_side_are_refuted_at_every_sort_or_unknown() {
+        // `lproj : mul(x, y) = x` has a variable for a side, so it might
+        // identify any two variables; the two-element left-zero band does
+        // not. With `rproj : mul(x, y) = y` too, every model has one
+        // element, and nothing decides `a = b`.
+        let (x, y) = (Term::var("x"), Term::var("y"));
+        let mul = |l: Term, r: Term| Term::app("mul", vec![l, r]);
+        let magma = |eqs: Vec<Equation>| {
+            Theory::new(
+                "M",
+                vec![Sort::simple("M")],
+                vec![Operation::new(
+                    "mul",
+                    vec![("l".into(), "M".into()), ("r".into(), "M".into())],
+                    "M",
+                )],
+                eqs,
+            )
+        };
+        let lproj = Equation::new("lproj", mul(x.clone(), y.clone()), x.clone());
+        let rproj = Equation::new("rproj", mul(x, y.clone()), y);
+        let (a, b) = (Term::var("a"), Term::var("b"));
+        assert_eq!(
+            decide_equation(
+                &a,
+                &b,
+                &magma(vec![lproj.clone()]),
+                EQUATION_DECISION_BUDGET
+            ),
+            Derivability::NotDerivable
+        );
+        assert_eq!(
+            decide_equation(&a, &b, &magma(vec![lproj, rproj]), EQUATION_DECISION_BUDGET),
+            Derivability::Unknown
         );
     }
 
@@ -3062,80 +3019,7 @@ mod tests {
         assert_eq!(derived.to_string(), "g(x, c())");
     }
 
-    #[test]
-    fn term_depth_counts_nesting_levels() {
-        assert_eq!(term_depth(&Term::var("x")), 1);
-        assert_eq!(term_depth(&Term::Hole { name: None }), 1);
-        assert_eq!(term_depth(&Term::constant("c")), 1);
-        assert_eq!(term_depth(&Term::app("f", vec![Term::var("x")])), 2);
-        assert_eq!(
-            term_depth(&Term::app(
-                "f",
-                vec![Term::var("y"), Term::app("g", vec![Term::constant("c")])]
-            )),
-            3
-        );
-        let case = Term::Case {
-            scrutinee: Box::new(nested("s", 3, Term::var("n"))),
-            branches: vec![
-                crate::eq::CaseBranch {
-                    constructor: Arc::from("z"),
-                    binders: Vec::new(),
-                    body: nested("s", 1, Term::var("m")),
-                },
-                crate::eq::CaseBranch {
-                    constructor: Arc::from("s"),
-                    binders: vec![Arc::from("p")],
-                    body: Term::var("p"),
-                },
-            ],
-        };
-        assert_eq!(term_depth(&case), 5);
-        let deep_branch = Term::Case {
-            scrutinee: Box::new(Term::var("n")),
-            branches: vec![crate::eq::CaseBranch {
-                constructor: Arc::from("s"),
-                binders: vec![Arc::from("p")],
-                body: nested("s", 5, Term::var("p")),
-            }],
-        };
-        assert_eq!(term_depth(&deep_branch), 7);
-        let let_term = Term::Let {
-            name: Arc::from("v"),
-            bound: Box::new(nested("s", 2, Term::var("x"))),
-            body: Box::new(Term::var("v")),
-        };
-        assert_eq!(term_depth(&let_term), 4);
-        let let_body = Term::Let {
-            name: Arc::from("v"),
-            bound: Box::new(Term::var("x")),
-            body: Box::new(nested("s", 4, Term::var("v"))),
-        };
-        assert_eq!(term_depth(&let_body), 6);
-    }
-
-    #[test]
-    fn normalize_bounded_gives_up_one_level_past_the_headroom() {
-        // `g(x) -> g(h(x))` deepens `g(c())` by one level per step; the
-        // deeper of the term and the rule sides is 3, so rewriting stops
-        // at the first term deeper than 3 + 64.
-        let grow = rule(
-            "grow",
-            Term::app("g", vec![Term::var("x")]),
-            Term::app("g", vec![Term::app("h", vec![Term::var("x")])]),
-        );
-        let start = Term::app("g", vec![Term::constant("c")]);
-        let (result, exhausted) = normalize_bounded(&start, &[grow], 1000);
-        assert!(exhausted);
-        assert_eq!(term_depth(&result), 3 + REWRITE_DEPTH_HEADROOM + 1);
-        assert_eq!(
-            result,
-            Term::app("g", vec![nested("h", 66, Term::constant("c"))])
-        );
-    }
-
-    /// `g(s(x)) -> g(x)`: one root rewrite per step, since its redex is
-    /// always the whole term.
+    /// The rewrite rule `g(s(x)) -> g(x)`, which peels one `s`.
     fn peel() -> crate::eq::DirectedEquation {
         rule(
             "peel",
@@ -3149,38 +3033,118 @@ mod tests {
     }
 
     #[test]
-    fn normalize_bounded_reports_a_spent_budget_even_on_a_normal_form() {
-        let normal = Term::app("g", vec![Term::constant("c")]);
-        let (result, exhausted) = normalize_bounded(&peeled(3), &[peel()], 3);
-        assert_eq!(result, normal);
-        assert!(exhausted, "the third step spends the budget");
-        let (result, exhausted) = normalize_bounded(&peeled(3), &[peel()], 4);
-        assert_eq!(result, normal);
-        assert!(!exhausted);
-        let (result, exhausted) = normalize_bounded(&peeled(3), &[peel()], 2);
-        assert_eq!(result, peeled(1));
-        assert!(exhausted);
+    fn an_equation_whose_search_outgrows_the_budget_is_undecided() {
+        // Directed rounds read `peel` left to right, adding `g(s^2(c()))`
+        // and then `g(s(c()))`, whose peel is `g(c())`: two terms beyond
+        // the six of the goal join `g(s^3(c()))` with `g(c())`.
+        let codomain = chain_codomain(Vec::new(), vec![peel()]);
+        let normal = peeled(0);
+        assert_eq!(
+            decide_equation(&peeled(3), &normal, &codomain, 2),
+            Derivability::Derivable
+        );
+        assert_eq!(
+            decide_equation(&peeled(3), &normal, &codomain, 1),
+            Derivability::Unknown
+        );
+        assert_eq!(
+            decide_equation(&peeled(70), &normal, &codomain, 68),
+            Derivability::Unknown
+        );
+        assert_eq!(
+            decide_equation(&peeled(70), &normal, &codomain, 69),
+            Derivability::Derivable
+        );
+        // At the morphism budget, a chain of 512 peels is joined.
+        assert_eq!(
+            decide_equation(&peeled(512), &normal, &codomain, EQUATION_DECISION_BUDGET),
+            Derivability::Derivable
+        );
+        assert_eq!(
+            decide_equation(&normal, &peeled(512), &codomain, EQUATION_DECISION_BUDGET),
+            Derivability::Derivable
+        );
+    }
+
+    /// A theory whose shift law `f(x) = f(s(x))` makes every saturation
+    /// from `f(c())` grow without end.
+    fn shift(name: &str, eqs: Vec<Equation>) -> Theory {
+        Theory::new(
+            name,
+            vec![Sort::simple("A")],
+            vec![
+                Operation::nullary("c", "A"),
+                Operation::nullary("d", "A"),
+                Operation::unary("s", "x", "A", "A"),
+                Operation::unary("f", "x", "A", "A"),
+            ],
+            eqs,
+        )
     }
 
     #[test]
-    fn a_side_whose_normalization_spends_the_budget_is_undecided() {
-        // `g(s^512(c()))` reaches `g(c())` on the last step the budget
-        // allows, so its normalization reports exhaustion even though the
-        // other side is that same normal form.
-        let codomain = chain_codomain(Vec::new(), vec![peel()]);
-        let normal = peeled(0);
-        assert!(matches!(
-            equation_image_derivable(&peeled(512), &normal, &codomain),
-            Derivability::Unknown
-        ));
-        assert!(matches!(
-            equation_image_derivable(&normal, &peeled(512), &codomain),
-            Derivability::Unknown
-        ));
-        assert!(matches!(
-            equation_image_derivable(&peeled(511), &normal, &codomain),
-            Derivability::Derivable
-        ));
+    fn a_morphism_whose_equation_outgrows_the_budget_is_refused_as_unknown() {
+        let f = |t: Term| Term::app("f", vec![t]);
+        let s = |t: Term| Term::app("s", vec![t]);
+        let law = Equation::new("shift", f(Term::var("x")), f(s(Term::var("x"))));
+        let codomain = shift("Q", vec![law.clone()]);
+        // `cd : f(c()) = f(d())` is refuted by two elements, `c()` and
+        // `d()`, with `s` and `f` the identity.
+        let refuted = shift(
+            "T",
+            vec![
+                law.clone(),
+                Equation::new("cd", f(Term::constant("c")), f(Term::constant("d"))),
+            ],
+        );
+        let result = check_morphism(&inclusion(&refuted, &codomain), &refuted, &codomain);
+        assert!(
+            matches!(&result, Err(GatError::EquationNotPreserved { equation, .. }) if equation == "cd"),
+            "{result:?}"
+        );
+        // `period : s^3(f(c())) = s^9(f(c()))` is not entailed (no law
+        // constrains `s` on the value of `f`), and holds in every model of
+        // at most three elements, where `s^3 = s^9`: neither search
+        // decides it.
+        let power = |n: usize, t: Term| (0..n).fold(t, |t, _| s(t));
+        let undecided = shift(
+            "T",
+            vec![
+                law.clone(),
+                Equation::new(
+                    "period",
+                    power(3, f(Term::constant("c"))),
+                    power(9, f(Term::constant("c"))),
+                ),
+            ],
+        );
+        let result = check_morphism(&inclusion(&undecided, &codomain), &undecided, &codomain);
+        assert!(
+            matches!(&result, Err(GatError::EquationPreservationUnknown { equation, .. }) if equation == "period"),
+            "{result:?}"
+        );
+        // The first round adds `f(s(c()))`, `f(s^2(c()))`, `s^4(c())` and
+        // `f(s^4(c()))`, and the second joins the two sides: three shifts
+        // are derived within a budget of four terms, and not within three.
+        let derived = shift(
+            "T",
+            vec![
+                law,
+                Equation::new(
+                    "three",
+                    f(Term::constant("c")),
+                    f(s(s(s(Term::constant("c"))))),
+                ),
+            ],
+        );
+        let m = inclusion(&derived, &codomain);
+        assert!(check_morphism(&m, &derived, &codomain).is_ok());
+        assert!(check_morphism_within(&m, &derived, &codomain, 4).is_ok());
+        let result = check_morphism_within(&m, &derived, &codomain, 3);
+        assert!(
+            matches!(&result, Err(GatError::EquationPreservationUnknown { equation, .. }) if equation == "three"),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -3216,5 +3180,16 @@ mod tests {
             matches!(&axiom.justification, WitnessJustification::Axiom(name) if &**name == "ab"),
             "{axiom:?}"
         );
+    }
+
+    fn inclusion(from: &Theory, to: &Theory) -> TheoryMorphism {
+        let m = TheoryMorphism::identity(from);
+        TheoryMorphism::new(
+            "incl",
+            Arc::clone(&from.name),
+            Arc::clone(&to.name),
+            m.sort_map,
+            m.op_map,
+        )
     }
 }

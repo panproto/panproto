@@ -126,7 +126,16 @@ panproto.check_morphism(swap, monoid, monoid)
 witnesses = panproto.check_morphism_with_witnesses(swap, monoid, monoid)
 ```
 
-`check_morphism` raises `MorphismError` when a condition fails; `kind` names the failure (for instance `"equation_not_preserved"`, or `"equation_preservation_unknown"` when rewriting ran out of budget before deciding) and `detail` its fields. `check_morphism_with_witnesses` returns one `EqWitness` per domain equation: an axiom of the codomain, a chain of rewrites, or a step the checker trusts (`kind == "runtime_checked"`); `is_certified` is true when no step is trusted.
+`check_morphism` raises `MorphismError` when a condition fails; `kind` names the failure and `detail` its fields. An equation image the codomain does not entail is `"equation_not_preserved"`, and one whose entailment the bounded search of the codomain's laws leaves open is `"equation_preservation_unknown"`, so the call returns only when every equation is shown preserved. The search of each image may add `budget` distinct terms to those of the image (by default `EQUATION_DECISION_BUDGET`, 512), which bounds its memory and time whatever the codomain's laws.
+
+`decide_equation(theory, lhs, rhs, budget=EQUATION_DECISION_BUDGET)` is the same decision for one equation, with three answers: `"derivable"` when the laws derive it, `"not_derivable"` when the search shows the theory does not entail it or finds a finite model of the theory in which it fails, and `"unknown"` when it cannot tell within the budget, which says nothing about whether the equation holds. With `monoid` carrying associativity and the two unit laws:
+
+```python
+panproto.decide_equation(monoid, "mul(unit(), mul(a, unit()))", "a")  # "derivable"
+panproto.decide_equation(monoid, "mul(a, b)", "mul(b, a)")  # "not_derivable"
+```
+
+ `check_morphism_with_witnesses` returns one `EqWitness` per domain equation: an axiom of the codomain, a chain of rewrites, or a step the checker trusts (`kind == "runtime_checked"`); `is_certified` is true when no step is trusted.
 
 `TheoryMorphism.identity`, `compose`, and `apply_to_term` give the identity, composition, and action on terms.
 

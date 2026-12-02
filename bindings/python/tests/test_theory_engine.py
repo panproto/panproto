@@ -249,6 +249,66 @@ def test_a_view_that_breaks_an_equation_is_refused_with_the_equation() -> None:
     assert info.value.kind == "term_assignment_ill_typed"
 
 
+PERIOD_LEFT = "s(s(s(f(c()))))"
+PERIOD_RIGHT = "s(s(s(s(s(s(s(s(s(f(c()))))))))))"
+
+
+def shift(name: str = "Shift", *eqs: tuple[str, str, str]) -> Theory:
+    # `shift : f(x) = f(s(x))` grows every saturation from an `f`-term
+    # without end.
+    builder = (
+        TheoryBuilder(name)
+        .sort("A")
+        .op("c", [], "A")
+        .op("d", [], "A")
+        .op("s", ["A"], "A", ["x"])
+        .op("f", ["A"], "A", ["x"])
+        .eq("shift", "f(x)", "f(s(x))")
+    )
+    for eq in eqs:
+        builder = builder.eq(*eq)
+    return builder.build()
+
+
+def test_an_equation_is_decided_with_three_answers() -> None:
+    assert panproto.EQUATION_DECISION_BUDGET == 512
+    dom = monoid()
+    assert panproto.decide_equation(dom, "mul(unit(), mul(a, unit()))", "a") == "derivable"
+    assert panproto.decide_equation(dom, "mul(a, b)", "mul(b, a)") == "not_derivable"
+    three = "f(s(s(s(c()))))"
+    assert panproto.decide_equation(shift(), "f(c())", three) == "derivable"
+    assert panproto.decide_equation(shift(), "f(c())", three, budget=4) == "derivable"
+    assert panproto.decide_equation(shift(), "f(c())", three, budget=3) == "unknown"
+    # Refuted by two elements, `c()` and `d()`, with `s` and `f` the identity.
+    assert panproto.decide_equation(shift(), "f(c())", "f(d())") == "not_derivable"
+    # Not entailed, and true in every model of at most three elements.
+    assert panproto.decide_equation(shift(), PERIOD_LEFT, PERIOD_RIGHT) == "unknown"
+
+
+def test_a_morphism_whose_equation_is_undecided_is_refused() -> None:
+    codomain = shift()
+    names = {"c": "c", "d": "d", "s": "s", "f": "f"}
+    undecided = shift("Period", ("period", PERIOD_LEFT, PERIOD_RIGHT))
+    inclusion = TheoryMorphism("m", "Period", "Shift", {"A": "A"}, names)
+    with pytest.raises(MorphismError) as info:
+        panproto.check_morphism(inclusion, undecided, codomain)
+    assert info.value.kind == "equation_preservation_unknown"
+    assert info.value.detail["equation"] == "period"
+    refuted = shift("CD", ("cd", "f(c())", "f(d())"))
+    inclusion = TheoryMorphism("m", "CD", "Shift", {"A": "A"}, names)
+    with pytest.raises(MorphismError) as info:
+        panproto.check_morphism(inclusion, refuted, codomain)
+    assert info.value.kind == "equation_not_preserved"
+    derived = shift("Three", ("three", "f(c())", "f(s(s(s(c()))))"))
+    m = TheoryMorphism("m", "Three", "Shift", {"A": "A"}, names)
+    panproto.check_morphism(m, derived, codomain)
+    panproto.check_morphism(m, derived, codomain, budget=4)
+    with pytest.raises(MorphismError) as info:
+        panproto.check_morphism(m, derived, codomain, budget=3)
+    assert info.value.kind == "equation_preservation_unknown"
+    assert info.value.detail["equation"] == "three"
+
+
 def test_morphism_composition_and_application() -> None:
     dom = monoid("Monoid")
     swap = TheoryMorphism(

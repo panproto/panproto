@@ -527,7 +527,8 @@ fn enum_name<T: serde::Serialize>(value: &T) -> PyResult<String> {
 ///     ``"reject"`` or ``"freshen"``: what to do, in explicit-identity
 ///     mode, when two classes would get one name.
 /// `rewrite_budget` : int
-///     Rewrite steps a verification may spend deciding one equality.
+///     The budget a verification gives the decision of one equality: law
+///     instances in a round, and distinct terms, before it is undecided.
 ///
 /// Returns
 /// -------
