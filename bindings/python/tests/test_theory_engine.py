@@ -416,6 +416,50 @@ def test_a_model_violating_laws_is_refuted_with_counterexamples() -> None:
     assert set(witness.assignment) == {"x"}
 
 
+def commutative_addition() -> Theory:
+    return (
+        TheoryBuilder("C")
+        .sort("Z")
+        .op("add", ["Z", "Z"], "Z", ["a", "b"])
+        .eq("comm", "add(x, y)", "add(y, x)")
+        .build()
+    )
+
+
+def test_a_structure_that_is_not_an_algebra_fails_verification() -> None:
+    # `add` is constant 7, outside the carrier {0, 1}: `comm` holds of the
+    # values, but this is no model, so the equations are not consulted.
+    outside = panproto.verify_model(
+        Model("C", {"Z": [0, 1]}, {"add": lambda a, b: 7}), commutative_addition()
+    )
+    assert outside.status == "failed"
+    assert outside.violations == []
+    assert {(d.kind, d.op, d.sort, tuple(d.args), d.value) for d in outside.interpretation} == {
+        ("outside_carrier", "add", "Z", (a, b), 7) for a in (0, 1) for b in (0, 1)
+    }
+    missing = panproto.verify_model(Model("C", {"Z": [0, 1]}, {}), commutative_addition())
+    assert missing.status == "failed"
+    assert [(d.kind, d.op) for d in missing.interpretation] == [("missing_operation", "add")]
+    raising = panproto.verify_model(
+        Model("C", {"Z": [0, 1]}, {"add": lambda a, b: 1 // (a + b)}), commutative_addition()
+    )
+    assert raising.status == "failed"
+    undefined = [d for d in raising.interpretation if d.kind == "undefined"]
+    assert [tuple(d.args) for d in undefined] == [(0, 0)]
+    assert "ZeroDivisionError" in (undefined[0].error or "")
+    no_carrier = panproto.verify_model(
+        Model("C", {}, {"add": lambda a, b: 0}), commutative_addition()
+    )
+    assert [(d.kind, d.sort) for d in no_carrier.interpretation] == [("missing_carrier", "Z")]
+    bounded = panproto.verify_model(
+        Model("C", {"Z": list(range(4))}, {"add": lambda a, b: (a + b) % 4}),
+        commutative_addition(),
+        max_assignments=15,
+    )
+    assert bounded.status == "incomplete"
+    assert "add" in (bounded.incomplete or "")
+
+
 def test_callable_operations_and_constructor_values() -> None:
     model = Model(
         "Monoid",
