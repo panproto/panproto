@@ -2,7 +2,7 @@
 
 All notable changes to panproto will be documented in this file.
 
-## [Unreleased]
+## [0.79.0] - 2026-12-02
 
 Breaking changes are described with their replacements in [Upgrade from 0.78 to 0.79](https://panproto.dev/book/how-to/upgrade-0.79.html).
 
