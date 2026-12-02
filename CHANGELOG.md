@@ -44,6 +44,8 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 
 - **Chains of two or more steps could not be instantiated from Python, or from a compiled document in C, WASM and the CLI** (`panproto-lens-dsl`, `panproto-py`). ([#404](https://github.com/panproto/panproto/issues/404))
 
+- **A later protolens step could read the source data in place of the intermediate view** (`panproto-lens`). A chain whose later step reads the instance through a graph builtin stays staged so that the step sees the preceding steps' output.
+
 - **A default of a field removed and added again in one chain was lost** (`panproto-lens`).
 
 - **Composition in C and WASM lost coercions and resolvers' images** (`panproto-c`, `panproto-wasm`): the maps of the two handles were chained without their schemas.

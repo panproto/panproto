@@ -42,7 +42,10 @@ enum Coordinate {
 ///    second keeps every edge out of the vertex with the name of a constant of
 ///    the first, and the first has no edge out of it with the name of a
 ///    constant of the second;
-/// 6. a first lens that rewrites values is followed by one that drops nothing.
+/// 6. a first lens that rewrites values is followed by one that drops nothing;
+/// 7. no transform of the second lens reads the instance through a graph
+///    builtin. The transform would read the initial instance once fused, but
+///    the second lens reads the intermediate view when run separately.
 pub fn fuse_pair(first: &Lens, second: &Lens) -> Option<Lens> {
     let (s, t, u) = (&first.src_schema, &second.src_schema, &second.tgt_schema);
     if [first, second].iter().any(|lens| !keeps_names(lens))
@@ -157,12 +160,19 @@ fn coordinates(lens: &Lens) -> Option<BTreeSet<(Name, Coordinate)>> {
     Some(written)
 }
 
-/// Conditions 4 to 6 of [`fuse_pair`].
+/// Conditions 4 to 7 of [`fuse_pair`].
 fn transforms_commute(first: &Lens, second: &Lens, plan2: &RestrictPlan) -> bool {
     let (Some(one), Some(two)) = (coordinates(first), coordinates(second)) else {
         return false;
     };
-    if !one.is_disjoint(&two) {
+    if !one.is_disjoint(&two)
+        || second
+            .compiled
+            .field_transforms
+            .values()
+            .flatten()
+            .any(|transform| transform.footprint().reads_instance)
+    {
         return false;
     }
     let (s, t) = (&first.src_schema, &second.src_schema);
