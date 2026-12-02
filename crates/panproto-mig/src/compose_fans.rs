@@ -41,18 +41,6 @@ pub fn compose_fans(
     );
     let hyper_edges: BTreeMap<&Name, &HyperEdge> = first.src.hyper_edges.iter().collect();
     for (id, hyper_edge) in hyper_edges {
-        let labels: BTreeMap<&Name, &Name> = hyper_edge
-            .signature
-            .iter()
-            .filter(|(label, _)| **label != hyper_edge.parent_label)
-            .collect();
-        if labels.len() > MAX_TABULATED_LABELS {
-            return Err(ComposeRefusal::FanTooLarge {
-                hyper_edge: id.to_string(),
-                labels: labels.len(),
-                limit: MAX_TABULATED_LABELS,
-            });
-        }
         let parent_stays = hyper_edge
             .signature
             .get(&hyper_edge.parent_label)
@@ -71,6 +59,18 @@ pub fn compose_fans(
                 });
             }
             continue;
+        }
+        let labels: BTreeMap<&Name, &Name> = hyper_edge
+            .signature
+            .iter()
+            .filter(|(label, _)| **label != hyper_edge.parent_label)
+            .collect();
+        if labels.len() > MAX_TABULATED_LABELS {
+            return Err(ComposeRefusal::FanTooLarge {
+                hyper_edge: id.to_string(),
+                labels: labels.len(),
+                limit: MAX_TABULATED_LABELS,
+            });
         }
         if !structure.severed.is_empty() {
             return Err(ComposeRefusal::FanBelowCut {
