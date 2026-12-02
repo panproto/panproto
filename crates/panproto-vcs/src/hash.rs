@@ -612,197 +612,226 @@ pub fn hash_theory(theory: &panproto_gat::Theory) -> Result<ObjectId, VcsError> 
     Ok(ObjectId(blake3::hash(&bytes).into()))
 }
 
-/// A term with its variables replaced by their positions, the form a
-/// content hash reads.
-#[derive(Serialize)]
-enum ContentTerm {
-    /// The `n`th free variable, in order of first occurrence.
-    Free(usize),
-    /// The `n`th entry of the enclosing telescope (a sort's parameters or an
-    /// operation's inputs).
-    Telescope(usize),
-    /// The binder `n` levels out from the innermost `let` or `case` binder.
-    Bound(usize),
-    /// An application.
-    App(String, Vec<Self>),
-    /// A typed hole; its name is a label, not content.
-    Hole,
-    /// A case analysis: scrutinee and, per branch, the constructor, the
-    /// number of names it binds, and the body.
-    Case(Box<Self>, Vec<(String, usize, Self)>),
-    /// A local binding: the bound term and the body.
-    Let(Box<Self>, Box<Self>),
-}
-
-/// The context a term is read in for its content form.
-struct ContentScope<'a> {
+/// The names a content representative gives its variables: a telescope
+/// entry `t{i}` by its position, a `let` or `case` binder `b{n}` by its
+/// nesting level, and a free variable `v{i}` by its order of first
+/// occurrence. Every variable of the representative is renamed, and the
+/// three prefixes keep the kinds apart, so no renaming captures.
+struct ContentNames<'a> {
     telescope: &'a [Arc<str>],
     free: Vec<Arc<str>>,
     bound: Vec<Arc<str>>,
 }
 
-impl ContentScope<'_> {
-    fn term(&mut self, term: &panproto_gat::Term) -> ContentTerm {
-        use panproto_gat::Term;
+impl ContentNames<'_> {
+    const fn new(telescope: &[Arc<str>], free: Vec<Arc<str>>) -> ContentNames<'_> {
+        ContentNames {
+            telescope,
+            free,
+            bound: Vec::new(),
+        }
+    }
+
+    /// `term` with its variables renamed, its holes unnamed, and each case
+    /// analysis's branches in ascending order of constructor (branches of
+    /// one constructor keep their order).
+    fn term(&mut self, term: &panproto_gat::Term) -> panproto_gat::Term {
+        use panproto_gat::{CaseBranch, Term};
         match term {
             Term::Var(name) => {
-                if let Some(level) = self.bound.iter().rev().position(|b| b == name) {
-                    ContentTerm::Bound(level)
+                let canonical = if let Some(level) = self.bound.iter().rposition(|b| b == name) {
+                    format!("b{level}")
                 } else if let Some(i) = self.telescope.iter().rposition(|t| t == name) {
-                    ContentTerm::Telescope(i)
+                    format!("t{i}")
                 } else if let Some(i) = self.free.iter().position(|f| f == name) {
-                    ContentTerm::Free(i)
+                    format!("v{i}")
                 } else {
                     self.free.push(Arc::clone(name));
-                    ContentTerm::Free(self.free.len() - 1)
-                }
+                    format!("v{}", self.free.len() - 1)
+                };
+                Term::Var(Arc::from(canonical))
             }
-            Term::App { op, args } => {
-                ContentTerm::App(op.to_string(), args.iter().map(|a| self.term(a)).collect())
-            }
-            Term::Hole { .. } => ContentTerm::Hole,
+            Term::App { op, args } => Term::App {
+                op: Arc::clone(op),
+                args: args.iter().map(|a| self.term(a)).collect(),
+            },
+            Term::Hole { .. } => Term::Hole { name: None },
             Term::Let { name, bound, body } => {
-                let bound_form = self.term(bound);
+                let bound = self.term(bound);
+                let level = self.bound.len();
                 self.bound.push(Arc::clone(name));
-                let body_form = self.term(body);
+                let body = self.term(body);
                 self.bound.pop();
-                ContentTerm::Let(Box::new(bound_form), Box::new(body_form))
+                Term::Let {
+                    name: Arc::from(format!("b{level}")),
+                    bound: Box::new(bound),
+                    body: Box::new(body),
+                }
             }
             Term::Case {
                 scrutinee,
                 branches,
             } => {
-                let scrutinee_form = self.term(scrutinee);
-                let branch_forms = branches
-                    .iter()
+                let scrutinee = self.term(scrutinee);
+                let mut ordered: Vec<&CaseBranch> = branches.iter().collect();
+                ordered.sort_by(|x, y| x.constructor.cmp(&y.constructor));
+                let branches = ordered
+                    .into_iter()
                     .map(|b| {
                         let depth = self.bound.len();
                         self.bound.extend(b.binders.iter().map(Arc::clone));
                         let body = self.term(&b.body);
                         self.bound.truncate(depth);
-                        (b.constructor.to_string(), b.binders.len(), body)
+                        CaseBranch {
+                            constructor: Arc::clone(&b.constructor),
+                            binders: (depth..depth + b.binders.len())
+                                .map(|level| Arc::from(format!("b{level}")))
+                                .collect(),
+                            body,
+                        }
                     })
                     .collect();
-                ContentTerm::Case(Box::new(scrutinee_form), branch_forms)
+                Term::Case {
+                    scrutinee: Box::new(scrutinee),
+                    branches,
+                }
             }
         }
     }
 
-    fn sort(&mut self, sort: &panproto_gat::SortExpr) -> (String, Vec<ContentTerm>) {
-        (
-            sort.head().to_string(),
-            sort.args().iter().map(|a| self.term(a)).collect(),
-        )
+    fn sort(&mut self, sort: &panproto_gat::SortExpr) -> panproto_gat::SortExpr {
+        match sort {
+            panproto_gat::SortExpr::Name(_) => sort.clone(),
+            panproto_gat::SortExpr::App { name, args } => panproto_gat::SortExpr::App {
+                name: Arc::clone(name),
+                args: args.iter().map(|a| self.term(a)).collect(),
+            },
+        }
     }
 }
 
-fn content_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, VcsError> {
-    Ok(rmp_serde::to_vec(value)?)
+/// `items` with repeated elements removed, first occurrences kept.
+fn distinct<T: PartialEq>(items: Vec<T>) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(items.len());
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
 }
 
-/// The content forms of a theory's declarations, each a sorted list of
-/// serialized declarations.
-fn theory_content(theory: &panproto_gat::Theory) -> Result<Vec<Vec<Vec<u8>>>, VcsError> {
-    let mut sorts = Vec::with_capacity(theory.sorts.len());
-    for sort in &theory.sorts {
-        let names: Vec<Arc<str>> = sort.params.iter().map(|p| Arc::clone(&p.name)).collect();
-        let mut free = Vec::new();
-        let mut params: Vec<(String, Vec<ContentTerm>)> = Vec::with_capacity(names.len());
-        for (i, p) in sort.params.iter().enumerate() {
-            let mut scope = ContentScope {
-                telescope: &names[..i],
-                free,
-                bound: Vec::new(),
-            };
-            params.push(scope.sort(&p.sort));
-            free = scope.free;
-        }
-        let closure: Option<Vec<String>> = match &sort.closure {
-            panproto_gat::SortClosure::Open => None,
-            panproto_gat::SortClosure::Closed(cs) => {
-                let mut cs: Vec<String> = cs.iter().map(ToString::to_string).collect();
-                cs.sort();
-                Some(cs)
+/// The content representative of a theory: the theory with every label
+/// cleared (its name, equation and directed-equation names, hole names),
+/// every variable renamed by [`ContentNames`] (a sort's parameters and an
+/// operation's inputs as one telescope, an equation's two sides read
+/// together), every closed sort's constructors in ascending order, every
+/// undirected equation in the orientation whose renamed sides serialize
+/// to the lesser bytes, parent names sorted, and repeated declarations
+/// dropped. Two theories have the same content exactly when their
+/// representatives are equal up to declaration order.
+///
+/// # Errors
+///
+/// Returns an error if serializing an equation's sides fails.
+fn content_representative(theory: &panproto_gat::Theory) -> Result<panproto_gat::Theory, VcsError> {
+    use panproto_gat::{
+        DirectedEquation, Equation, Operation, Sort, SortClosure, SortParam, Theory,
+    };
+    let sorts = theory
+        .sorts
+        .iter()
+        .map(|sort| {
+            let names: Vec<Arc<str>> = sort.params.iter().map(|p| Arc::clone(&p.name)).collect();
+            let mut free = Vec::new();
+            let mut params = Vec::with_capacity(names.len());
+            for (i, param) in sort.params.iter().enumerate() {
+                let mut scope = ContentNames::new(&names[..i], free);
+                params.push(SortParam {
+                    name: Arc::from(format!("t{i}")),
+                    sort: scope.sort(&param.sort),
+                });
+                free = scope.free;
             }
-        };
-        sorts.push(content_bytes(&(
-            sort.name.as_ref(),
-            params,
-            &sort.kind,
-            closure,
-        ))?);
-    }
-    let mut ops = Vec::with_capacity(theory.ops.len());
-    for op in &theory.ops {
-        let names: Vec<Arc<str>> = op.inputs.iter().map(|(n, _, _)| Arc::clone(n)).collect();
-        let mut free = Vec::new();
-        let mut inputs: Vec<((String, Vec<ContentTerm>), &panproto_gat::Implicit)> =
-            Vec::with_capacity(names.len());
-        for (i, (_, sort, implicit)) in op.inputs.iter().enumerate() {
-            let mut scope = ContentScope {
-                telescope: &names[..i],
-                free,
-                bound: Vec::new(),
+            let closure = match &sort.closure {
+                SortClosure::Open => SortClosure::Open,
+                SortClosure::Closed(constructors) => {
+                    let mut constructors = constructors.clone();
+                    constructors.sort();
+                    SortClosure::Closed(constructors)
+                }
             };
-            inputs.push((scope.sort(sort), implicit));
-            free = scope.free;
-        }
-        let output = ContentScope {
-            telescope: &names,
-            free,
-            bound: Vec::new(),
-        }
-        .sort(&op.output);
-        ops.push(content_bytes(&(op.name.as_ref(), inputs, output))?);
-    }
-    let sides = |lhs: &panproto_gat::Term, rhs: &panproto_gat::Term| {
-        let mut scope = ContentScope {
-            telescope: &[],
-            free: Vec::new(),
-            bound: Vec::new(),
-        };
-        let l = scope.term(lhs);
-        let r = scope.term(rhs);
-        content_bytes(&(l, r))
+            Sort {
+                name: Arc::clone(&sort.name),
+                params,
+                kind: sort.kind.clone(),
+                closure,
+            }
+        })
+        .collect();
+    let ops = theory
+        .ops
+        .iter()
+        .map(|op| {
+            let names: Vec<Arc<str>> = op.inputs.iter().map(|(n, _, _)| Arc::clone(n)).collect();
+            let mut free = Vec::new();
+            let mut inputs = Vec::with_capacity(names.len());
+            for (i, (_, sort, implicit)) in op.inputs.iter().enumerate() {
+                let mut scope = ContentNames::new(&names[..i], free);
+                inputs.push((Arc::from(format!("t{i}")), scope.sort(sort), *implicit));
+                free = scope.free;
+            }
+            let output = ContentNames::new(&names, free).sort(&op.output);
+            Operation::with_implicit(Arc::clone(&op.name), inputs, output)
+        })
+        .collect();
+    let read = |first: &panproto_gat::Term, second: &panproto_gat::Term| {
+        let mut scope = ContentNames::new(&[], Vec::new());
+        let first = scope.term(first);
+        let second = scope.term(second);
+        (first, second)
     };
     let mut eqs = Vec::with_capacity(theory.eqs.len());
     for eq in &theory.eqs {
-        let forward = sides(&eq.lhs, &eq.rhs)?;
-        let backward = sides(&eq.rhs, &eq.lhs)?;
-        eqs.push(forward.min(backward));
+        let forward = read(&eq.lhs, &eq.rhs);
+        let backward = read(&eq.rhs, &eq.lhs);
+        let (lhs, rhs) = if rmp_serde::to_vec(&backward)? < rmp_serde::to_vec(&forward)? {
+            backward
+        } else {
+            forward
+        };
+        eqs.push(Equation::new("", lhs, rhs));
     }
-    let mut directed = Vec::with_capacity(theory.directed_eqs.len());
-    for deq in &theory.directed_eqs {
-        directed.push(content_bytes(&(
-            sides(&deq.lhs, &deq.rhs)?,
-            &deq.impl_term,
-            &deq.inverse,
-            &deq.source_kind,
-            &deq.target_kind,
-            &deq.coercion_class,
-        ))?);
-    }
-    let mut policies = Vec::with_capacity(theory.policies.len());
-    for policy in &theory.policies {
-        policies.push(content_bytes(policy)?);
-    }
-    let mut extends: Vec<Vec<u8>> = theory
-        .extends
+    let directed = theory
+        .directed_eqs
         .iter()
-        .map(|e| e.as_bytes().to_vec())
+        .map(|de| {
+            let (lhs, rhs) = read(&de.lhs, &de.rhs);
+            DirectedEquation {
+                name: Arc::from(""),
+                lhs,
+                rhs,
+                ..de.clone()
+            }
+        })
         .collect();
-    let mut parts = vec![sorts, ops, eqs, directed, policies];
-    for part in &mut parts {
-        part.sort();
-        part.dedup();
-    }
+    let mut extends = theory.extends.clone();
     extends.sort();
     extends.dedup();
-    parts.push(extends);
-    Ok(parts)
+    Ok(Theory::full(
+        "",
+        extends,
+        distinct(sorts),
+        distinct(ops),
+        distinct(eqs),
+        distinct(directed),
+        distinct(theory.policies.clone()),
+    ))
 }
 
-/// Compute the content hash of a GAT theory.
+/// Compute the content hash of a GAT theory: the
+/// [`theory_digest`](panproto_schema::canonical_theory::theory_digest) of
+/// its content representative.
 ///
 /// [`hash_theory`] addresses a theory's bytes, as the object store files
 /// it; this hash identifies its content. It is invariant under
@@ -814,28 +843,25 @@ fn theory_content(theory: &panproto_gat::Theory) -> Result<Vec<Vec<Vec<u8>>>, Vc
 ///   parameters and an operation's inputs (numbered by position in their
 ///   telescope), and `let` and `case` binders (numbered by nesting);
 /// - the orientation of an undirected equation;
+/// - the order of a case analysis's branches, and of a closed sort's
+///   constructors;
 /// - the theory's own name, equation and directed-equation names, and
 ///   hole names, which are labels.
 ///
 /// Everything else is content: sort, operation and constructor names,
 /// signatures, kinds, implicit flags, closures, terms, directed equations'
 /// orientation, implementations and coercion data, and policies.
-/// Implementation expressions are compared as written.
+/// Implementation expressions are compared as written. Branches of one
+/// constructor (a redundant case analysis) keep their written order.
 ///
 /// # Errors
 ///
 /// Returns an error if serialization fails.
 pub fn hash_theory_content(theory: &panproto_gat::Theory) -> Result<ObjectId, VcsError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"theory_content:");
-    for part in theory_content(theory)? {
-        hasher.update(&(part.len() as u64).to_le_bytes());
-        for item in part {
-            hasher.update(&(item.len() as u64).to_le_bytes());
-            hasher.update(&item);
-        }
-    }
-    Ok(ObjectId(hasher.finalize().into()))
+    let representative = content_representative(theory)?;
+    Ok(ObjectId(panproto_schema::canonical_theory::theory_digest(
+        &representative,
+    )))
 }
 
 /// Canonical theory morphism where `HashMap` fields become `BTreeMap` for deterministic hashing.

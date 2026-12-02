@@ -2,13 +2,16 @@
 //!
 //! Two theories have the same content when their declarations agree as
 //! sets, each declaration up to the names of its bound variables: a sort
-//! up to its parameter names, an operation up to its input names, an
-//! equation up to a bijective renaming of its variables and its
-//! orientation, and every term up to the names of its `let` and `case`
-//! binders. Names of theories, equations and holes are labels and are
+//! up to its parameter names and the order of its constructors, an
+//! operation up to its input names, an equation up to a bijective
+//! renaming of its variables and its orientation, and every term up to
+//! the names of its `let` and `case` binders and the order of its case
+//! branches. Names of theories, equations and holes are labels and are
 //! not compared. [`same_content`] decides this directly, by simultaneous
-//! traversal with an explicit correspondence of names, and is the oracle
-//! for a content hash: two theories hash alike exactly when it holds.
+//! traversal with an explicit correspondence of names, matching each
+//! case branch with an unmatched branch of the same constructor rather
+//! than by position, and is the oracle for a content hash: two theories
+//! hash alike exactly when it holds.
 
 use std::collections::BTreeMap;
 
@@ -120,29 +123,38 @@ impl Correspondence {
                 Term::Case(left_scrutinee, left_branches),
                 Term::Case(right_scrutinee, right_branches),
             ) => {
-                self.terms(left_scrutinee, right_scrutinee)
-                    && left_branches.len() == right_branches.len()
-                    && left_branches.iter().zip(right_branches).all(
-                        |(
-                            (left_ctor, left_binders, left_body),
-                            (right_ctor, right_binders, right_body),
-                        )| {
-                            if left_ctor != right_ctor || left_binders.len() != right_binders.len()
-                            {
-                                return false;
-                            }
-                            let depth = self.bound.len();
-                            self.bound.extend(
-                                left_binders
-                                    .iter()
-                                    .cloned()
-                                    .zip(right_binders.iter().cloned()),
-                            );
-                            let agree = self.terms(left_body, right_body);
-                            self.bound.truncate(depth);
-                            agree
-                        },
-                    )
+                if !self.terms(left_scrutinee, right_scrutinee)
+                    || left_branches.len() != right_branches.len()
+                {
+                    return false;
+                }
+                // Branches correspond by constructor, whatever their
+                // positions: the k-th branch of a constructor on one side
+                // with the k-th branch of it on the other.
+                let mut unmatched: Vec<&(String, Vec<String>, Term)> =
+                    right_branches.iter().collect();
+                for (left_ctor, left_binders, left_body) in left_branches {
+                    let Some(at) = unmatched.iter().position(|(c, _, _)| c == left_ctor) else {
+                        return false;
+                    };
+                    let (_, right_binders, right_body) = unmatched.remove(at);
+                    if left_binders.len() != right_binders.len() {
+                        return false;
+                    }
+                    let depth = self.bound.len();
+                    self.bound.extend(
+                        left_binders
+                            .iter()
+                            .cloned()
+                            .zip(right_binders.iter().cloned()),
+                    );
+                    let agree = self.terms(left_body, right_body);
+                    self.bound.truncate(depth);
+                    if !agree {
+                        return false;
+                    }
+                }
+                true
             }
             _ => false,
         }
