@@ -722,9 +722,74 @@ def test_chains_apply_across_a_fleet_derive_from_diffs_and_lift() -> None:
     derived = panproto.diff_to_protolens(record(proto, "text", "title"), record(proto, "title"))
     assert len(derived) == 2
     assert "drop_schema_edge" in derived.to_json()
-    identity = TheoryMorphism.identity(carrier_only("ThGraph", "Vertex"))
-    lifted = panproto.lift_protolens(chain, identity)
-    assert len(lifted) == len(chain)
+
+
+def kinded_protocol() -> panproto.Protocol:
+    return panproto.define_protocol(
+        {
+            "name": "kinded-fleet-test",
+            "schema_theory": "ThGraph",
+            "instance_theory": "ThWType",
+            "edge_rules": [],
+            "obj_kinds": ["object", "string", "text"],
+            "constraint_sorts": [],
+        }
+    )
+
+
+def kinded_record(proto: panproto.Protocol, kind: str, *fields: str) -> panproto.Schema:
+    builder = proto.schema()
+    builder.vertex("r", "object")
+    for field in fields:
+        builder.vertex(f"r.{field}", kind)
+        builder.edge("r", f"r.{field}", "prop", field)
+    return builder.build()
+
+
+def view(lens: panproto.Lens, schema: panproto.Schema, fields: dict[str, str]) -> object:
+    record = panproto.Instance.from_json(schema, "r", json.dumps(fields))
+    return json.loads(lens.get(record)[0].to_json())
+
+
+def test_a_chain_lifted_along_a_renaming_reads_the_renamed_schema_alike() -> None:
+    proto = kinded_protocol()
+    chain = panproto.remove_field("r.title")
+    renaming = TheoryMorphism("rename", "Kinds", "Renamed", {"string": "text", "object": "object"})
+    lifted = panproto.lift_protolens(chain, renaming)
+    original = kinded_record(proto, "string", "title", "body")
+    renamed = kinded_record(proto, "text", "title", "body")
+    fleet = panproto.apply_to_fleet(
+        lifted, {"renamed": renamed, "untitled": kinded_record(proto, "text", "body")}, proto
+    )
+    assert set(fleet.applied) == {"renamed"}
+    assert set(fleet.skipped) == {"untitled"}
+    fields = {"title": "t", "body": "b"}
+    expected = view(chain.instantiate(original, proto), original, fields)
+    assert expected == {"body": "b"}
+    assert view(fleet.applied["renamed"], renamed, fields) == expected
+
+
+def test_a_chain_of_two_steps_applies_across_a_fleet() -> None:
+    proto = kinded_protocol()
+    doc = {
+        "id": "drop_two",
+        "source": "s",
+        "target": "t",
+        "steps": [{"remove_field": "title"}, {"remove_field": "body"}],
+    }
+    chain = panproto.ProtolensChain.from_dsl_json(json.dumps(doc), "r")
+    assert len(chain) == 2
+    both = kinded_record(proto, "string", "title", "body", "note")
+    fleet = panproto.apply_to_fleet(
+        chain, {"both": both, "no_body": kinded_record(proto, "string", "title", "note")}, proto
+    )
+    assert set(fleet.applied) == {"both"}
+    assert set(fleet.skipped) == {"no_body"}
+    assert "r.body" in fleet.skipped["no_body"][0]
+    fields = {"title": "t", "body": "b", "note": "n"}
+    expected = view(chain.instantiate(both, proto), both, fields)
+    assert expected == {"note": "n"}
+    assert view(fleet.applied["both"], both, fields) == expected
 
 
 def counter_schema(*fields: str) -> panproto.Schema:
