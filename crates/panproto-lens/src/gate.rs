@@ -133,7 +133,7 @@ fn verdict(
 /// in each are matched by their synthesis keys, as definition 10 of the
 /// lens chapter of the book states it. The refusal names the first
 /// difference.
-fn tree_refusal(
+pub(crate) fn tree_refusal(
     view: &WInstance,
     complement: &Complement,
     again: &WInstance,

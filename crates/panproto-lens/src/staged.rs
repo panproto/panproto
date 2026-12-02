@@ -135,16 +135,30 @@ impl StagedLens {
 
     /// The source that `view` and `complement` determine.
     ///
+    /// Each stage, from the last, puts the source the stage after returned.
+    /// With more than one stage, the source is returned only once `get` of
+    /// every stage in order shows `view` again, as the gate of one stage
+    /// compares a view, the nodes the last stage synthesized matched by
+    /// their synthesis keys.
+    ///
     /// # Errors
     ///
     /// [`LensError::PathComplementMismatch`] for a complement of another number
-    /// of parts, and the error of the first stage, from the last, that refuses
-    /// the view it takes.
+    /// of parts, the error of the first stage, from the last, that refuses
+    /// the view it takes, and a put-domain refusal where `get` of the source
+    /// does not show `view`.
     pub fn put(&self, view: &WInstance, complement: &[Complement]) -> Result<WInstance, LensError> {
-        self.check_parts(complement)?;
+        let last = self.check_parts(complement)?;
         let mut source = view.clone();
         for (stage, part) in self.stages().rev().zip(complement.iter().rev()) {
             source = crate::put(stage, &source, part)?;
+        }
+        if self.single().is_none() {
+            let (again, taken) = self.get(&source)?;
+            let taken = self.check_parts(&taken)?;
+            if let Some(refusal) = crate::gate::tree_refusal(view, last, &again, taken) {
+                return Err(refusal);
+            }
         }
         Ok(source)
     }
