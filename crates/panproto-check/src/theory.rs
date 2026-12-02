@@ -410,4 +410,114 @@ mod tests {
             vec![change(TheoryChangeKind::ChangedOp, "inv")]
         );
     }
+
+    fn unary(name: &str) -> Operation {
+        Operation::unary(name, "a", "M", "M")
+    }
+
+    /// Sort `M`, `mul`, unary `inv`, `f`, `g`, `h`, `k`, constants `e`,
+    /// `c`, and `eqs`.
+    fn signature_with(eqs: Vec<Equation>) -> Theory {
+        let extra = vec![
+            Operation::nullary("e", "M"),
+            Operation::nullary("c", "M"),
+            unary("inv"),
+            unary("f"),
+            unary("g"),
+            unary("h"),
+            unary("k"),
+        ];
+        semigroup(eqs, extra)
+    }
+
+    fn un(op: &str, t: Term) -> Term {
+        app(op, vec![t])
+    }
+
+    fn times(a: Term, b: Term) -> Term {
+        app("mul", vec![a, b])
+    }
+
+    fn keeps_clients(old: Vec<Equation>, new: Vec<Equation>) {
+        let report = classify_theory_change(&signature_with(old), &signature_with(new));
+        assert_eq!(report.clients, CheckStatus::Passed, "{report:?}");
+    }
+
+    #[test]
+    fn a_law_joined_through_ground_instances_keeps_clients() {
+        let c = || app("c", vec![]);
+        keeps_clients(
+            vec![Equation::new("hk", un("h", c()), un("k", c()))],
+            vec![
+                Equation::new("a", un("h", c()), c()),
+                Equation::new("b", un("k", c()), c()),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_law_joined_through_a_chain_keeps_clients() {
+        let x = || var("x");
+        keeps_clients(
+            vec![Equation::new("fk", un("f", x()), un("k", x()))],
+            vec![
+                Equation::new("a", un("f", x()), un("g", x())),
+                Equation::new("b", un("g", x()), un("h", x())),
+                Equation::new("c3", un("h", x()), un("k", x())),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_right_inverse_from_a_commuted_left_inverse_keeps_clients() {
+        let x = || var("x");
+        let e = || app("e", vec![]);
+        keeps_clients(
+            vec![Equation::new("rinv", times(x(), un("inv", x())), e())],
+            vec![
+                Equation::new("linv", times(un("inv", x()), x()), e()),
+                Equation::new("comm", times(var("x"), var("y")), times(var("y"), var("x"))),
+            ],
+        );
+    }
+
+    /// The right inverse follows from the left inverse, the left unit and
+    /// associativity, through `inv(inv(x))`: the search, instantiating
+    /// `linv` read right to left at every class, reaches it.
+    #[test]
+    fn a_right_inverse_from_group_axioms_keeps_clients() {
+        let x = || var("x");
+        let e = || app("e", vec![]);
+        let group = vec![
+            Equation::new("linv", times(un("inv", x()), x()), e()),
+            Equation::new("lunit", times(e(), x()), x()),
+            assoc("assoc", "x", "y", "z"),
+        ];
+        let mut old = group.clone();
+        old.push(Equation::new("rinv", times(x(), un("inv", x())), e()));
+        let report = classify_theory_change(&signature_with(old), &signature_with(group));
+        assert_eq!(report.clients, CheckStatus::Passed, "{report:?}");
+        assert_eq!(report.classification, Classification::FullyCompatible);
+    }
+
+    /// `shift : f(x) = f(g(x))` grows the search past its budget, and
+    /// `period : g^3(f(x)) = g^9(f(x))`, which it does not entail, holds in
+    /// every model of at most three elements, so whether it is entailed is
+    /// undecided; the client inclusion is incomplete, and the verdict
+    /// counts it as breaking.
+    #[test]
+    fn an_undecided_law_is_incomplete_and_breaking() {
+        let x = || var("x");
+        let power = |n: usize| (0..n).fold(un("f", x()), |t, _| un("g", t));
+        let shift = Equation::new("shift", un("f", x()), un("f", un("g", x())));
+        let report = classify_theory_change(
+            &signature_with(vec![
+                shift.clone(),
+                Equation::new("period", power(3), power(9)),
+            ]),
+            &signature_with(vec![shift]),
+        );
+        assert_eq!(report.clients, CheckStatus::Incomplete, "{report:?}");
+        assert_eq!(report.classification, Classification::Breaking);
+    }
 }

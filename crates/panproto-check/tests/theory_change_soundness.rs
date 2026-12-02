@@ -35,9 +35,7 @@ fn mul(a: Term, b: Term) -> Term {
 
 /// The four laws, each with its variables in order. No law follows from
 /// the others, so a theory includes into another exactly when its laws
-/// are a subset of the other's. No side is a bare variable: undirected
-/// laws are used in both directions when the morphism check searches for
-/// a derivation, and a bare-variable side rewrites into every term.
+/// are a subset of the other's.
 fn laws() -> Vec<(Equation, Vec<&'static str>)> {
     let e = || app("e", vec![]);
     let inv = |t: Term| app("inv", vec![t]);
@@ -208,4 +206,169 @@ fn every_inclusion_verdict_is_sound_on_finite_models() {
     assert_eq!(verdicts.get("fully"), Some(&16));
     assert_eq!(verdicts.get("backward"), Some(&(81 - 16)));
     assert_eq!(verdicts.get("breaking"), Some(&(256 - 81)));
+}
+
+/// The variables of `t`, in order of first occurrence.
+fn variables(t: &Term, out: &mut Vec<String>) {
+    match t {
+        Term::Var(v) => {
+            if !out.iter().any(|x| x == v.as_ref()) {
+                out.push(v.to_string());
+            }
+        }
+        Term::App { args, .. } => args.iter().for_each(|a| variables(a, out)),
+        other => panic!("not first order: {other}"),
+    }
+}
+
+/// A pool of laws over `mul`, `e` and `inv`, several with a bare-variable
+/// side (`idem`, `lunit`, `lproj`, `invol`), some derivable from others
+/// (`idem` from `lproj`, `rinv` from `linv` and `comm`).
+fn wide_laws() -> Vec<Equation> {
+    let x = || var("x");
+    let y = || var("y");
+    let z = || var("z");
+    let e = || app("e", vec![]);
+    let inv = |t: Term| app("inv", vec![t]);
+    vec![
+        Equation::new("comm", mul(x(), y()), mul(y(), x())),
+        Equation::new("assoc", mul(mul(x(), y()), z()), mul(x(), mul(y(), z()))),
+        Equation::new("idem", mul(x(), x()), x()),
+        Equation::new("lunit", mul(e(), x()), x()),
+        Equation::new("lproj", mul(x(), y()), x()),
+        Equation::new("invol", inv(inv(x())), x()),
+        Equation::new("linv", mul(inv(x()), x()), e()),
+        Equation::new("rinv", mul(x(), inv(x())), e()),
+        Equation::new("anti", inv(mul(x(), y())), mul(inv(y()), inv(x()))),
+        Equation::new("inv_unit", inv(e()), e()),
+    ]
+}
+
+fn wide_theory(mask: usize) -> Theory {
+    let mut t = theory(0);
+    t.name = Arc::from(format!("W{mask}"));
+    let eqs: Vec<Equation> = wide_laws()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, eq)| eq)
+        .collect();
+    Theory::new(t.name, t.sorts, t.ops, eqs)
+}
+
+fn wide_reference_equations(mask: usize) -> Vec<r::Equation> {
+    wide_laws()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, eq)| {
+            let mut vars = Vec::new();
+            variables(&eq.lhs, &mut vars);
+            variables(&eq.rhs, &mut vars);
+            let names: Vec<&str> = vars.iter().map(String::as_str).collect();
+            r::Equation {
+                vars: vec!["M".to_owned(); vars.len()],
+                lhs: reference_term(&eq.lhs, &names),
+                rhs: reference_term(&eq.rhs, &names),
+            }
+        })
+        .collect()
+}
+
+/// Soundness over law sets drawn from [`wide_laws`], including laws with
+/// a bare-variable side: every pair of the four-law family `comm`,
+/// `assoc`, `idem`, `lunit` exhaustively, and a fixed pseudo-random
+/// sample of pairs of subsets of all ten. Each verdict that passes is
+/// checked on every algebra over at most two elements; each refusal is
+/// looked for a counter-model there, and the refusals without one (their
+/// least counter-models are larger) are counted. The tally of statuses
+/// and that count are pinned.
+#[test]
+fn inclusion_verdicts_over_laws_with_bare_variable_sides_are_sound() {
+    let sig = signature();
+    let all = algebras();
+    let models_of = |mask: usize| -> Vec<&r::Algebra> {
+        let eqs = wide_reference_equations(mask);
+        all.iter().filter(|a| r::is_model(&sig, &eqs, a)).collect()
+    };
+    // The first four laws of the pool are the issue's family.
+    let mut pairs: Vec<(usize, usize)> = (0..16usize)
+        .flat_map(|o| (0..16usize).map(move |n| (o, n)))
+        .collect();
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let pick = |bits: u64| {
+        (0..10)
+            .filter(|i| (bits >> (2 * i)).trailing_zeros() >= 2)
+            .fold(0, |m, i| m | (1 << i))
+    };
+    for _ in 0..600 {
+        let old = pick(next());
+        let new = pick(next());
+        pairs.push((old, new));
+    }
+    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    // Refusals with no counter-model on at most two elements, such as
+    // `assoc` from `idem`, whose least counter-model has three.
+    let mut beyond_two = 0usize;
+    for (old, new) in pairs {
+        let report = classify_theory_change(&wide_theory(old), &wide_theory(new));
+        if report.clients == CheckStatus::Passed {
+            let old_eqs = wide_reference_equations(old);
+            for n in models_of(new) {
+                assert!(
+                    r::is_model(&sig, &old_eqs, n),
+                    "W{old} -> W{new} was accepted, but a model of W{new} is not one of W{old}"
+                );
+            }
+        }
+        if report.clients == CheckStatus::Failed {
+            let old_eqs = wide_reference_equations(old);
+            if !models_of(new)
+                .iter()
+                .any(|n| !r::is_model(&sig, &old_eqs, n))
+            {
+                beyond_two += 1;
+            }
+        }
+        if report.models == CheckStatus::Passed {
+            let new_eqs = wide_reference_equations(new);
+            for m in models_of(old) {
+                assert!(
+                    r::is_model(&sig, &new_eqs, m),
+                    "W{new} -> W{old} was accepted, but a model of W{old} is not one of W{new}"
+                );
+            }
+        }
+        if report.models == CheckStatus::Failed {
+            let new_eqs = wide_reference_equations(new);
+            if !models_of(old)
+                .iter()
+                .any(|m| !r::is_model(&sig, &new_eqs, m))
+            {
+                beyond_two += 1;
+            }
+        }
+        *tally
+            .entry(format!("{:?}/{:?}", report.clients, report.models))
+            .or_default() += 1;
+    }
+    let pinned: BTreeMap<String, usize> = [
+        ("Failed/Failed", 393),
+        ("Failed/Incomplete", 2),
+        ("Failed/Passed", 212),
+        ("Incomplete/Failed", 1),
+        ("Incomplete/Passed", 1),
+        ("Passed/Failed", 204),
+        ("Passed/Passed", 43),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    assert_eq!((tally, beyond_two), (pinned, 83));
 }
