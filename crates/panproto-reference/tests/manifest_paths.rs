@@ -78,93 +78,92 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
     assert_eq!(documented, expected);
 }
 
+/// The lens laws and their reference paths, in manifest order.
+const LENSES_INCIDENCES: &[(&str, &[&str])] = &[
+    (
+        "lenses.l5",
+        &[
+            "panproto_reference::lens::GraphLens::check_put_domain",
+            "panproto_reference::lens::GraphLens::put",
+            "panproto_reference::lens::get",
+            "panproto_reference::lens::put",
+            "panproto_reference::lens::tree_get",
+            "panproto_reference::lens::tree_put",
+            "panproto_reference::lens::align_tree_view",
+            "panproto_reference::lens::child_get",
+            "panproto_reference::lens::child_put",
+            "panproto_reference::lens::child_put_together",
+            "panproto_reference::lens::child_put_solutions",
+        ],
+    ),
+    (
+        "lenses.l6",
+        &["panproto_reference::lens::compose_complement"],
+    ),
+    ("lenses.t3", &["panproto_reference::table::get"]),
+    (
+        "lenses.path-left-identity",
+        &[
+            "panproto_reference::path::LensPath::then",
+            "panproto_reference::path::get_path",
+            "panproto_reference::path::put_path",
+        ],
+    ),
+    (
+        "lenses.path-right-identity",
+        &[
+            "panproto_reference::path::LensPath::then",
+            "panproto_reference::path::get_path",
+            "panproto_reference::path::put_path",
+        ],
+    ),
+    (
+        "lenses.path-associativity",
+        &[
+            "panproto_reference::path::LensPath::then",
+            "panproto_reference::path::get_path",
+            "panproto_reference::path::put_path",
+        ],
+    ),
+    (
+        "lenses.fusion-soundness",
+        &[
+            "panproto_reference::path::get_path",
+            "panproto_reference::path::put_path",
+            "panproto_reference::lens::TreeShape::get",
+            "panproto_reference::lens::TreeShape::put",
+            "panproto_reference::lens::TableShape::get",
+            "panproto_reference::lens::TableShape::put",
+        ],
+    ),
+    (
+        "lenses.fb-graph-square",
+        &[
+            "panproto_reference::lens::graph_square",
+            "panproto_reference::lens::graph_put_square",
+        ],
+    ),
+    (
+        "lenses.fb-table-square",
+        &[
+            "panproto_reference::lens::table_square",
+            "panproto_reference::lens::table_put_square",
+            "panproto_reference::lens::relational_table_get",
+            "panproto_reference::lens::relational_table_put",
+        ],
+    ),
+    (
+        "lenses.remove-field",
+        &["panproto_reference::lens::tree_component_view"],
+    ),
+];
+
 #[test]
 fn lenses_law_to_public_path_incidences_are_exact() {
     let manifest_text = std::fs::read_to_string(correctness_manifest_path()).unwrap();
     let manifest = panproto_reference::manifest::load(&manifest_text).unwrap();
     let page = &manifest.pages["lenses"];
-    let expected = [
-        (
-            "lenses.l5",
-            vec![
-                "panproto_reference::lens::GraphLens::check_put_domain".to_owned(),
-                "panproto_reference::lens::GraphLens::put".to_owned(),
-                "panproto_reference::lens::get".to_owned(),
-                "panproto_reference::lens::put".to_owned(),
-                "panproto_reference::lens::tree_get".to_owned(),
-                "panproto_reference::lens::tree_put".to_owned(),
-                "panproto_reference::lens::align_tree_view".to_owned(),
-                "panproto_reference::lens::child_get".to_owned(),
-                "panproto_reference::lens::child_put".to_owned(),
-                "panproto_reference::lens::child_put_together".to_owned(),
-                "panproto_reference::lens::child_put_solutions".to_owned(),
-            ],
-        ),
-        (
-            "lenses.l6",
-            vec!["panproto_reference::lens::compose_complement".to_owned()],
-        ),
-        (
-            "lenses.t3",
-            vec!["panproto_reference::table::get".to_owned()],
-        ),
-        (
-            "lenses.path-left-identity",
-            vec![
-                "panproto_reference::path::LensPath::then".to_owned(),
-                "panproto_reference::path::get_path".to_owned(),
-                "panproto_reference::path::put_path".to_owned(),
-            ],
-        ),
-        (
-            "lenses.path-right-identity",
-            vec![
-                "panproto_reference::path::LensPath::then".to_owned(),
-                "panproto_reference::path::get_path".to_owned(),
-                "panproto_reference::path::put_path".to_owned(),
-            ],
-        ),
-        (
-            "lenses.path-associativity",
-            vec![
-                "panproto_reference::path::LensPath::then".to_owned(),
-                "panproto_reference::path::get_path".to_owned(),
-                "panproto_reference::path::put_path".to_owned(),
-            ],
-        ),
-        (
-            "lenses.fusion-soundness",
-            vec![
-                "panproto_reference::path::get_path".to_owned(),
-                "panproto_reference::path::put_path".to_owned(),
-                "panproto_reference::lens::TreeShape::get".to_owned(),
-                "panproto_reference::lens::TreeShape::put".to_owned(),
-                "panproto_reference::lens::TableShape::get".to_owned(),
-                "panproto_reference::lens::TableShape::put".to_owned(),
-            ],
-        ),
-        (
-            "lenses.fb-graph-square",
-            vec![
-                "panproto_reference::lens::graph_square".to_owned(),
-                "panproto_reference::lens::graph_put_square".to_owned(),
-            ],
-        ),
-        (
-            "lenses.fb-table-square",
-            vec![
-                "panproto_reference::lens::table_square".to_owned(),
-                "panproto_reference::lens::table_put_square".to_owned(),
-                "panproto_reference::lens::relational_table_get".to_owned(),
-                "panproto_reference::lens::relational_table_put".to_owned(),
-            ],
-        ),
-        (
-            "lenses.remove-field",
-            vec!["panproto_reference::lens::tree_component_view".to_owned()],
-        ),
-    ];
-    for (id, references) in expected {
+    for &(id, references) in LENSES_INCIDENCES {
         let law = page.laws.iter().find(|law| law.id == id).unwrap();
         assert_eq!(law.references, references, "unexpected references for {id}");
     }
