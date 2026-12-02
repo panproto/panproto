@@ -46,7 +46,9 @@ pub fn compile(
         }
     })?;
 
-    check_severed(src, migration)?;
+    if let Some(error) = crate::existence::severed_edge_errors(src, migration).next() {
+        return Err(error);
+    }
 
     // Step 1: Compute surviving vertices (target vertices in the image of vertex_map).
     let mut surviving_verts = HashSet::new();
@@ -160,24 +162,6 @@ pub fn compile(
         expansion_path: HashMap::new(),
         severed: migration.severed.clone(),
     })
-}
-
-/// Every severed edge is a source edge with no entry in the edge map.
-fn check_severed(src: &Schema, migration: &Migration) -> Result<(), ExistenceError> {
-    for edge in &migration.severed {
-        if !src.edges.contains_key(edge) {
-            return Err(ExistenceError::UndeclaredSeveredEdge {
-                edge: Box::new(edge.clone()),
-            });
-        }
-        if let Some(image) = migration.edge_map.get(edge) {
-            return Err(ExistenceError::SeveredEdgeHasImage {
-                edge: Box::new(edge.clone()),
-                image: Box::new(image.clone()),
-            });
-        }
-    }
-    Ok(())
 }
 
 /// The arrow of `label` in hyper-edge `hyper_edge` of `schema`: the schema

@@ -110,7 +110,8 @@ pub const WELL_KNOWN_SORTS: &[WellKnownSort] = &[
 
 /// Check existence conditions for a migration.
 ///
-/// Always checks: vertex map validity, edge map validity, kind consistency.
+/// Always checks vertex and edge map validity, kind consistency, and whether
+/// severed edges belong to the source schema and have no explicit image.
 ///
 /// Conditional checks are gated by the well-known-sort convention (see
 /// [`WELL_KNOWN_SORTS`]): an obligation fires only when its conventionally-
@@ -157,11 +158,34 @@ pub fn check_existence(
     errors.extend(check_vertex_map(src, tgt, migration));
     errors.extend(check_edge_map(src, tgt, migration));
     errors.extend(check_kind_consistency(src, tgt, migration));
+    errors.extend(severed_edge_errors(src, migration));
 
     ExistenceReport {
         valid: errors.is_empty(),
         errors,
     }
+}
+
+/// The invalid severed edges in schema edge order. Membership in the
+/// source schema is checked before the absence of an explicit image.
+pub(crate) fn severed_edge_errors<'a>(
+    src: &'a Schema,
+    migration: &'a Migration,
+) -> impl Iterator<Item = ExistenceError> + 'a {
+    migration.severed.iter().filter_map(move |edge| {
+        if !src.edges.contains_key(edge) {
+            return Some(ExistenceError::UndeclaredSeveredEdge {
+                edge: Box::new(edge.clone()),
+            });
+        }
+        migration
+            .edge_map
+            .get(edge)
+            .map(|image| ExistenceError::SeveredEdgeHasImage {
+                edge: Box::new(edge.clone()),
+                image: Box::new(image.clone()),
+            })
+    })
 }
 
 /// Verify that every mapped vertex exists in both source and target schemas.
