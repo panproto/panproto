@@ -14,7 +14,7 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 
 - **Composition of compiled migrations** (`panproto-mig`): `compose_compiled`, which C, WASM and TypeScript compose with.
 
-- **Lenses of several stages** (`panproto-lens`): `StagedLens` holds a chain whose steps no one migration composes as one lens, with one complement. `ProtolensChain::instantiate_staged` and `CompiledLens::instantiate_staged` return it; Python, TypeScript, C and the CLI get, put and check laws with it. ([#404](https://github.com/panproto/panproto/issues/404))
+- **Lenses of several stages** (`panproto-lens`): `StagedLens` holds a chain whose steps no one migration composes as one lens, with a complement of one part per stage. `ProtolensChain::instantiate_staged` and `CompiledLens::instantiate_staged` return it; Python, TypeScript, C and the CLI get, put and check laws with it. Put runs the stages from the last and returns a source only once get of every stage in order shows the view again, in memory and through JSON, so PutGet holds of the whole lens; GetPut holds in memory, and through JSON where JSON holds the source and the view of every stage as they are (statement 4 of L-lenses-5). ([#404](https://github.com/panproto/panproto/issues/404))
 
 ### Changed
 
@@ -47,6 +47,8 @@ Breaking changes are described with their replacements in [Upgrade from 0.78 to 
 - **Composition in C and WASM lost coercions and resolvers' images** (`panproto-c`, `panproto-wasm`): the maps of the two handles were chained without their schemas.
 
 - **`invert` refuses a migration that severs an edge** (`panproto-mig`).
+
+- **Removing a field over which a key is declared refused every instance** (`panproto-lens`): `drop_sort` and the removal of a schema vertex left the key, and every other declaration over the removed vertices, in the target, which then did not validate. Both now cut the schema as `panproto_schema::induce_on_vertices` does, which removes declarations, required edges, orderings, variants and the other entries that name a removed vertex or an edge into one, and checks the result against the protocol.
 
 ## [0.78.1] - 2026-12-01
 

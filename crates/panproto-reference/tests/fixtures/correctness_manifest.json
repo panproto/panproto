@@ -5305,6 +5305,24 @@
               "crate": "panproto-lens",
               "binary": "panproto-lens::tree_put_of_fields_that_children_hold",
               "test": "complements_with_and_without_the_new_records_put_alike_through_the_graph"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::staged_lenses_satisfy_the_laws",
+              "test": "every_lens_of_two_stages_satisfies_the_laws_in_memory_and_through_json"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::staged_lenses_satisfy_the_laws",
+              "test": "put_through_json_refuses_a_source_each_stage_puts_that_get_shows_otherwise"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::staged_lenses_satisfy_the_laws",
+              "test": "json_does_not_hold_the_view_of_the_first_stage_of_a_null"
             }
           ]
         },
