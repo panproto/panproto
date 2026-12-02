@@ -295,17 +295,16 @@ fn comparable(complement: &Complement) -> serde_json::Value {
     value
 }
 
-/// `candidate`, or, under fault injection, what the injected fault makes
-/// of it.
+/// Apply the configured fault to the candidate.
+#[cfg(any(test, feature = "fault-injection"))]
 fn corrupted(candidate: WInstance) -> WInstance {
-    #[cfg(any(test, feature = "fault-injection"))]
-    {
-        crate::fault::apply(candidate)
-    }
-    #[cfg(not(any(test, feature = "fault-injection")))]
-    {
-        candidate
-    }
+    crate::fault::apply(candidate)
+}
+
+/// Pass through the candidate when fault injection is disabled.
+#[cfg(not(any(test, feature = "fault-injection")))]
+const fn corrupted(candidate: WInstance) -> WInstance {
+    candidate
 }
 
 /// The source put restores from `view` and `complement` reading the view

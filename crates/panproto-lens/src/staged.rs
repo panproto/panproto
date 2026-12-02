@@ -77,6 +77,7 @@ impl StagedLens {
     }
 
     /// The stages, in the order `get` runs them.
+    #[must_use]
     pub fn stages(&self) -> impl DoubleEndedIterator<Item = &Arc<Lens>> {
         std::iter::once(&self.first).chain(&self.rest)
     }
