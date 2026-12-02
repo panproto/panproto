@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use panproto_gat::Name;
 use panproto_inst::{Node, RestrictPlan, WInstance, wtype_restrict_with_plan};
-use panproto_mig::{ExistenceError, Migration, check_existence, compile, compose};
+use panproto_mig::{
+    ComposeError, ComposeRefusal, ExistenceError, Migration, check_existence, compile, compose,
+};
 use panproto_schema::{Edge, Protocol, Schema, SchemaBuilder};
 
 fn edge(src: &str, tgt: &str, name: Option<&str>) -> Edge {
@@ -59,8 +61,7 @@ fn migration(vertices: &[&str], edges: &[(Edge, Edge)]) -> Migration {
     }
 }
 
-#[test]
-fn the_identity_composes_on_a_hyper_edge_of_many_labels() {
+fn schema_with_wide_hyper_edges() -> Schema {
     let protocol = Protocol::default();
     let mut builder = SchemaBuilder::new(&protocol)
         .vertex("t", "table", None)
@@ -75,14 +76,44 @@ fn the_identity_composes_on_a_hyper_edge_of_many_labels() {
         signature.insert(format!("c{i}"), column);
     }
     signature.insert("t".to_owned(), "t".to_owned());
-    let s = builder
-        .hyper_edge("h", "table", signature, "t")
+    builder
+        .hyper_edge("h", "table", signature.clone(), "t")
+        .unwrap()
+        .hyper_edge("retargeted", "table", signature, "t")
         .unwrap()
         .build()
-        .unwrap();
-    let mut m = identity(&s);
-    m.hyper_edge_map.insert("h".into(), "h".into());
-    compose(&m, &m, &s, &s, &s).expect("the identity is a unit");
+        .unwrap()
+}
+
+#[test]
+fn the_identity_composes_on_a_hyper_edge_of_many_labels() {
+    let schema = schema_with_wide_hyper_edges();
+    let mut migration = identity(&schema);
+    migration.hyper_edge_map.insert("h".into(), "h".into());
+    compose(&migration, &migration, &schema, &schema, &schema).expect("the identity is a unit");
+}
+
+#[test]
+fn retargeting_a_wide_fan_still_hits_the_tabulation_bound() {
+    let schema = schema_with_wide_hyper_edges();
+    let unchanged = identity(&schema);
+    let mut retarget = unchanged.clone();
+    retarget.hyper_resolver.insert(
+        ("h".into(), vec!["c0".into()]),
+        ("retargeted".into(), HashMap::new()),
+    );
+    let composed = compose(&retarget, &unchanged, &schema, &schema, &schema);
+    assert!(
+        matches!(
+            &composed,
+            Err(ComposeError::Inexpressible(ComposeRefusal::FanTooLarge {
+                hyper_edge,
+                labels: 11,
+                limit: 10,
+            })) if hyper_edge == "h"
+        ),
+        "{composed:?}"
+    );
 }
 
 #[test]
