@@ -4,12 +4,20 @@ use std::collections::{HashMap, HashSet};
 
 use panproto_gat::Name;
 use panproto_inst::FieldTransform;
+use panproto_inst::restrict_plan::{EdgeFate, EdgeImage};
 use panproto_inst::value::Value;
 use panproto_schema::{Edge, Schema, Vertex};
 
 use crate::Lens;
 use crate::error::LensError;
 use crate::protolens::ComplementConstructor;
+
+/// The target edge and leaf kind that a parent-held default represents.
+#[derive(Debug)]
+pub struct DefaultPlacement {
+    pub edge: Edge,
+    pub kind: Name,
+}
 
 /// Attach defaults to the nearest source-owned parent as executable
 /// [`FieldTransform::AddField`] operations.
@@ -20,7 +28,8 @@ use crate::protolens::ComplementConstructor;
 /// bare sort default lacks. A default is executable only when the added
 /// vertex is a leaf (it has no outgoing edge, so it is an attribute rather
 /// than a structural vertex) and has one named incoming edge from a vertex
-/// represented in the source instance.
+/// represented in the source instance. Returns the placements of the
+/// defaults that were attached.
 #[allow(
     clippy::too_many_lines,
     reason = "the ordered default-resolution policy is clearer as one linear pass"
@@ -30,9 +39,9 @@ pub fn attach_defaults(
     target_schema: &Schema,
     defaults: &HashMap<Name, Value>,
     require_all: bool,
-) -> Result<(), LensError> {
+) -> Result<Vec<DefaultPlacement>, LensError> {
     if defaults.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let remapped_targets: HashSet<&Name> = lens.compiled.vertex_remap.values().collect();
@@ -67,7 +76,7 @@ pub fn attach_defaults(
     }
 
     let mut used = HashSet::new();
-    let mut additions: Vec<(Name, String, Value)> = Vec::new();
+    let mut additions = Vec::new();
 
     for (vertex_id, vertex) in added_vertices {
         let mut eligible: Vec<(&Edge, Name)> = target_schema
@@ -196,7 +205,15 @@ pub fn attach_defaults(
         };
 
         used.insert(default_key.clone());
-        additions.push((source_anchor, field_name.to_string(), value.clone()));
+        additions.push((
+            source_anchor,
+            field_name.to_string(),
+            value.clone(),
+            DefaultPlacement {
+                edge: edge.clone(),
+                kind: vertex.kind.clone(),
+            },
+        ));
     }
 
     if require_all {
@@ -214,7 +231,8 @@ pub fn attach_defaults(
         }
     }
 
-    for (anchor, key, value) in additions {
+    let mut placements = Vec::with_capacity(additions.len());
+    for (anchor, key, value, placement) in additions {
         let transforms = lens
             .compiled
             .field_transforms
@@ -232,11 +250,46 @@ pub fn attach_defaults(
                     "conflicting defaults target field `{key}` on source vertex `{anchor}`"
                 )));
             }
-            continue;
+        } else {
+            transforms.push(FieldTransform::AddField { key, value });
         }
-        transforms.push(FieldTransform::AddField { key, value });
+        placements.push(placement);
     }
 
+    Ok(placements)
+}
+
+/// Parent-held defaults travel unchanged through the instance field layer.
+/// Reject a later stage whose structural change would require moving, losing
+/// or retyping the field, or make its placement ambiguous.
+pub fn check_placements(
+    placements: &[(Name, DefaultPlacement)],
+    step: &Name,
+    lens: &Lens,
+) -> Result<(), LensError> {
+    if placements.is_empty() {
+        return Ok(());
+    }
+    let source = &lens.src_schema;
+    let target = &lens.tgt_schema;
+    let image = EdgeImage::compile(source, target, &lens.compiled)?;
+    for (added_by, placement) in placements {
+        let edge = &placement.edge;
+        let same_edge = matches!(image.fate(edge), Some(EdgeFate::Keep(kept)) if kept == edge);
+        let same_leaf = target.vertices.get(&edge.tgt).is_some_and(|vertex| {
+            vertex.kind == placement.kind && target.outgoing_edges(&edge.tgt).is_empty()
+        });
+        let competing_edge = target.outgoing_edges(&edge.src).iter().any(|other| {
+            other != edge && other.name == edge.name && !source.edges.contains_key(other)
+        });
+        if !same_edge || !same_leaf || competing_edge {
+            return Err(LensError::DefaultFieldChanged {
+                added_by: added_by.clone(),
+                changed_by: step.clone(),
+                edge: Box::new(edge.clone()),
+            });
+        }
+    }
     Ok(())
 }
 

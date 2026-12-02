@@ -52,11 +52,11 @@ A chain has the get and the put of its steps in sequence. Its migration is read 
 
 In Python, `chain.instantiate` returns a `Lens` for every chain that has one, where it refused most chains of two or more steps. `Lens.stage_count` says of how many stages. The complement is one value, and `Complement.to_dict` gives `{"stages": [...]}` for a lens of several stages.
 
-In C and TypeScript, instantiating and composing return such a lens where they refused it. The operations of a lens take it; those of a compiled migration refuse it, in C with `NotSingleStage`. The typed complements of the Swift and Haskell bindings hold the complement of a lens of one stage.
+In C and TypeScript, instantiating and composing return such a lens where they refused it. The operations of a lens take it; those of a compiled migration refuse it, in C with `NotSingleStage`. The typed complements of the Swift and Haskell bindings hold the complement of a lens of one stage. The Haskell decoder reports a serialization error when it receives a staged complement.
 
 The name of the step that `remove_field` gives is `remove_sort_<field>`, where it was `drop_sort_<field>`. A complement taken through a chain that removes vertices and adds others names the earlier migration, and is refused: take it again.
 
-A default that a step adds is a field of the parent node. When a later step of the same chain changes the edge into the added field, the lens of the whole chain shows the default as the final schema names it, and the steps run one at a time leave it under the name it was added with.
+A default that a step adds is a field of the parent node. If a later step changes the default's edge or its leaf, or adds a competing edge for the same parent field, both fused and staged instantiation refuse the chain with `LensError::DefaultFieldChanged`. The error names the step that added the default and the step that changed its placement.
 
 ## Views that move a node
 

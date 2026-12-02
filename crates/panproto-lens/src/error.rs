@@ -342,6 +342,17 @@ pub enum LensError {
         stages: usize,
     },
 
+    /// A later protolens step changes the placement of a parent-held default.
+    #[error("step `{changed_by}` changes default field {edge:?} added by step `{added_by}`")]
+    DefaultFieldChanged {
+        /// The step that placed the default.
+        added_by: panproto_gat::Name,
+        /// The step that changed the default's edge or leaf.
+        changed_by: panproto_gat::Name,
+        /// The edge the default represents in the intermediate schema.
+        edge: Box<panproto_schema::Edge>,
+    },
+
     /// A chain holds some of the parts of a step, or not in their order.
     #[error("the {parts} parts of step `{step}` are not together and in order in the chain")]
     IncompleteStep {

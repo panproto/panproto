@@ -773,3 +773,137 @@ fn removing_the_field_of_a_key_leaves_a_schema_whose_lens_runs() {
         );
     }
 }
+
+fn parent_held_default_fixture() -> (Schema, ProtolensChain, ProtolensChain) {
+    let s = schema(
+        &[
+            ("r", "object"),
+            ("p", "object"),
+            ("q", "object"),
+            ("q.n", "string"),
+        ],
+        &[
+            ("r", "p", "prop", Some("p")),
+            ("r", "q", "prop", Some("q")),
+            ("q", "q.n", "prop", Some("n")),
+        ],
+    );
+    let add = combinators::add_field_with_label(
+        "p",
+        "p.n",
+        "n",
+        "string",
+        Value::Str("default".to_owned()),
+    );
+    let rename_other = combinators::rename_field("q", "q.n", "n", "other");
+    (s, add, rename_other)
+}
+
+#[test]
+fn a_chain_refuses_changes_to_the_edge_of_a_parent_held_default() {
+    use panproto_gat::{TheoryConstraint, TheoryEndofunctor};
+    use panproto_lens::{ComplementConstructor, Composition, LensError, Protolens};
+
+    let protocol = Protocol::default();
+    let (s, add, rename_other) = parent_held_default_fixture();
+    let retype = one(Protolens {
+        name: "retype_default".into(),
+        source: TheoryEndofunctor {
+            name: "id".into(),
+            precondition: TheoryConstraint::Unconstrained,
+            transform: TheoryTransform::Identity,
+        },
+        target: TheoryEndofunctor {
+            name: "retype_default".into(),
+            precondition: TheoryConstraint::Unconstrained,
+            transform: TheoryTransform::ChangeSchemaVertexKind {
+                vertex_id: "p.n".into(),
+                old_kind: "string".into(),
+                new_kind: "boolean".into(),
+            },
+        },
+        complement_constructor: ComplementConstructor::Empty,
+        composition: Composition::Step,
+    });
+    let mutations = [
+        combinators::rename_field("p", "p.n", "n", "z"),
+        combinators::remove_field("p.n"),
+        one(elementary::drop_edge("p", "p.n", Some(Name::from("n")))),
+        combinators::nest_field(
+            "p",
+            "p.n",
+            "p.inner",
+            "object",
+            "prop",
+            Some(Name::from("n")),
+            "inner",
+            "n",
+        ),
+        combinators::hoist_field("r", "p", "p.n"),
+        retype,
+        one(elementary::add_edge("p.n", "q.n", "child", "prop")),
+        one(elementary::add_edge("p", "q.n", "n", "prop")),
+    ];
+    let stage_name = |chain: &ProtolensChain| {
+        chain
+            .steps
+            .iter()
+            .map(|step| step.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    let added_name = stage_name(&add);
+
+    for mutation in mutations {
+        let changed_name = stage_name(&mutation);
+        let chain = combinators::pipeline(vec![add.clone(), rename_other.clone(), mutation]);
+        let fused = chain.fuse().unwrap();
+        let expect_refusal = |error: LensError| {
+            assert!(
+                matches!(
+                    &error,
+                    LensError::DefaultFieldChanged { added_by, changed_by, edge }
+                        if added_by.as_str() == added_name
+                            && changed_by.as_str() == changed_name
+                            && **edge == crate::edge(("p", "p.n", "prop", Some("n")))
+                ),
+                "{added_name} followed by {changed_name} gave {error:?}",
+            );
+        };
+        expect_refusal(chain.instantiate(&s, &protocol).unwrap_err());
+        expect_refusal(chain.instantiate_staged(&s, &protocol).unwrap_err());
+        expect_refusal(fused.instantiate(&s, &protocol).unwrap_err());
+        let sequential = chain.instantiate_sequential(&s, &protocol);
+        assert!(
+            sequential.is_err(),
+            "{changed_name} was accepted sequentially"
+        );
+        if let Err(error) = sequential {
+            expect_refusal(error);
+        }
+    }
+}
+
+#[test]
+fn a_same_named_field_on_another_parent_can_be_renamed() {
+    let protocol = Protocol::default();
+    let (s, add, rename_other) = parent_held_default_fixture();
+    let unrelated = combinators::pipeline(vec![add, rename_other]);
+    let source = tree(
+        "r",
+        &[
+            (0, ("r", "p", "prop", Some("p")), None),
+            (0, ("r", "q", "prop", Some("q")), None),
+            (2, ("q", "q.n", "prop", Some("n")), Some("unrelated")),
+        ],
+    );
+    let expected = unrelated.instantiate_staged(&s, &protocol).unwrap();
+    let (view, _) = expected.get(&source).unwrap();
+    assert_eq!(
+        view.nodes[&1].extra_fields.get("n"),
+        Some(&Value::Str("default".into()))
+    );
+    assert_eq!(view.arcs[2].2.name.as_deref(), Some("other"));
+    let fused = unrelated.instantiate(&s, &protocol).unwrap();
+    assert_eq!(shown(&get(&fused, &source).unwrap().0), shown(&view));
+}

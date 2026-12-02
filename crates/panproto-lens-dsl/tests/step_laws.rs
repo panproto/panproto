@@ -660,3 +660,49 @@ fn step_law_drop_equation() {
         &nested_instance(),
     );
 }
+
+#[test]
+fn ordered_value_stages_cannot_hide_a_default_field_change() {
+    use panproto_lens::LensError;
+
+    let protocol = step_protocol();
+    let schema = nested_schema_declaring(&[("derived", "integer")], &[]);
+    let source = nested_instance();
+    let fixtures = [
+        r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+            { "add_field": { "name": "note", "kind": "string", "fallback": "d" } },
+            { "compute_field": { "target": "derived", "expr": "1" } },
+            { "rename_field": { "old": "note", "new": "heading" } }
+        ] }"#,
+        r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+            { "add_field": {
+                "name": "note", "kind": "string", "fallback": "d", "expr": "title"
+            } },
+            { "rename_field": { "old": "note", "new": "heading" } }
+        ] }"#,
+    ];
+    for fixture in fixtures {
+        let compiled = compile_doc(fixture);
+        let refusal = |error: LensError| {
+            assert!(
+                matches!(
+                    &error,
+                    LensError::DefaultFieldChanged { added_by, changed_by, edge: default }
+                        if added_by.as_str().contains("doc.note")
+                            && changed_by.as_str().contains("heading")
+                            && **default == edge("doc", "doc.note", "prop", "note")
+                ),
+                "expected a refusal naming both steps, got {error:?}",
+            );
+        };
+        match compiled.instantiate_staged(&schema, &protocol) {
+            Ok(lens) => {
+                let (view, _) = lens.get(&source).expect("staged get succeeds");
+                let json = panproto_inst::to_json(lens.tgt_schema(), &view).unwrap();
+                panic!("changed default was accepted with view {json}");
+            }
+            Err(error) => refusal(error),
+        }
+        refusal(compiled.instantiate(&schema, &protocol).unwrap_err());
+    }
+}

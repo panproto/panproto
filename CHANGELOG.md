@@ -48,6 +48,8 @@ Breaking changes are described with their replacements in [Upgrade from 0.79 to 
 
 - **A default of a field removed and added again in one chain was lost** (`panproto-lens`).
 
+- **Staged instantiation could retain a default under its old field name** (`panproto-lens`, `panproto-lens-dsl`). Instantiation returns `DefaultFieldChanged` when a later step changes the placement of a parent-held default, even across a value-transform stage.
+
 - **Composition in C and WASM lost coercions and resolvers' images** (`panproto-c`, `panproto-wasm`): the maps of the two handles were chained without their schemas.
 
 - **`invert` refuses a migration that severs an edge** (`panproto-mig`).

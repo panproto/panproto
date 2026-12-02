@@ -51,12 +51,13 @@ use std::sync::Arc;
 
 use panproto_gat::{Name, Operation, Sort, Theory, TheoryEndofunctor, TheoryTransform};
 use panproto_inst::value::Value;
-use panproto_inst::{CompiledMigration, RestrictPlan};
+use panproto_inst::{BoundaryProtocols, CompiledMigration, FieldTransform, RestrictPlan};
 use panproto_schema::{Edge, Protocol, Schema, Vertex};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::Lens;
+use crate::default_synthesis::{DefaultPlacement, attach_defaults, check_placements};
 use crate::error::LensError;
 use crate::step_migration::StepStatement;
 
@@ -333,9 +334,11 @@ impl Protolens {
     ///
     /// Returns [`LensError::ProtolensError`] if either endofunctor's
     /// transform fails to apply, and [`LensError::NotSingleStage`] if no one
-    /// lens is the composite of a fused protolens's steps.
+    /// lens is the composite of a fused protolens's steps, or
+    /// [`LensError::DefaultFieldChanged`] if a step changes a field that an
+    /// earlier step added with a parent-held default.
     pub fn instantiate(&self, schema: &Schema, protocol: &Protocol) -> Result<Lens, LensError> {
-        self.instantiate_at(schema, protocol, false)
+        self.instantiate_at(schema, protocol, false, &mut Vec::new())
     }
 
     /// [`Self::instantiate`], with the precondition of every part checked at its
@@ -345,9 +348,10 @@ impl Protolens {
         schema: &Schema,
         protocol: &Protocol,
         check: bool,
+        placements: &mut Vec<(Name, DefaultPlacement)>,
     ) -> Result<Lens, LensError> {
         if let Composition::Fused(steps) = &self.composition {
-            return compose_steps(&step_lenses(steps, schema, protocol, check)?);
+            return compose_steps(&step_lenses(steps, schema, protocol, check, placements)?);
         }
 
         // 1. Compute source schema: F(S)
@@ -375,11 +379,17 @@ impl Protolens {
             src_schema,
             tgt_schema,
         };
+        check_placements(placements, &self.name, &lens)?;
         attach_exact_vertex_kind_coercions(&mut lens, &self.target.transform)?;
         let defaults =
             crate::default_synthesis::constructor_defaults(&self.complement_constructor)?;
         let target_schema = lens.tgt_schema.clone();
-        crate::default_synthesis::attach_defaults(&mut lens, &target_schema, &defaults, false)?;
+        let added = attach_defaults(&mut lens, &target_schema, &defaults, false)?;
+        placements.extend(
+            added
+                .into_iter()
+                .map(|placement| (self.name.clone(), placement)),
+        );
         Ok(lens)
     }
 
@@ -405,15 +415,7 @@ impl Protolens {
         self.check_applicability(schema)
             .map_err(|reasons| LensError::ProtolensInapplicable { reasons })?;
         let lens = self.instantiate(schema, protocol)?;
-        RestrictPlan::compile_with_protocols(
-            &lens.src_schema,
-            &lens.tgt_schema,
-            &lens.compiled,
-            panproto_inst::BoundaryProtocols {
-                src: protocol,
-                tgt: protocol,
-            },
-        )?;
+        check_stage_plan(&lens, protocol)?;
         Ok(lens)
     }
 
@@ -1089,7 +1091,8 @@ impl ProtolensChain {
     /// [`LensError::CompositionMismatch`] if adjacent steps' endofunctors
     /// are not composable, and [`LensError::NotSingleStage`] where no one lens
     /// is known to be the composite ([`Self::instantiate_staged`] then runs the
-    /// steps in sequence). An empty chain is the identity lens.
+    /// steps in sequence). A later change to an earlier parent-held default
+    /// returns [`LensError::DefaultFieldChanged`]. An empty chain is the identity lens.
     pub fn instantiate(&self, schema: &Schema, protocol: &Protocol) -> Result<Lens, LensError> {
         if self.steps.is_empty() {
             return Ok(identity_lens(schema));
@@ -1100,6 +1103,16 @@ impl ProtolensChain {
     /// The lenses of the steps, each at the target schema of the one before. Each
     /// step's precondition is checked there.
     fn lenses(&self, schema: &Schema, protocol: &Protocol) -> Result<Vec<Lens>, LensError> {
+        step_lenses(
+            &self.composable_stages()?,
+            schema,
+            protocol,
+            true,
+            &mut Vec::new(),
+        )
+    }
+
+    fn composable_stages(&self) -> Result<Vec<Protolens>, LensError> {
         let stages = self.stages()?;
         for window in stages.windows(2) {
             if !protolens_composable(&window[0], &window[1]) {
@@ -1110,7 +1123,7 @@ impl ProtolensChain {
                 )));
             }
         }
-        step_lenses(&stages, schema, protocol, true)
+        Ok(stages)
     }
 
     /// Instantiate the chain as one lens: of one stage where
@@ -1339,14 +1352,109 @@ fn step_lenses(
     schema: &Schema,
     protocol: &Protocol,
     check: bool,
+    placements: &mut Vec<(Name, DefaultPlacement)>,
 ) -> Result<Vec<Lens>, LensError> {
     let mut lenses: Vec<Lens> = Vec::with_capacity(steps.len());
     for step in steps {
         let running = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
-        let lens = step.instantiate_at(running, protocol, check)?;
+        let lens = step.instantiate_at(running, protocol, check, placements)?;
         lenses.push(lens);
     }
     Ok(lenses)
+}
+
+/// Instantiate ordered schema chains with field transforms at their stage boundaries.
+///
+/// Consecutive stages without field transforms first try to use one structural
+/// lens, then retain one lens per step if fusion is unavailable. A stage with
+/// field transforms must instantiate as one lens. Defaults keep their original
+/// placement through every group. An empty sequence gives one identity lens.
+///
+/// # Errors
+/// Returns a lens error when a step cannot instantiate, a later step changes
+/// a parent-held default, or a field transform writes an undeclared attribute.
+pub fn instantiate_stages<'a>(
+    stages: impl IntoIterator<Item = (&'a ProtolensChain, &'a HashMap<Name, Vec<FieldTransform>>)>,
+    schema: &Schema,
+    protocol: &Protocol,
+) -> Result<Vec<Lens>, LensError> {
+    let mut groups: Vec<(ProtolensChain, Option<_>)> = Vec::new();
+    for (chain, transforms) in stages {
+        let structural = transforms.values().all(Vec::is_empty);
+        match groups.last_mut() {
+            Some((group, None)) if structural => group.steps.extend(chain.steps.iter().cloned()),
+            _ => groups.push((chain.clone(), (!structural).then_some(transforms))),
+        }
+    }
+    if groups.is_empty() {
+        groups.push((ProtolensChain::new(Vec::new()), None));
+    }
+
+    let mut placements = Vec::new();
+    let mut lenses: Vec<Lens> = Vec::with_capacity(groups.len());
+    for (chain, transforms) in groups {
+        let running = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
+        lenses.extend(instantiate_stage_group(
+            &chain,
+            running,
+            protocol,
+            transforms,
+            &mut placements,
+        )?);
+    }
+    Ok(lenses)
+}
+
+fn instantiate_stage_group(
+    chain: &ProtolensChain,
+    schema: &Schema,
+    protocol: &Protocol,
+    transforms: Option<&HashMap<Name, Vec<FieldTransform>>>,
+    placements: &mut Vec<(Name, DefaultPlacement)>,
+) -> Result<Vec<Lens>, LensError> {
+    let mut lens = if chain.is_empty() {
+        identity_lens(schema)
+    } else {
+        let steps = chain.composable_stages()?;
+        let lenses = step_lenses(&steps, schema, protocol, true, placements)?;
+        match compose_steps(&lenses) {
+            Err(LensError::NotSingleStage { .. }) if transforms.is_none() && chain.len() > 1 => {
+                let mut running = schema;
+                for (step, lens) in steps.iter().zip(&lenses) {
+                    step.check_applicability(running)
+                        .map_err(|reasons| LensError::ProtolensInapplicable { reasons })?;
+                    check_stage_plan(lens, protocol)?;
+                    running = &lens.tgt_schema;
+                }
+                return Ok(lenses);
+            }
+            lens => lens?,
+        }
+    };
+    if let Some(transforms) = transforms {
+        for (anchor, transforms) in transforms {
+            lens.compiled
+                .field_transforms
+                .entry(anchor.clone())
+                .or_default()
+                .extend(transforms.iter().cloned());
+        }
+    }
+    check_stage_plan(&lens, protocol)?;
+    Ok(vec![lens])
+}
+
+fn check_stage_plan(lens: &Lens, protocol: &Protocol) -> Result<(), LensError> {
+    RestrictPlan::compile_with_protocols(
+        &lens.src_schema,
+        &lens.tgt_schema,
+        &lens.compiled,
+        BoundaryProtocols {
+            src: protocol,
+            tgt: protocol,
+        },
+    )?;
+    Ok(())
 }
 
 /// The one lens that is the composite of `lenses`, which are not none.

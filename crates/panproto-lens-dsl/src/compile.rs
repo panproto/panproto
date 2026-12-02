@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use panproto_gat::Name;
-use panproto_inst::{BoundaryProtocols, FieldTransform, RestrictPlan};
+use panproto_inst::FieldTransform;
 use panproto_lens::{
     AutoLensConfig, DiffSpec, KindChange, Lens, LensError, LensPath, ProtolensChain, StagedLens,
     Stringency, auto_generate, auto_generate_with_hints, combinators, diff_to_protolens,
@@ -169,51 +169,13 @@ pub fn instantiate_stages(
     schema: &Schema,
     protocol: &Protocol,
 ) -> Result<Vec<Lens>, LensError> {
-    let mut grouped: Vec<(ProtolensChain, Option<&crate::steps::CompiledStage>)> = Vec::new();
-    for stage in stages {
-        let structural = stage.field_transforms.values().all(Vec::is_empty);
-        match grouped.last_mut() {
-            Some((chain, None)) if structural => {
-                chain.steps.extend(stage.chain.steps.iter().cloned());
-            }
-            _ => grouped.push((stage.chain.clone(), (!structural).then_some(stage))),
-        }
-    }
-    if grouped.is_empty() {
-        grouped.push((ProtolensChain::new(Vec::new()), None));
-    }
-    let mut lenses: Vec<Lens> = Vec::with_capacity(grouped.len());
-    for (chain, stage) in grouped {
-        let running_schema = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
-        let mut lens = match chain.instantiate(running_schema, protocol) {
-            Err(LensError::NotSingleStage { .. }) if stage.is_none() && chain.len() > 1 => {
-                for step in chain.stages()? {
-                    let running_schema = lenses.last().map_or(schema, |lens| &lens.tgt_schema);
-                    lenses.push(step.instantiate_checked(running_schema, protocol)?);
-                }
-                continue;
-            }
-            lens => lens?,
-        };
-        for (anchor, transforms) in stage.iter().flat_map(|stage| &stage.field_transforms) {
-            lens.compiled
-                .field_transforms
-                .entry(anchor.clone())
-                .or_default()
-                .extend(transforms.iter().cloned());
-        }
-        RestrictPlan::compile_with_protocols(
-            &lens.src_schema,
-            &lens.tgt_schema,
-            &lens.compiled,
-            BoundaryProtocols {
-                src: protocol,
-                tgt: protocol,
-            },
-        )?;
-        lenses.push(lens);
-    }
-    Ok(lenses)
+    panproto_lens::protolens::instantiate_stages(
+        stages
+            .iter()
+            .map(|stage| (&stage.chain, &stage.field_transforms)),
+        schema,
+        protocol,
+    )
 }
 
 /// Validate that exactly one body variant is present, returning its name.
