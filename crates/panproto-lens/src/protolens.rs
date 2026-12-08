@@ -649,23 +649,47 @@ pub(crate) fn directed_equation_transforms(
         .collect()
 }
 
-/// The composite of `transforms` in order, as a `Compose` tree split at
-/// the middle of each run.
+/// The composite of `transforms` in order, as a `Compose` tree over their
+/// factors split at the middle of each run.
 ///
-/// Composition is associative, so the tree's shape does not change what it
-/// does; balancing it keeps its depth logarithmic in the number of steps,
-/// which bounds the recursion of every walk over it. A left-nested fold
-/// grows one level per step, and a chain generated between two large
-/// schemas has hundreds.
+/// The factors of a `Compose` are those of its two sides in order, and any
+/// other transform is its own one factor. Composition is associative, so
+/// neither the grouping of the transforms given nor the tree's shape
+/// changes what the composite does. Building the tree from the factors
+/// alone makes two composites of the same factors in the same order one
+/// tree, so `(h∘g)∘f` and `h∘(g∘f)` are equal as endofunctors; balancing
+/// it keeps its depth logarithmic in the number of factors, which bounds
+/// the recursion of every walk over it. A left-nested fold grows one level
+/// per step, and a chain generated between two large schemas has hundreds.
 fn compose_balanced(transforms: &[&TheoryTransform]) -> TheoryTransform {
-    match transforms {
+    let mut factors = Vec::with_capacity(transforms.len());
+    // Walked with an explicit stack, last factor first, so that a deep
+    // `Compose` given in `transforms` bounds no recursion here.
+    let mut pending: Vec<&TheoryTransform> = transforms.to_vec();
+    while let Some(transform) = pending.pop() {
+        match transform {
+            TheoryTransform::Compose(first, second) => {
+                pending.push(first);
+                pending.push(second);
+            }
+            other => factors.push(other),
+        }
+    }
+    factors.reverse();
+    balanced_over(&factors)
+}
+
+/// The `Compose` tree over `factors` in order, split at the middle of each
+/// run.
+fn balanced_over(factors: &[&TheoryTransform]) -> TheoryTransform {
+    match factors {
         [] => TheoryTransform::Identity,
         [only] => (*only).clone(),
         _ => {
-            let (left, right) = transforms.split_at(transforms.len() / 2);
+            let (left, right) = factors.split_at(factors.len() / 2);
             TheoryTransform::Compose(
-                Box::new(compose_balanced(left)),
-                Box::new(compose_balanced(right)),
+                Box::new(balanced_over(left)),
+                Box::new(balanced_over(right)),
             )
         }
     }
