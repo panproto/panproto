@@ -670,13 +670,13 @@ fn ordered_value_stages_cannot_hide_a_default_field_change() {
     let source = nested_instance();
     let fixtures = [
         r#"{ "id": "l", "source": "s", "target": "t", "steps": [
-            { "add_field": { "name": "note", "kind": "string", "fallback": "d" } },
+            { "add_field": { "name": "note", "kind": "string", "default": "d" } },
             { "compute_field": { "target": "derived", "expr": "1" } },
             { "rename_field": { "old": "note", "new": "heading" } }
         ] }"#,
         r#"{ "id": "l", "source": "s", "target": "t", "steps": [
             { "add_field": {
-                "name": "note", "kind": "string", "fallback": "d", "expr": "title"
+                "name": "note", "kind": "string", "default": "d", "expr": "title"
             } },
             { "rename_field": { "old": "note", "new": "heading" } }
         ] }"#,
