@@ -63,6 +63,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 A script that also holds views, functions or grants is refused statement by statement with [`OtherStatements::Refuse`](https://docs.rs/panproto-protocols/latest/panproto_protocols/database/postgresql/enum.OtherStatements.html); with `OtherStatements::List` those statements are listed in `not_read` and the tables are read.
 
+## Readers refuse input past their bounds
+
+Every parse through a `ProtocolRegistry` is now held to [`ResourceLimits::defaults()`](../reference/resource-limits.md#readers): input over 64 MiB, an instance with more than a million elements, and a tree deeper than 128 levels are refused with `ParseInstanceError::LimitExceeded`. A caller that reads larger input it trusts raises the bound with `ProtocolRegistry::with_limits`. A tree reader that stops at its nesting bound used to return `ParseInstanceError::Parse` with a message naming the nesting; it now returns `ParseInstanceError::LimitExceeded` with `resource` `"depth"`, so a caller that matched the message matches the variant instead.
+
 ## A stopped morphism search is an error
 
 [`find_morphisms`](https://docs.rs/panproto-mig/latest/panproto_mig/hom_search/fn.find_morphisms.html) and [`find_best_morphism`](https://docs.rs/panproto-mig/latest/panproto_mig/hom_search/fn.find_best_morphism.html) promise that every morphism they return is optimal. In 0.79 a search that a node or operation budget stopped after it had reached one total morphism returned that morphism as `Ok`, although nothing proved it optimal. Every stopped search now returns [`SpanError::Stopped`](https://docs.rs/panproto-mig/latest/panproto_mig/error/enum.SpanError.html#variant.Stopped), and the variant gained the field `incumbent`, the total morphism the search held when it stopped, if any. A pattern that named only `limit` no longer compiles; name `incumbent` or end the pattern with `..`. A caller that wants the best morphism found so far, proved or not, takes it from the refusal:

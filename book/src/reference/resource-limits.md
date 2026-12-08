@@ -52,6 +52,20 @@ Passing the same budget to several calls has them share one allowance, which is 
 
 `ResourceLimits::unbounded()` removes every bound, and a field set to `0` removes that one. This is a legitimate choice for a Rust caller processing input it produced itself. It is deliberately something to ask for: no FFI or command-line entry point selects it, because unbounded behaviour should never be inherited at a boundary that reads input from elsewhere.
 
+## Readers
+
+Every parse through a [`ProtocolRegistry`](https://docs.rs/panproto-io/latest/panproto_io/registry/struct.ProtocolRegistry.html) is held to the registry's limits, `ResourceLimits::defaults()` unless `set_limits` or `with_limits` replaces them. The registry checks three bounds, whichever codec reads the protocol:
+
+| Bound | When it is checked | What it counts |
+|---|---|---|
+| `input_bytes` | Before any codec reads the input | The input's length; the refusal's byte offset is the first byte past the bound |
+| `graph_elements` | Before the decoded instance is returned | A tree's nodes, arcs and fans; a table's rows and foreign-key pairs; a graph's nodes and edges |
+| `depth` | Before a decoded tree is returned | The most arcs between the root and a node |
+
+A refusal is `ParseInstanceError::LimitExceeded`, naming the protocol, the resource and the bound. The tree readers also stop their own descent at 128 levels, the default `depth`, so a deeply nested document is refused before its tree is built, with the same error naming `depth`. A `depth` above 128 therefore admits no deeper tree than 128 does; a lower one refuses every tree deeper than it.
+
+The schema readers of `panproto_io::schema_documents` (OpenAPI, AsyncAPI, GraphQL, JSON Schema, the configuration formats and PostgreSQL DDL among them) have `_within` forms that take a `Budget`: the input's bytes, and a bundle's documents, are charged before any reader sees them, and the schema's vertices and edges are charged against `graph_elements` before it is returned. The forms without `_within` use the defaults. A PostgreSQL table directory is bounded the same way by `read_table_directory_within`, which charges its files, their bytes and the rows and foreign-key pairs read, and `load_table_directory_within` charges each file's size before reading the file from disk.
+
 ## See also
 
 - [What panproto verifies](../explanation/what-is-verified.md) for the bounded model check, whose assignment budget is configured separately per invocation.

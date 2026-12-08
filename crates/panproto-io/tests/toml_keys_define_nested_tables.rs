@@ -251,8 +251,11 @@ fn a_key_path_deeper_than_extraction_descends_is_refused() {
     let deep = vec!["k"; panproto_io::cst_extract::MAX_EXTRACT_DEPTH + 1].join(".");
     for document in [format!("{deep} = 1\n"), format!("[{deep}]\n")] {
         match codec.parse_wtype_preserving(&schema, document.as_bytes()) {
-            Err(ParseInstanceError::Parse { message, .. }) => {
-                assert!(message.contains("nesting exceeds"), "{message}");
+            Err(ParseInstanceError::LimitExceeded {
+                resource, bound, ..
+            }) => {
+                assert_eq!(resource, "depth");
+                assert_eq!(bound, panproto_io::cst_extract::MAX_EXTRACT_DEPTH as u64);
             }
             other => panic!("a {deep:?} key path was not refused: {other:?}"),
         }

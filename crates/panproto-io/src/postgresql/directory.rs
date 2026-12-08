@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use panproto_expr::limits::{Budget, LimitExceeded, Resource};
 use panproto_inst::{FInstance, Row, Value};
 use panproto_protocols::database::postgresql::{OtherStatements, emit_ddl};
 use panproto_schema::Schema;
@@ -184,6 +185,15 @@ pub enum TableDirectoryError {
     /// The directory could not be read from or written to disk.
     #[error("table directory I/O: {0}")]
     Io(String),
+    /// The directory has more files, bytes or rows than the budget it is
+    /// read within allows.
+    #[error(transparent)]
+    LimitExceeded(#[from] LimitExceeded),
+}
+
+/// `n` as a `u64`, saturating on a platform whose `usize` is wider.
+fn wide(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 fn record(file: &str, offset: usize, reason: impl Into<String>) -> TableDirectoryError {
@@ -210,6 +220,41 @@ fn plain_file_name(name: &str) -> bool {
 /// file that is not of its dialect; a header that does not name every
 /// column once; or a field its column's type does not read.
 pub fn read_table_directory(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(Schema, FInstance), TableDirectoryError> {
+    read_table_directory_within(files, &Budget::with_defaults())
+}
+
+/// [`read_table_directory`] within `budget`.
+///
+/// The files are charged against `bundle_entries` and their bytes against
+/// `input_bytes` before any is read, and the rows and foreign-key pairs read
+/// against `graph_elements` before they are returned.
+///
+/// # Errors
+///
+/// Those of [`read_table_directory`], and
+/// [`TableDirectoryError::LimitExceeded`] for a directory past one of the
+/// budget's bounds.
+pub fn read_table_directory_within(
+    files: &BTreeMap<String, Vec<u8>>,
+    budget: &Budget,
+) -> Result<(Schema, FInstance), TableDirectoryError> {
+    budget.charge(Resource::BundleEntries, wide(files.len()))?;
+    let bytes = files
+        .values()
+        .fold(0_usize, |total, file| total.saturating_add(file.len()));
+    budget.charge(Resource::InputBytes, wide(bytes))?;
+    let (schema, instance) = read_files(files)?;
+    budget.charge(
+        Resource::GraphElements,
+        wide(instance.total_row_count()).saturating_add(wide(instance.pair_count())),
+    )?;
+    Ok((schema, instance))
+}
+
+/// Read the files of a table directory, unbounded.
+fn read_files(
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(Schema, FInstance), TableDirectoryError> {
     let manifest_bytes = files.get(MANIFEST).ok_or(TableDirectoryError::NoManifest)?;
@@ -664,17 +709,46 @@ pub fn write_table_directory(
 ///
 /// # Errors
 ///
-/// [`TableDirectoryError::Io`] when a file cannot be read, or a refusal of
-/// [`read_table_directory`]'s manifest checks.
+/// [`TableDirectoryError::Io`] when a file cannot be read, a refusal of
+/// [`read_table_directory`]'s manifest checks, or
+/// [`TableDirectoryError::LimitExceeded`] for files past the default bounds.
 pub fn load_table_directory(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, TableDirectoryError> {
+    load_table_directory_within(dir, &Budget::with_defaults())
+}
+
+/// [`load_table_directory`] within `budget`: each file's size is charged
+/// against `input_bytes`, and the count of files against `bundle_entries`,
+/// before the file is read, so a directory past a bound is refused without
+/// reading the file that passes it.
+///
+/// The budget is the load's own; [`read_table_directory_within`] charges
+/// the files it is given again, so pass it a separate budget.
+///
+/// # Errors
+///
+/// Those of [`load_table_directory`], with the caller's bounds.
+pub fn load_table_directory_within(
+    dir: &Path,
+    budget: &Budget,
+) -> Result<BTreeMap<String, Vec<u8>>, TableDirectoryError> {
     let io = |e: std::io::Error| TableDirectoryError::Io(e.to_string());
-    let manifest_bytes = match std::fs::read(dir.join(MANIFEST)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(TableDirectoryError::NoManifest);
+    let read = |name: &str| -> Result<Option<Vec<u8>>, TableDirectoryError> {
+        let path = dir.join(name);
+        match std::fs::metadata(&path) {
+            Ok(metadata) => {
+                budget.charge(Resource::BundleEntries, 1)?;
+                budget.charge(Resource::InputBytes, metadata.len())?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e)),
         }
-        Err(e) => return Err(io(e)),
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io(e)),
+        }
     };
+    let manifest_bytes = read(MANIFEST)?.ok_or(TableDirectoryError::NoManifest)?;
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| TableDirectoryError::Manifest(e.to_string()))?;
     let mut files = BTreeMap::from([(MANIFEST.to_owned(), manifest_bytes)]);
@@ -683,15 +757,8 @@ pub fn load_table_directory(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, Tab
         if !plain_file_name(name) || name == MANIFEST {
             return Err(TableDirectoryError::FileName(name.clone()));
         }
-        match std::fs::read(dir.join(name)) {
-            Ok(bytes) => {
-                files.insert(name.clone(), bytes);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(TableDirectoryError::MissingFile(name.clone()));
-            }
-            Err(e) => return Err(io(e)),
-        }
+        let bytes = read(name)?.ok_or_else(|| TableDirectoryError::MissingFile(name.clone()))?;
+        files.insert(name.clone(), bytes);
     }
     Ok(files)
 }

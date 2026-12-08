@@ -14,11 +14,19 @@
 //! list of protocols. A reader's refusal comes back unchanged inside
 //! [`SchemaReadError`].
 //!
+//! Each reader runs within a [`Budget`]: the forms without `_within` use
+//! [`Budget::with_defaults`], and the `_within` forms take the caller's. The
+//! input's bytes (and a bundle's documents) are charged before any reader
+//! sees it, and the schema's vertices and edges are charged against
+//! `graph_elements` before it is returned; a refusal is
+//! [`ProtocolError::LimitExceeded`] inside [`SchemaReadError::Protocol`].
+//!
 //! The grammar readers exist under this crate's `tree-sitter` feature. A
 //! build without it refuses a grammar protocol with
 //! [`SchemaReadError::GrammarNotBuilt`], which names the reader, so a front
 //! end can say which of its features provides it.
 
+use panproto_expr::limits::{Budget, Resource};
 use panproto_protocols::config::ansible::FileClass;
 use panproto_protocols::database::postgresql::{OtherStatements, SqlDdlError};
 use panproto_protocols::registry::{self, Parser};
@@ -234,14 +242,31 @@ pub fn parse_schema_document(
     doc: &serde_json::Value,
     options: &ReadOptions,
 ) -> Result<Schema, SchemaReadError> {
-    let Some(descriptor) = registry::descriptor(protocol) else {
-        return Ok(panproto_protocols::parse_schema_document(protocol, doc)?);
+    parse_schema_document_within(protocol, doc, options, &Budget::with_defaults())
+}
+
+/// [`parse_schema_document`] within `budget`.
+///
+/// # Errors
+///
+/// Those of [`parse_schema_document`], and [`ProtocolError::LimitExceeded`]
+/// for a document or schema past one of the budget's bounds.
+pub fn parse_schema_document_within(
+    protocol: &str,
+    doc: &serde_json::Value,
+    options: &ReadOptions,
+    budget: &Budget,
+) -> Result<Schema, SchemaReadError> {
+    let schema = match registry::descriptor(protocol) {
+        Some(descriptor) if let Parser::Grammar { reader } = descriptor.parser => {
+            let arm = json_grammar_reader(protocol, descriptor.name, reader)?;
+            let text = doc.to_string();
+            charge_bytes(budget, text.len())?;
+            (arm.read)(&text, options)?
+        }
+        _ => panproto_protocols::parse_schema_document_within(protocol, doc, budget)?,
     };
-    let Parser::Grammar { reader } = descriptor.parser else {
-        return Ok(panproto_protocols::parse_schema_document(protocol, doc)?);
-    };
-    let arm = json_grammar_reader(protocol, descriptor.name, reader)?;
-    (arm.read)(&doc.to_string(), options)
+    charge_elements(budget, schema)
 }
 
 /// Read one schema document, given as its JSON text, under `protocol`.
@@ -261,15 +286,63 @@ pub fn parse_schema_document_text(
     text: &str,
     options: &ReadOptions,
 ) -> Result<Schema, SchemaReadError> {
+    parse_schema_document_text_within(protocol, text, options, &Budget::with_defaults())
+}
+
+/// [`parse_schema_document_text`] within `budget`.
+///
+/// # Errors
+///
+/// Those of [`parse_schema_document_text`], and
+/// [`ProtocolError::LimitExceeded`] for a text or schema past one of the
+/// budget's bounds.
+pub fn parse_schema_document_text_within(
+    protocol: &str,
+    text: &str,
+    options: &ReadOptions,
+    budget: &Budget,
+) -> Result<Schema, SchemaReadError> {
     if let Some(descriptor) = registry::descriptor(protocol)
         && let Parser::Grammar { reader } = descriptor.parser
     {
         let arm = json_grammar_reader(protocol, descriptor.name, reader)?;
-        return (arm.read)(text, options);
+        charge_bytes(budget, text.len())?;
+        let schema = (arm.read)(text, options)?;
+        return charge_elements(budget, schema);
     }
+    // The text is measured before it is parsed, and the parsed document is
+    // charged by the reader of `panproto-protocols`.
+    check_bytes(budget, text.len())?;
     let doc: serde_json::Value = serde_json::from_str(text)
         .map_err(|e| ProtocolError::Parse(format!("document is not valid JSON: {e}")))?;
-    Ok(panproto_protocols::parse_schema_document(protocol, &doc)?)
+    let schema = panproto_protocols::parse_schema_document_within(protocol, &doc, budget)?;
+    charge_elements(budget, schema)
+}
+
+/// Charge `length` bytes of input against `budget`.
+fn charge_bytes(budget: &Budget, length: usize) -> Result<(), SchemaReadError> {
+    let length = u64::try_from(length).unwrap_or(u64::MAX);
+    Ok(budget
+        .charge(Resource::InputBytes, length)
+        .map_err(ProtocolError::from)?)
+}
+
+/// Refuse `length` bytes of input that would exceed `budget`'s bound on its
+/// own, without charging them.
+fn check_bytes(budget: &Budget, length: usize) -> Result<(), SchemaReadError> {
+    charge_bytes(&Budget::new(*budget.limits()), length)
+}
+
+/// Charge the schema's vertices and edges against `budget`, returning it.
+fn charge_elements(budget: &Budget, schema: Schema) -> Result<Schema, SchemaReadError> {
+    let elements = schema.vertex_count().saturating_add(schema.edge_count());
+    budget
+        .charge(
+            Resource::GraphElements,
+            u64::try_from(elements).unwrap_or(u64::MAX),
+        )
+        .map_err(ProtocolError::from)?;
+    Ok(schema)
 }
 
 /// The reader of a grammar protocol whose documents are JSON or YAML, or
@@ -307,13 +380,30 @@ pub fn parse_schema_source(
     source: &str,
     options: &ReadOptions,
 ) -> Result<Schema, SchemaReadError> {
-    let Some(descriptor) = registry::descriptor(protocol) else {
-        return Ok(panproto_protocols::parse_schema_source(protocol, source)?);
+    parse_schema_source_within(protocol, source, options, &Budget::with_defaults())
+}
+
+/// [`parse_schema_source`] within `budget`.
+///
+/// # Errors
+///
+/// Those of [`parse_schema_source`], and [`ProtocolError::LimitExceeded`]
+/// for a source or schema past one of the budget's bounds.
+pub fn parse_schema_source_within(
+    protocol: &str,
+    source: &str,
+    options: &ReadOptions,
+    budget: &Budget,
+) -> Result<Schema, SchemaReadError> {
+    let schema = match registry::descriptor(protocol) {
+        Some(descriptor) if let Parser::Grammar { reader } = descriptor.parser => {
+            let arm = grammar_reader(descriptor.name, reader)?;
+            charge_bytes(budget, source.len())?;
+            (arm.read)(source, options)?
+        }
+        _ => panproto_protocols::parse_schema_source_within(protocol, source, budget)?,
     };
-    let Parser::Grammar { reader } = descriptor.parser else {
-        return Ok(panproto_protocols::parse_schema_source(protocol, source)?);
-    };
-    (grammar_reader(descriptor.name, reader)?.read)(source, options)
+    charge_elements(budget, schema)
 }
 
 /// Read a bundle of schema documents under `protocol` into one schema,
@@ -334,6 +424,24 @@ pub fn parse_schema_bundle(
     protocol: &str,
     docs: &[BundleSource<'_>],
 ) -> Result<Schema, SchemaReadError> {
+    parse_schema_bundle_within(protocol, docs, &Budget::with_defaults())
+}
+
+/// [`parse_schema_bundle`] within `budget`.
+///
+/// # Errors
+///
+/// Those of [`parse_schema_bundle`], and [`ProtocolError::LimitExceeded`]
+/// for a bundle with more documents or bytes than the budget allows, or a
+/// schema with more elements.
+pub fn parse_schema_bundle_within(
+    protocol: &str,
+    docs: &[BundleSource<'_>],
+    budget: &Budget,
+) -> Result<Schema, SchemaReadError> {
+    let bytes = docs
+        .iter()
+        .fold(0_usize, |total, doc| total.saturating_add(doc.source.len()));
     if let Some(descriptor) = registry::descriptor(protocol)
         && let Parser::Grammar { reader } = descriptor.parser
     {
@@ -345,8 +453,19 @@ pub fn parse_schema_bundle(
             ))
             .into());
         };
-        return bundle(docs);
+        budget
+            .charge(
+                Resource::BundleEntries,
+                u64::try_from(docs.len()).unwrap_or(u64::MAX),
+            )
+            .map_err(ProtocolError::from)?;
+        charge_bytes(budget, bytes)?;
+        let schema = bundle(docs)?;
+        return charge_elements(budget, schema);
     }
+    // The texts are measured before they are parsed, and the parsed
+    // documents are charged by the reader of `panproto-protocols`.
+    check_bytes(budget, bytes)?;
     let values = docs
         .iter()
         .map(|doc| {
@@ -354,7 +473,8 @@ pub fn parse_schema_bundle(
                 .map_err(|e| ProtocolError::Parse(format!("a bundle document is not JSON: {e}")))
         })
         .collect::<Result<Vec<serde_json::Value>, _>>()?;
-    Ok(panproto_protocols::parse_schema_bundle(protocol, &values)?)
+    let schema = panproto_protocols::parse_schema_bundle_within(protocol, &values, budget)?;
+    charge_elements(budget, schema)
 }
 
 /// Whether a JSON or YAML document parses and has `key` at its root,

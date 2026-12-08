@@ -38,7 +38,8 @@ pub use data::{
 };
 pub use directory::{
     Dialect, MANIFEST, MANIFEST_VERSION, Manifest, TableDirectoryError, TableFile,
-    load_table_directory, read_table_directory, store_table_directory, write_table_directory,
+    load_table_directory, load_table_directory_within, read_table_directory,
+    read_table_directory_within, store_table_directory, write_table_directory,
 };
 pub use resolution::{ForeignKeyResolution, resolve_foreign_keys};
 pub use values::ValueRefusal;

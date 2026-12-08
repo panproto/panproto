@@ -407,9 +407,19 @@ impl UnifiedCodec {
         let file_name = format!("input.{}", self.format.extensions()[0]);
         self.lang_parser
             .parse(input, &file_name)
-            .map_err(|e| ParseInstanceError::Parse {
-                protocol: self.protocol.clone(),
-                message: e.to_string(),
+            .map_err(|e| match e {
+                panproto_parse::ParseError::NestingTooDeep { limit, byte, .. } => {
+                    ParseInstanceError::LimitExceeded {
+                        protocol: self.protocol.clone(),
+                        resource: panproto_expr::limits::Resource::Depth.as_str().to_owned(),
+                        bound: u64::try_from(limit).unwrap_or(u64::MAX),
+                        byte_offset: u64::try_from(byte).ok(),
+                    }
+                }
+                other => ParseInstanceError::Parse {
+                    protocol: self.protocol.clone(),
+                    message: other.to_string(),
+                },
             })
     }
 
@@ -498,13 +508,17 @@ fn map_cst_parse_error(error: CstCodecError, protocol: &str) -> ParseInstanceErr
             container_kind,
             byte_offset,
         },
-        CstCodecError::UnsupportedAlias { byte_offset } => {
-            ParseInstanceError::UnsupportedFeature {
-                protocol: protocol.to_owned(),
-                feature: "YAML alias".to_owned(),
-                byte_offset,
-            }
-        }
+        CstCodecError::NestingTooDeep { limit } => ParseInstanceError::LimitExceeded {
+            protocol: protocol.to_owned(),
+            resource: panproto_expr::limits::Resource::Depth.as_str().to_owned(),
+            bound: u64::try_from(limit).unwrap_or(u64::MAX),
+            byte_offset: None,
+        },
+        CstCodecError::UnsupportedAlias { byte_offset } => ParseInstanceError::UnsupportedFeature {
+            protocol: protocol.to_owned(),
+            feature: "YAML alias".to_owned(),
+            byte_offset,
+        },
         other => ParseInstanceError::Parse {
             protocol: protocol.to_owned(),
             message: other.to_string(),
