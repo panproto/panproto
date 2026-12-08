@@ -315,10 +315,11 @@ refusals = ["json-schema-draft-07"]
 
 [[excluded]]
 name = "CDDL under the format contract"
-reason = "No tree-sitter CDDL grammar is vendored; the `cddl` protocol keeps its earlier line-based reader, outside the contract"
+reason = "No tree-sitter CDDL grammar is vendored; the `cddl` protocol keeps its earlier reader, outside the contract, which reads a subset of RFC 8610 exactly and refuses every other construct by name"
 page = "json-schema"
 protocol = "cddl"
 ungrammared = ["cddl"]
+refusals = ["cddl-control-operator"]
 
 [[excluded]]
 name = "XML Schema"

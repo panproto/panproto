@@ -494,6 +494,21 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        id: "cddl-control-operator",
+        reader: "panproto_protocols::data_schema::cddl::parse_cddl",
+        input: "a `.size` control operator",
+        refusal: "ControlOperator",
+        run: || {
+            refused(
+                panproto_protocols::data_schema::cddl::parse_cddl("a = tstr .size 3\n"),
+                |e| match e {
+                    panproto_protocols::ProtocolError::Cddl(error) => variant(&error.kind),
+                    other => format!("{other:?}"),
+                },
+            )
+        },
+    },
+    Probe {
         id: "cloudformation-transform",
         reader: "panproto_io::config::cloudformation::read_template",
         input: "a `Transform` section",

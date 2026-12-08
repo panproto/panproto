@@ -56,6 +56,11 @@ pub enum ProtocolError {
     #[error(transparent)]
     SqlDdl(Box<crate::database::postgresql::SqlDdlError>),
 
+    /// The CDDL reader refused a document, naming the construct and its
+    /// byte offset.
+    #[error(transparent)]
+    Cddl(Box<crate::data_schema::cddl::CddlError>),
+
     /// A required field is missing in the input.
     #[error("missing field: {0}")]
     MissingField(String),

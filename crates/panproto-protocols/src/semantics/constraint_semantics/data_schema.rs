@@ -19,7 +19,7 @@
 //! or the byte width of an unsigned integer, and is written as a number or a
 //! range; a CDDL range is a type, not a pair of bounds; and `.default` gives
 //! a default value. No single meaning reads them, and the `cddl` parser
-//! emits none of them, so they describe.
+//! refuses all three, so they describe.
 
 use panproto_schema::{ConstraintSemantics, LengthUnit};
 
