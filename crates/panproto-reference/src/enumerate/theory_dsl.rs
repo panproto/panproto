@@ -371,8 +371,9 @@ pub fn morphism_documents() -> Vec<String> {
 /// with `E` to `P`.
 pub const TERM_SORT_MAPS: &[&str] = &[r#"{"V":"P","E":"Q"}"#, r#"{"V":"P","E":"P"}"#];
 
-/// The images of `s` and `t` (`E -> V`, input `e`) in the term-image scope,
-/// as JSON text: a name, then derived terms that are well typed, of the
+/// The images of `s` and `t` (`E -> V`, input `e`) in the term-image scope.
+///
+/// Each is JSON text: a name, then derived terms that are well typed, of the
 /// wrong sort, ill typed, over a variable the operation does not bind, over
 /// an operation the codomain does not declare, of the wrong arity, and
 /// outside the term grammar.

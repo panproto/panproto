@@ -1348,13 +1348,12 @@ fn morphism_step(spec: &Value, resolve_theory: &dyn Fn(&str) -> Option<Theory>) 
     }
     let mut ops = BTreeMap::new();
     for (key, image) in op_map {
-        let image = match image {
-            Value::String(name) => OpImage::Op(name.clone()),
-            _ => {
-                let term = text(image, "term");
-                let at = root.key("op_map").key(&key);
-                OpImage::Term(parse_term(&term).map_err(|stop| stop.within(&at))?)
-            }
+        let image = if let Value::String(name) = image {
+            OpImage::Op(name.clone())
+        } else {
+            let term = text(image, "term");
+            let at = root.key("op_map").key(&key);
+            OpImage::Term(parse_term(&term).map_err(|stop| stop.within(&at))?)
         };
         ops.insert(key, image);
     }
