@@ -2853,3 +2853,79 @@ mod composition_rule {
         );
     }
 }
+
+/// The JSON route reads the children of a node in the order of the schema's
+/// edges, which need not be the order in which `get` gave the arcs of a
+/// contraction.
+mod json_route {
+    use std::collections::BTreeMap;
+
+    use panproto_lens::protolens::combinators;
+    use panproto_schema::{Protocol, ScalarKind, Schema, SchemaBuilder};
+    use serde_json::json;
+
+    fn protocol() -> Protocol {
+        Protocol {
+            name: "records".into(),
+            schema_theory: "ThConstrainedGraph".into(),
+            instance_theory: "ThWType".into(),
+            obj_kinds: vec!["object".into(), "integer".into()],
+            value_kinds: BTreeMap::from([(
+                "integer".to_owned(),
+                ScalarKind::Int {
+                    bits: 64,
+                    signed: true,
+                },
+            )]),
+            ..Protocol::default()
+        }
+    }
+
+    /// A record `r` with the integer field `kept` and the record field `d`,
+    /// which holds the integer field `x`.
+    fn record_schema(kept: &str) -> Schema {
+        let leaf = format!("r.{kept}");
+        SchemaBuilder::new(&protocol())
+            .vertex("r", "object", None)
+            .unwrap()
+            .vertex(&leaf, "integer", None)
+            .unwrap()
+            .edge("r", &leaf, "prop", Some(kept))
+            .unwrap()
+            .vertex("r.d", "object", None)
+            .unwrap()
+            .edge("r", "r.d", "prop", Some("d"))
+            .unwrap()
+            .vertex("r.d.x", "integer", None)
+            .unwrap()
+            .edge("r.d", "r.d.x", "prop", Some("x"))
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    /// Put through JSON of the unedited view of a hoist returns the source,
+    /// whether the kept field sorts before the hoisted one or after it.
+    #[test]
+    fn put_serialized_of_an_unedited_hoisted_view_returns_the_source() {
+        let protocol = protocol();
+        for kept in ["a", "z"] {
+            let schema = record_schema(kept);
+            let lens = combinators::hoist_field("r", "r.d", "r.d.x")
+                .instantiate(&schema, &protocol)
+                .unwrap();
+            let record = json!({"d": {"x": 5}, kept: 1});
+            let source = panproto_inst::parse_json(&schema, &protocol, "r", &record).unwrap();
+            let (view, complement) = panproto_lens::get(&lens, &source).unwrap();
+            let shown = panproto_inst::to_json(&lens.tgt_schema, &view).unwrap();
+            let restored = panproto_lens::gate::put_serialized(
+                &lens,
+                &protocol,
+                &protocol,
+                &shown,
+                &complement,
+            );
+            assert_eq!(restored.unwrap(), record, "kept field {kept}");
+        }
+    }
+}
