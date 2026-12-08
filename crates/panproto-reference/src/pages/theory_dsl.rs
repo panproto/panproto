@@ -1321,7 +1321,12 @@ fn morphism_step(spec: &Value, resolve_theory: &dyn Fn(&str) -> Option<Theory>) 
     let sort_map = string_map(spec, "sort_map");
     let op_map: BTreeMap<String, &Value> = get(spec, "op_map")
         .and_then(members)
-        .map(|entries| entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        .map(|entries| {
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect()
+        })
         .unwrap_or_default();
     if let Some(key) = sort_map
         .keys()
