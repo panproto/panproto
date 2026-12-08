@@ -88,7 +88,7 @@ const DECLARED: &[(&str, InstanceShapeKind, InstanceShapeKind)] = &[
     ("uima", Tree, Graph),
     ("vcard-ical", Tree, Tree),
     ("web-annotation", Tree, Graph),
-    ("yaml", Tree, Graph),
+    ("yaml", Tree, Tree),
 ];
 
 /// Protocols whose shape row is not yet declared. Each is checked to have

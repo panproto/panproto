@@ -23,7 +23,7 @@ In the shape columns, the part before the slash is the shape the format's syntax
 
 | Format | Protocols | Standard read | Syntax / data read as | Instance codecs | Reader | Correctness |
 |---|---|---|---|---|---|---|
-| YAML | `yaml` | YAML 1.2.2, one document, core schema | tree / graph | tree | the instance codecs of [`default_registry`](https://docs.rs/panproto-io/latest/panproto_io/fn.default_registry.html) | [Text formats](../correctness/text-formats.md) |
+| YAML | `yaml` | YAML 1.2.2, one document, core schema | tree / tree | tree | the instance codecs of [`default_registry`](https://docs.rs/panproto-io/latest/panproto_io/fn.default_registry.html) | [Text formats](../correctness/text-formats.md) |
 | TOML | `toml` | TOML 1.0.0 | tree / tree | tree | the instance codecs of [`default_registry`](https://docs.rs/panproto-io/latest/panproto_io/fn.default_registry.html) | [Text formats](../correctness/text-formats.md) |
 | CSV | `csv` | RFC 4180, with a header record | table / table | table | the instance codecs of [`default_registry`](https://docs.rs/panproto-io/latest/panproto_io/fn.default_registry.html) | [Text formats](../correctness/text-formats.md) |
 | TSV | `tsv` | IANA `text/tab-separated-values`, with a header record | table / table | table | the instance codecs of [`default_registry`](https://docs.rs/panproto-io/latest/panproto_io/fn.default_registry.html) | [Text formats](../correctness/text-formats.md) |
