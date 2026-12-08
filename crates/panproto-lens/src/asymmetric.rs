@@ -4212,6 +4212,54 @@ mod tests {
     use super::*;
     use crate::tests::{identity_lens, three_node_instance, three_node_schema};
 
+    /// A rewrite of a column its child holds writes that child, so put takes
+    /// the child back through the rewrite: exactly where it is unchanged,
+    /// through the inverse where there is one, and with a refusal otherwise.
+    #[test]
+    fn a_rewritten_child_is_put_back_through_its_parents_rewrite() {
+        use panproto_inst::{FieldPresence, FieldTransform, Value};
+        let schema = three_node_schema();
+        let column = "text";
+        let negate = panproto_expr::Expr::Builtin(
+            panproto_expr::BuiltinOp::Neg,
+            vec![panproto_expr::Expr::Var(column.into())],
+        );
+        let own = |value: i64| Some(FieldPresence::Present(Value::Int(value)));
+        for inverse in [None, Some(negate.clone())] {
+            let mut lens = identity_lens(&schema);
+            lens.compiled.field_transforms.insert(
+                "post:body".into(),
+                vec![FieldTransform::ApplyExpr {
+                    key: column.to_owned(),
+                    expr: negate.clone(),
+                    inverse: inverse.clone(),
+                    coercion_class: panproto_gat::CoercionClass::Iso,
+                }],
+            );
+            let mut source = three_node_instance();
+            source.nodes.get_mut(&1).unwrap().value = own(3);
+            let (mut view, complement) = get(&lens, &source).unwrap();
+            assert_eq!(view.nodes[&1].value, own(-3));
+            let restored = put(&lens, &view, &complement).unwrap();
+            assert!(crate::instances_equivalent(&source, &restored));
+
+            view.nodes.get_mut(&1).unwrap().value = own(9);
+            let edited = put(&lens, &view, &complement);
+            if inverse.is_some() {
+                let edited = edited.unwrap();
+                assert_eq!(edited.nodes[&1].value, own(-9));
+                let (again, _) = get(&lens, &edited).unwrap();
+                assert!(crate::instances_equivalent(&again, &view));
+            } else {
+                assert!(matches!(edited, Err(LensError::PutDomain(error))
+                if *error == PutDomainError::TransformNotInvertible {
+                    elem: ViewRef::Node(1),
+                    field: "__value__".to_owned(),
+                }));
+            }
+        }
+    }
+
     /// A hidden predicate-false node is residue, not a visible survivor.
     #[test]
     fn put_restores_hidden_predicate_false_residue() {
