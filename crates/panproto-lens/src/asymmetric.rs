@@ -1656,14 +1656,31 @@ fn structural_violations(
             child: *child,
         };
         let (Some(src_anchor), Some(tgt_anchor)) = (anchors.get(parent), anchors.get(child)) else {
-            // An endpoint with no source anchor, already refused: the arc
-            // maps back to the unique source edge whose image it is, and is
-            // refused beside its endpoint when there is none.
+            // An endpoint with no source anchor, already refused: as on
+            // graphs, the arc maps back to the unique source edge whose image
+            // is its label between vertices whose images are its endpoints'
+            // view anchors, and is refused beside its endpoint when there is
+            // none.
+            let image = |vertex: &Name| {
+                lens.compiled
+                    .vertex_remap
+                    .get(vertex)
+                    .unwrap_or(vertex)
+                    .clone()
+            };
+            let (Some(from), Some(to)) = (view.nodes.get(parent), view.nodes.get(child)) else {
+                found.push(PutDomainError::UnrepresentableViewEdge { elem });
+                continue;
+            };
             let preimages = lens
                 .src_schema
                 .edges
                 .keys()
-                .filter(|candidate| edge_image(lens, candidate).as_ref() == Some(edge))
+                .filter(|candidate| {
+                    edge_image(lens, candidate).as_ref() == Some(edge)
+                        && image(&candidate.src) == from.anchor
+                        && image(&candidate.tgt) == to.anchor
+                })
                 .count();
             if preimages != 1 {
                 found.push(PutDomainError::UnrepresentableViewEdge { elem });
@@ -6713,17 +6730,29 @@ mod tests {
             let (mut view, complement) = get(&lens, &source()).unwrap();
             reanchor(&mut view, 1, "t2", "unmapped");
 
+            // The node's anchor has two preimages and its arc's label none
+            // between them, so the node is refused, and so is its arc, which
+            // comes first in report order, as on graphs.
+            let violations = crate::asymmetric::check_put_domain(&lens, &view, &complement)
+                .expect_err("node 1 has no determined source anchor");
+            assert!(
+                violations.contains(&PutDomainError::AmbiguousReverseAnchor {
+                    elem: ViewRef::Node(1),
+                    candidates: vec![Name::from("d"), Name::from("e")],
+                }),
+                "expected an ambiguous reverse anchor for node 1 among {violations:?}"
+            );
             match put(&lens, &view, &complement) {
-                Err(LensError::PutDomain(error)) => match *error {
-                    PutDomainError::AmbiguousReverseAnchor {
-                        elem: ViewRef::Node(1),
-                        candidates,
-                    } => assert_eq!(candidates, vec![Name::from("d"), Name::from("e")]),
-                    other => {
-                        panic!("expected an ambiguous reverse anchor for node 1, got {other:?}")
+                Err(LensError::PutDomain(error)) => assert_eq!(
+                    *error,
+                    PutDomainError::UnrepresentableViewEdge {
+                        elem: ViewRef::Arc {
+                            parent: 0,
+                            child: 1
+                        },
                     }
-                },
-                other => panic!("expected an ambiguous reverse anchor for node 1, got {other:?}"),
+                ),
+                other => panic!("expected the arc into node 1 to be refused, got {other:?}"),
             }
         }
 
@@ -6879,17 +6908,29 @@ mod tests {
             let (mut view, complement) = get(&lens, &source).unwrap();
             reanchor(&mut view, 1, "t2", "m");
 
+            // The node's anchor has two preimages and its arc's label none
+            // between them, so the node is refused, and so is its arc, which
+            // comes first in report order, as on graphs.
+            let violations = crate::asymmetric::check_put_domain(&lens, &view, &complement)
+                .expect_err("node 1 has no determined source anchor");
+            assert!(
+                violations.contains(&PutDomainError::AmbiguousReverseAnchor {
+                    elem: ViewRef::Node(1),
+                    candidates: vec![Name::from("d"), Name::from("e")],
+                }),
+                "expected an ambiguous reverse anchor for node 1 among {violations:?}"
+            );
             match put(&lens, &view, &complement) {
-                Err(LensError::PutDomain(error)) => match *error {
-                    PutDomainError::AmbiguousReverseAnchor {
-                        elem: ViewRef::Node(1),
-                        candidates,
-                    } => assert_eq!(candidates, vec![Name::from("d"), Name::from("e")]),
-                    other => {
-                        panic!("expected an ambiguous reverse anchor for node 1, got {other:?}")
+                Err(LensError::PutDomain(error)) => assert_eq!(
+                    *error,
+                    PutDomainError::UnrepresentableViewEdge {
+                        elem: ViewRef::Arc {
+                            parent: 0,
+                            child: 1
+                        },
                     }
-                },
-                other => panic!("expected an ambiguous reverse anchor for node 1, got {other:?}"),
+                ),
+                other => panic!("expected the arc into node 1 to be refused, got {other:?}"),
             }
         }
 
