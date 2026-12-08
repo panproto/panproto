@@ -87,22 +87,12 @@ pub enum SqlDdlError {
     },
     /// A foreign-key column whose type `PostgreSQL` cannot compare with the
     /// type of the key column it references.
-    #[error(
-        "foreign-key column {column:?} of type {ty} cannot reference {target_table:?} column {target_column:?} of type {target_ty} (byte {offset})"
-    )]
+    #[error("{mismatch} (byte {offset})")]
     IncomparableTypes {
         /// The byte offset of the foreign-key column's name.
         offset: usize,
-        /// The foreign-key column.
-        column: String,
-        /// Its type, as `PostgreSQL` names it.
-        ty: String,
-        /// The referenced table.
-        target_table: String,
-        /// The referenced key column.
-        target_column: String,
-        /// Its type, as `PostgreSQL` names it.
-        target_ty: String,
+        /// The two columns and their types, boxed to keep the error small.
+        mismatch: Box<TypeMismatch>,
     },
     /// A name declared twice where `PostgreSQL` refuses a second
     /// declaration, or two declarations that conflict.
@@ -149,5 +139,31 @@ impl SqlDdlError {
             Self::IncomparableTypes { .. } => "IncomparableTypes",
             Self::Duplicate { .. } => "Duplicate",
         }
+    }
+}
+
+/// A foreign-key column and the key column it references, with types
+/// `PostgreSQL` cannot compare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeMismatch {
+    /// The foreign-key column.
+    pub column: String,
+    /// Its type, as `PostgreSQL` names it.
+    pub ty: String,
+    /// The referenced table.
+    pub target_table: String,
+    /// The referenced key column.
+    pub target_column: String,
+    /// Its type, as `PostgreSQL` names it.
+    pub target_ty: String,
+}
+
+impl std::fmt::Display for TypeMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "foreign-key column {:?} of type {} cannot reference {:?} column {:?} of type {}",
+            self.column, self.ty, self.target_table, self.target_column, self.target_ty
+        )
     }
 }

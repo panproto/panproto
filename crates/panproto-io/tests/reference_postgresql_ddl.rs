@@ -309,18 +309,12 @@ fn production_foreign_key(from: &str, to: &str) -> ForeignKeyTypes {
             assert_eq!((table.as_str(), column.as_str()), ("p", "k"));
             ForeignKeyTypes::KeyRefused
         }
-        Err(SqlDdlError::IncomparableTypes {
-            offset,
-            column,
-            target_table,
-            target_column,
-            ..
-        }) => {
+        Err(SqlDdlError::IncomparableTypes { offset, mismatch }) => {
             assert_eq!(
                 (
-                    column.as_str(),
-                    target_table.as_str(),
-                    target_column.as_str()
+                    mismatch.column.as_str(),
+                    mismatch.target_table.as_str(),
+                    mismatch.target_column.as_str()
                 ),
                 ("k", "p", "k")
             );

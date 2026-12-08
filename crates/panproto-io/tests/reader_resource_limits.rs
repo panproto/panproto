@@ -65,7 +65,7 @@ fn recursive_schema() -> Schema {
 }
 
 /// The default limits with one bound replaced.
-fn limits(resource: Resource, bound: u64) -> ResourceLimits {
+const fn limits(resource: Resource, bound: u64) -> ResourceLimits {
     let mut limits = ResourceLimits::defaults();
     match resource {
         Resource::InputBytes => limits.input_bytes = bound,

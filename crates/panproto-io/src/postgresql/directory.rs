@@ -716,10 +716,11 @@ pub fn load_table_directory(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, Tab
     load_table_directory_within(dir, &Budget::with_defaults())
 }
 
-/// [`load_table_directory`] within `budget`: each file's size is charged
-/// against `input_bytes`, and the count of files against `bundle_entries`,
-/// before the file is read, so a directory past a bound is refused without
-/// reading the file that passes it.
+/// [`load_table_directory`] within `budget`.
+///
+/// Each file's size is charged against `input_bytes`, and the count of
+/// files against `bundle_entries`, before the file is read, so a directory
+/// past a bound is refused without reading the file that passes it.
 ///
 /// The budget is the load's own; [`read_table_directory_within`] charges
 /// the files it is given again, so pass it a separate budget.

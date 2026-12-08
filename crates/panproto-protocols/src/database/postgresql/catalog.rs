@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::error::SqlDdlError;
+use super::error::{SqlDdlError, TypeMismatch};
 use super::quote::quote_identifier;
 use super::statements::{
     AlterAction, BaseType, ColumnConstraintKind, ColumnDef, DomainConstraints,
@@ -827,20 +827,10 @@ impl Catalog {
         for ((column, written), target_column) in
             columns.iter().zip(&fk.columns).zip(&target_columns)
         {
-            let ty = self.tables[index].column(column).map(|c| &c.ty);
-            let target_ty = target_table.column(target_column).map(|c| &c.ty);
-            if let (Some(ty), Some(target_ty)) = (ty, target_ty)
-                && !comparable(ty, target_ty)
-            {
-                return Err(SqlDdlError::IncomparableTypes {
-                    offset: written.offset,
-                    column: column.clone(),
-                    ty: type_text(ty),
-                    target_table: target.text.clone(),
-                    target_column: target_column.clone(),
-                    target_ty: type_text(target_ty),
-                });
-            }
+            check_comparable(
+                (&self.tables[index], column, written.offset),
+                (target_table, &target.text, target_column),
+            )?;
         }
         // Pair the columns as written, then order the pairs by the key.
         let pairs: Vec<(&String, &String)> = columns.iter().zip(&target_columns).collect();
@@ -881,6 +871,32 @@ impl Catalog {
             on_delete,
             on_update,
         })
+    }
+}
+
+/// Refuse a foreign-key column (its table, name and offset) whose type
+/// `PostgreSQL` cannot compare with the referenced key column's (its table,
+/// the table's written name, and the column's name).
+fn check_comparable(
+    (table, column, offset): (&Table, &str, usize),
+    (target_table, target_name, target_column): (&Table, &str, &str),
+) -> Result<(), SqlDdlError> {
+    let ty = table.column(column).map(|c| &c.ty);
+    let target_ty = target_table.column(target_column).map(|c| &c.ty);
+    match (ty, target_ty) {
+        (Some(ty), Some(target_ty)) if !comparable(ty, target_ty) => {
+            Err(SqlDdlError::IncomparableTypes {
+                offset,
+                mismatch: Box::new(TypeMismatch {
+                    column: column.to_owned(),
+                    ty: type_text(ty),
+                    target_table: target_name.to_owned(),
+                    target_column: target_column.to_owned(),
+                    target_ty: type_text(target_ty),
+                }),
+            })
+        }
+        _ => Ok(()),
     }
 }
 
