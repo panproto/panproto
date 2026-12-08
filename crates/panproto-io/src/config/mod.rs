@@ -8,7 +8,9 @@
 //! `k8s_crd::read_crd` reads a `CustomResourceDefinition` into a schema,
 //! `cloudformation::read_template` reads a `CloudFormation` template into
 //! one, and `ansible::read_ansible` reads an Ansible playbook, task file or
-//! variables file into one. Without the feature the codecs read the JSON form of a
+//! variables file into one. The `cloudformation` codec
+//! (`cloudformation::TemplateCodec`) reads a JSON template through the JSON
+//! route and a YAML template through the YAML route. Without the feature the codecs read the JSON form of a
 //! document only.
 
 #[cfg(feature = "tree-sitter")]
@@ -28,7 +30,7 @@ pub fn register_all(registry: &mut ProtocolRegistry) {
     #[cfg(feature = "tree-sitter")]
     {
         use crate::unified_codec::UnifiedCodec;
-        registry.register_optional(UnifiedCodec::json("cloudformation"));
+        registry.register_optional(cloudformation::TemplateCodec::new());
         registry.register_optional(UnifiedCodec::yaml("ansible"));
         registry.register_optional(UnifiedCodec::yaml("k8s_crd"));
     }

@@ -671,6 +671,38 @@ preserving_byte_equal!(
     "../fixtures/config/cloudformation_template.json"
 );
 preserving_byte_equal!(
+    pres_cloudformation_yaml,
+    "cloudformation",
+    "../fixtures/config/cloudformation_compact.yaml"
+);
+
+/// A `CloudFormation` template is JSON or YAML, and the protocol's codec
+/// reads a YAML template through the shared YAML route as the template its
+/// JSON form states.
+#[test]
+fn cloudformation_reads_a_yaml_template_as_its_json_form() {
+    let schema = open_schema("cloudformation");
+    let instance = registry()
+        .parse_wtype(
+            "cloudformation",
+            &schema,
+            include_bytes!("../fixtures/config/cloudformation_compact.yaml"),
+        )
+        .unwrap_or_else(|e| panic!("the YAML template: {e}"));
+    let yaml_route = panproto_io::unified_codec::UnifiedCodec::yaml("cloudformation")
+        .unwrap_or_else(|e| panic!("the YAML route: {e}"));
+    let written = panproto_io::traits::InstanceEmitter::emit_wtype(&yaml_route, &schema, &instance)
+        .unwrap_or_else(|e| panic!("the YAML reading does not write: {e}"));
+    let read: serde_json::Value = serde_json::from_slice(&written)
+        .unwrap_or_else(|e| panic!("the written template is not JSON: {e}"));
+    let json_form: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../fixtures/config/cloudformation_compact.json"
+    ))
+    .unwrap_or_else(|e| panic!("the JSON template: {e}"));
+    assert_eq!(normalise(&read), normalise(&json_form));
+}
+
+preserving_byte_equal!(
     pres_ansible,
     "ansible",
     "../fixtures/config/ansible_playbook.json"

@@ -20,9 +20,18 @@ use std::fmt;
 use panproto_inst::Value;
 use panproto_schema::{Schema, SchemaBuilder};
 
-use crate::error::ParseInstanceError;
+use panproto_inst::{FInstance, WInstance};
+
+use crate::cst_extract::CstComplement;
+use crate::error::{EmitInstanceError, ParseInstanceError, UnifiedCodecError};
+use crate::registry::ProtocolCodec;
+use crate::traits::{InstanceEmitter, InstanceParser, NativeRepr};
+use crate::unified_codec::UnifiedCodec;
 
 use super::tree::{Content, JsonTextError, Node, json_string, read_json, read_yaml};
+
+/// The protocol the reader and the instance codec serve.
+const PROTOCOL: &str = "cloudformation";
 
 /// The template format version the reader reads.
 pub const FORMAT_VERSION: &str = "2010-09-09";
@@ -298,6 +307,125 @@ fn known_keys(entries: &[(String, Node)], known: &[&str], path: &str) -> R<()> {
     Ok(())
 }
 
+/// Whether a template is written in JSON: its first byte other than
+/// whitespace is `{`. Any other template is YAML.
+fn is_json(source: &[u8]) -> bool {
+    source
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'{')
+}
+
+/// The instance codec of the `cloudformation` protocol.
+///
+/// A template is JSON or YAML, and the codec reads it as [`read_template`]
+/// does: a template whose first byte other than whitespace is `{` through
+/// the JSON route's codec, any other through the YAML route's. A
+/// format-preserving emission replays the route its complement was read
+/// by. A canonical emission writes JSON, as [`write_template`] does, and so
+/// refuses an instance that the JSON route would not read back as itself.
+pub struct TemplateCodec {
+    json: UnifiedCodec,
+    yaml: UnifiedCodec,
+}
+
+impl TemplateCodec {
+    /// The codec over the bundled JSON and YAML grammars.
+    ///
+    /// # Errors
+    ///
+    /// A [`UnifiedCodecError`] when either grammar is not compiled in or
+    /// does not initialize.
+    pub fn new() -> Result<Self, UnifiedCodecError> {
+        Ok(Self {
+            json: UnifiedCodec::json(PROTOCOL)?,
+            yaml: UnifiedCodec::yaml(PROTOCOL)?,
+        })
+    }
+
+    /// The codec of the route `source` is read by.
+    fn route(&self, source: &[u8]) -> &UnifiedCodec {
+        if is_json(source) {
+            &self.json
+        } else {
+            &self.yaml
+        }
+    }
+}
+
+impl fmt::Debug for TemplateCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TemplateCodec")
+    }
+}
+
+impl InstanceParser for TemplateCodec {
+    fn protocol_name(&self) -> &str {
+        PROTOCOL
+    }
+
+    fn native_repr(&self) -> NativeRepr {
+        NativeRepr::Tree
+    }
+
+    fn parse_wtype(&self, schema: &Schema, input: &[u8]) -> Result<WInstance, ParseInstanceError> {
+        self.route(input).parse_wtype(schema, input)
+    }
+
+    fn parse_functor(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<FInstance, ParseInstanceError> {
+        self.route(input).parse_functor(schema, input)
+    }
+}
+
+impl InstanceEmitter for TemplateCodec {
+    fn protocol_name(&self) -> &str {
+        PROTOCOL
+    }
+
+    fn emit_wtype(
+        &self,
+        schema: &Schema,
+        instance: &WInstance,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        self.json.emit_wtype(schema, instance)
+    }
+
+    fn emit_functor(
+        &self,
+        schema: &Schema,
+        instance: &FInstance,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        self.json.emit_functor(schema, instance)
+    }
+}
+
+impl ProtocolCodec for TemplateCodec {
+    fn parse_wtype_preserving(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<(WInstance, Option<CstComplement>), ParseInstanceError> {
+        ProtocolCodec::parse_wtype_preserving(self.route(input), schema, input)
+    }
+
+    fn emit_wtype_preserving(
+        &self,
+        schema: &Schema,
+        instance: &WInstance,
+        complement: Option<&CstComplement>,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        let codec = match complement {
+            Some(complement) if complement.format == "yaml" => &self.yaml,
+            _ => &self.json,
+        };
+        ProtocolCodec::emit_wtype_preserving(codec, schema, instance, complement)
+    }
+}
+
 /// Whether `text` is a logical ID: one or more ASCII letters and digits.
 fn alphanumeric(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -325,11 +453,7 @@ fn parameter_type(text: &str) -> bool {
 ///
 /// Returns a [`CfnError`] naming the field at fault.
 pub fn read_template(source: &[u8]) -> Result<CfnReading, CfnError> {
-    let json = source
-        .iter()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| *b == b'{');
-    let document = if json {
+    let document = if is_json(source) {
         read_json(source)
     } else {
         read_yaml(source)
