@@ -44,6 +44,8 @@ A Reference Object's `$ref`, a Path Item's `$ref` and a Link's `operationRef` ar
 
 A Link's `operationId` names the operation with that `operationId` among every operation of the description (`UnknownOperationId` otherwise). A Security Requirement's names name the security schemes of its own document's components (`UnknownScheme` otherwise).
 
+These references name parts of the description, and each becomes an edge of the schema the reader builds. They do not go through the [`Resolution`](https://docs.rs/panproto-io/latest/panproto_io/resolution/struct.Resolution.html) lens, which resolves on an instance the keys and references its schema declares: the instances of an `openapi` schema are request and response payloads, and OpenAPI 3.1 declares no key or reference between parts of a payload, so the lens has nothing to resolve.
+
 ## What the reader refuses
 
 Every refusal is an [`OpenApiError`](https://docs.rs/panproto-io/latest/panproto_io/api/openapi/struct.OpenApiError.html) carrying the index of the document, the JSON pointer of the value at fault, its byte offset, and an [`OpenApiErrorKind`](https://docs.rs/panproto-io/latest/panproto_io/api/openapi/enum.OpenApiErrorKind.html), and the reader returns the first fault in this order. First, each document's route refusal (`Syntax`), and each retrieval URI absolute with no fragment (`Invalid`) and given once (`DuplicateDocument`); then, document by document, the root an object (`WrongType`), `swagger` absent (`Swagger`), `openapi` present (`NotOpenApi`), a string (`WrongType`) and a 3.1 version (`Version`), and `jsonSchemaDialect` naming the OAS dialect or 2020-12 (`Dialect`).

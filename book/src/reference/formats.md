@@ -6,7 +6,7 @@ The bar is the format contract. For each format it asks that:
 
 - the book names the exact standard or implementation version read, and whether the format's syntax and its interpreted data are read as a tree, a table or a graph;
 - every value kind the format has maps exactly, and a feature the model cannot carry is refused with a typed error that names it, never dropped or coerced;
-- identifiers, keys and references resolve to their targets through the shared [reference resolution](../correctness/resolution.md), and an unresolved reference is reported;
+- identifiers, keys and references resolve to their targets through the shared [reference resolution](../correctness/resolution.md), and an unresolved reference is reported; for a schema language, the shared resolution resolves on data the keys and references a schema declares, and a reference the schema document makes to its own parts is resolved by the reader into an edge of the schema, a URI reference with the shared resolution's RFC 3986 functions, or refused;
 - validation reports are deterministic, ordered and within the [resource limits](resource-limits.md);
 - canonical output is defined, and where the format claims a format-preserving round trip, writing an unedited parse reproduces the input bytes;
 - conformance fixtures drawn from the standard, or from a reproducible generator, pass, and the reader agrees with an independent reference semantics on a stated finite scope.
