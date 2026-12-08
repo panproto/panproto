@@ -19990,14 +19990,13 @@ fn replay_refusal_view(pair: &Pair, source: &RefGraph) -> RefGraph {
 /// The report L-lenses-4 gives a replay case, from the case alone.
 fn replay_refusal_report(case: &ReplayRefusalCase) -> Vec<String> {
     let refused_at = match case.stage {
-        ReplayRefusalStage::None => None,
+        // Under `Contraction`, node 5 moved to `c` holds the dropped arc `ab`
+        // from `a`: the pair get finds no edge for is clause (10)'s, and
+        // clause (5) reports nothing.
+        ReplayRefusalStage::None | ReplayRefusalStage::Contraction => None,
         ReplayRefusalStage::Predicate => Some("Node(0) NotBoolean int"),
         ReplayRefusalStage::Transform => Some("Node(0) EvaluationFailed"),
         ReplayRefusalStage::Edge => Some("Edge(12) EvaluationFailed"),
-        // Node 5 moved to `c` holds the dropped arc `ab` from `a`: the pair
-        // get finds no edge for is clause (10)'s, and clause (5) reports
-        // nothing.
-        ReplayRefusalStage::Contraction => None,
         // A hidden child leaves the fan no surviving child.
         ReplayRefusalStage::Fan => (!case.hidden).then_some("Node(4) EvaluationFailed"),
     };
