@@ -1124,7 +1124,8 @@ pub enum Elementary {
         /// Edge kind.
         kind: String,
     },
-    /// Drop the edges `src -> tgt` with this label (any label when absent).
+    /// Drop the edges `src -> tgt` with this label (any label when absent),
+    /// with the data on them nested under `through`.
     DropEdge {
         /// Source vertex.
         src: String,
@@ -1132,9 +1133,16 @@ pub enum Elementary {
         tgt: String,
         /// Label.
         name: Option<String>,
+        /// The vertices the data on the edges is nested under, parent first;
+        /// empty when it is not nested.
+        through: Vec<String>,
     },
-    /// Drop a sort.
+    /// Drop a sort and contract across it: what lies below it and survives
+    /// joins its nearest surviving ancestor.
     DropSort(String),
+    /// Drop a sort and sever every edge into it: everything below those edges
+    /// goes with it, and the residue keeps it.
+    RemoveSort(String),
     /// Rename a sort.
     RenameSort {
         /// Old name.
@@ -1261,6 +1269,7 @@ impl Elementary {
             | Self::AddEdge { .. }
             | Self::DropEdge { .. }
             | Self::DropSort(_)
+            | Self::RemoveSort(_)
             | Self::AddOp { .. }
             | Self::DropOp(_)
             | Self::MergeSorts { .. } => false,
@@ -1378,7 +1387,7 @@ fn field(body: &str, name: &str) -> String {
 }
 
 fn remove_field(body: &str, name: &str) -> Stage {
-    chain_stage(vec![Elementary::DropSort(field(body, name))])
+    chain_stage(vec![Elementary::RemoveSort(field(body, name))])
 }
 
 fn rename_field(body: &str, old: &str, new: &str) -> Stage {
@@ -1485,7 +1494,7 @@ fn nest_field(spec: &Value) -> Stage {
             kind: edge_kind.clone(),
         },
         Elementary::AddEdge {
-            src: intermediate,
+            src: intermediate.clone(),
             tgt: child.clone(),
             name: nonempty("intermediate_to_child", child.clone()),
             kind: edge_kind,
@@ -1494,6 +1503,7 @@ fn nest_field(spec: &Value) -> Stage {
             src: parent,
             tgt: child,
             name: opt_text(spec, "old_edge_name").filter(|s| !s.is_empty()),
+            through: vec![intermediate],
         },
     ])
 }
@@ -1615,14 +1625,15 @@ fn scoped(spec: &Value, oracles: &Oracles<'_>) -> Step<Vec<Stage>> {
 
 /// Definition: the compilation of one step at a body vertex.
 ///
-/// A field step acts at `body`: `remove_field n` drops the sort `body.n`,
-/// `rename_field` relabels the edge from `body` to `body.old`, `add_field`
+/// A field step acts at `body`: `remove_field n` drops the sort `body.n`
+/// and severs every edge into it, `rename_field` relabels the edge from `body` to `body.old`, `add_field`
 /// adds the sort `body.n` with its default and a `prop` edge labelled `n`
 /// (and a projection computing `n` when it has an `expr`), and `apply_expr`
 /// and `compute_field` are value-level transforms at `body`. `hoist_field`
 /// adds the operation `child : parent -> child` and drops the intermediate;
 /// `nest_field` adds the structural intermediate, the two edges through it
-/// and drops the direct edge. `scoped` compiles each inner step at the
+/// and drops the direct edge, nesting its data under the intermediate.
+/// `scoped` compiles each inner step at the
 /// focus and maps each of its stages' fused chains over the focus. Every
 /// other step is its one elementary protolens. Each step gives one stage,
 /// `scoped` one per inner stage.

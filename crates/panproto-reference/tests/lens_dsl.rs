@@ -138,7 +138,7 @@ fn a_step_list_compiles_to_one_stage_per_step() {
     );
     assert_eq!(
         lens.stages,
-        vec![stage(vec![Elementary::DropSort("b.a".to_owned())]), added]
+        vec![stage(vec![Elementary::RemoveSort("b.a".to_owned())]), added]
     );
 }
 

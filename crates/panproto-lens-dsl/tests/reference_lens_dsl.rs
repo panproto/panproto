@@ -20,7 +20,7 @@ use panproto_expr::{BuiltinOp, Expr, Literal, Pattern};
 use panproto_gat::{CoercionClass, Term, TheoryTransform, ValueKind};
 use panproto_inst::FieldTransform;
 use panproto_inst::value::Value;
-use panproto_lens::{ComplementConstructor, Protolens, coercion_laws};
+use panproto_lens::{ComplementConstructor, Protolens, SeveredEdges, coercion_laws};
 use panproto_lens_dsl::shape::{Expected, ShapeProblem};
 use panproto_lens_dsl::{
     CompiledLens, DocumentPath, LensDocument, LensDslError, PathSegment, SourceFormat,
@@ -423,16 +423,27 @@ fn residue(elementary: &rd::Elementary) -> Vec<ComplementConstructor> {
         rd::Elementary::AddEdge { name, kind, .. } | rd::Elementary::AddOp { name, kind, .. } => {
             added(name, kind, None)
         }
-        rd::Elementary::DropEdge { src, tgt, name } => vec![ComplementConstructor::DroppedEdge {
+        rd::Elementary::DropEdge {
+            src,
+            tgt,
+            name,
+            through,
+        } => vec![ComplementConstructor::DroppedEdge {
             src: src.as_str().into(),
             tgt: tgt.as_str().into(),
             edge_name: name.as_deref().map(Into::into),
             edge_kind: "".into(),
-            through: Vec::new(),
+            through: through.iter().map(|v| v.as_str().into()).collect(),
         }],
         rd::Elementary::DropSort(sort) => {
             vec![ComplementConstructor::DroppedSortData {
                 sort: sort.as_str().into(),
+            }]
+        }
+        rd::Elementary::RemoveSort(sort) => {
+            vec![ComplementConstructor::SeveredSortData {
+                sort: sort.as_str().into(),
+                edges: SeveredEdges::All,
             }]
         }
         rd::Elementary::DropOp(op) => {
@@ -520,9 +531,11 @@ fn same_elementary(production: &TheoryTransform, reference: &rd::Elementary) -> 
                 edge_name,
                 edge_kind: None,
             },
-            E::DropEdge { src, tgt, name: n },
+            E::DropEdge {
+                src, tgt, name: n, ..
+            },
         ) => **src_sort == **src && **tgt_sort == **tgt && edge_name.as_deref() == n.as_deref(),
-        (T::DropSort(a), E::DropSort(b))
+        (T::DropSort(a), E::DropSort(b) | E::RemoveSort(b))
         | (T::DropOp(a), E::DropOp(b))
         | (T::DropEquation(a), E::DropEquation(b)) => **a == **b,
         (T::RenameSort { old, new }, E::RenameSort { old: o, new: n })
