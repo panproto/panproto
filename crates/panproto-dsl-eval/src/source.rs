@@ -32,8 +32,10 @@ pub fn locate(source: &str, format: SourceFormat, path: &DocumentPath) -> Option
 }
 
 /// The byte range `(offset, length)` of the first character of the YAML
-/// node at `path` in `source`, the last occurrence when a member is named
-/// twice, as a JSON object keeps it; `None` when `path` names no node.
+/// node at `path` in `source`.
+///
+/// When a member is named twice the last occurrence is located, as a JSON
+/// object keeps it; `None` when `path` names no node.
 ///
 /// The YAML reader reports positions only as the start of the node it was
 /// reading when an error was raised, and has no end position for a node,
@@ -55,9 +57,10 @@ pub fn locate_yaml(source: &str, path: &DocumentPath) -> Option<(usize, usize)> 
     Some((offset, char_length(source, offset)))
 }
 
-/// The byte range `(offset, length)` of a YAML syntax error in `source`:
-/// the character at which the YAML reader stopped, or the empty range at
-/// the end of the text; `None` when the reader reports no position.
+/// The byte range `(offset, length)` of a YAML syntax error in `source`.
+///
+/// It is the character at which the YAML reader stopped, or the empty range
+/// at the end of the text; `None` when the reader reports no position.
 #[must_use]
 pub fn yaml_syntax_span(source: &str) -> Option<(usize, usize)> {
     let error = serde_json::Value::deserialize(yaml_serde::Deserializer::from_str(source)).err()?;
