@@ -239,6 +239,44 @@ fn a_dangling_reference_is_refused_with_its_place() {
     assert_eq!(error.offset, 90);
 }
 
+/// The dispatch by protocol name learns a bundle document's kind from its
+/// root, read through the shared routes: a YAML or JSON document with an
+/// `openapi` member is an OpenAPI document, any other a JSON Schema document.
+#[test]
+fn the_name_dispatch_reads_a_bundle_document_with_an_openapi_root_as_openapi() {
+    use panproto_io::schema_documents::{BundleSource, parse_schema_bundle};
+    let common = "openapi: 3.1.0\ninfo: {title: Common, version: '1'}\ncomponents:\n  parameters:\n    limit:\n      name: limit\n      in: query\n      schema:\n        $ref: pet.json\n";
+    let pet = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}";
+    let api = "openapi: 3.1.0\ninfo: {title: API, version: '1'}\npaths:\n  /pets:\n    get:\n      parameters:\n        - $ref: common.yaml#/components/parameters/limit\n";
+    let schema = parse_schema_bundle(
+        "openapi",
+        &[
+            BundleSource {
+                retrieval_uri: Some("https://example.com/api.yaml"),
+                source: api,
+            },
+            BundleSource {
+                retrieval_uri: Some("https://example.com/common.yaml"),
+                source: common,
+            },
+            BundleSource {
+                retrieval_uri: Some("https://example.com/pet.json"),
+                source: pet,
+            },
+        ],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        edges(
+            &schema,
+            "https://example.com/common.yaml#/components/parameters/limit/schema",
+            "ref"
+        ),
+        [("https://example.com/pet.json#", Some("pet.json"))]
+    );
+    assert!(schema.has_vertex("https://example.com/common.yaml#/components/parameters/limit"));
+}
+
 #[test]
 fn a_bundle_resolves_references_between_documents_by_retrieval_uri() {
     let common = b"openapi: 3.1.0\ninfo: {title: Common, version: '1'}\ncomponents:\n  parameters:\n    limit:\n      name: limit\n      in: query\n      schema:\n        $ref: pet.json\n";

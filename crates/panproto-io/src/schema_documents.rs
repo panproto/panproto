@@ -360,9 +360,26 @@ pub fn parse_schema_bundle(
 /// Whether a JSON or YAML document parses and has `key` at its root,
 /// which decides the kind of a bundle document, since a bundle names its
 /// documents but not their kinds.
+///
+/// The document is read as the API readers read it, through the shared
+/// JSON route when its first byte other than whitespace is `{` and through
+/// the shared YAML route otherwise; one that does not read has no root key.
 #[cfg(feature = "tree-sitter")]
 fn has_root_key(source: &str, key: &str) -> bool {
-    yaml_serde::from_str::<serde_json::Value>(source).is_ok_and(|root| root.get(key).is_some())
+    let bytes = source.as_bytes();
+    let json = bytes
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'{');
+    let document = if json {
+        crate::config::tree::read_json(bytes)
+    } else {
+        crate::config::tree::read_yaml(bytes)
+    };
+    document.is_ok_and(|root| {
+        root.mapping()
+            .is_some_and(|members| members.iter().any(|(name, _)| name == key))
+    })
 }
 
 #[cfg(feature = "tree-sitter")]
