@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use ciborium::value::Value as CborValue;
 use panproto_core::{
-    inst::{ViewPosition, WInstance},
+    inst::WInstance,
     lens::{self, Stringency},
 };
 use safer_ffi::prelude::*;
@@ -83,9 +83,12 @@ fn alloc_directional_compiled_lens(
 ///
 /// Returns [`FfiError::Serialization`] if either inner item fails to
 /// encode.
-fn encode_get_record(view: &WInstance, complement: &lens::Complement) -> Result<Vec<u8>, FfiError> {
+fn encode_get_record(
+    view: &WInstance,
+    complement: &[lens::Complement],
+) -> Result<Vec<u8>, FfiError> {
     let view_bytes = canonical::encode(view)?;
-    let comp_bytes = encode_complement_for_host(complement)?;
+    let comp_bytes = encode_staged_complement(complement)?;
     let payload = CborValue::Map(vec![
         (
             CborValue::Text("view".to_owned()),
@@ -323,19 +326,86 @@ pub fn pp_lens_auto_generate_candidates(
     })
 }
 
-/// Build a [`lens::Lens`] from a migration/lens handle.
-///
-/// Clones the compiled migration and its source/target schemas out of
-/// the resource (synthesizing minimal schemas for a bare migration).
-fn lens_from_handle(migration: u32) -> Result<lens::Lens, FfiError> {
-    handle::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        Ok(lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        })
+/// The lens a resource holds: a compiled migration with its schemas is a lens
+/// of one stage.
+fn staged_lens(r: &Resource) -> Result<lens::StagedLens, FfiError> {
+    if let Resource::StagedLens(staged) = r {
+        return Ok((**staged).clone());
+    }
+    let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
+    Ok(lens::Lens {
+        compiled,
+        src_schema,
+        tgt_schema,
+    }
+    .into())
+}
+
+/// The lens of a migration/lens handle.
+fn lens_from_handle(migration: u32) -> Result<lens::StagedLens, FfiError> {
+    handle::with_resource(migration, staged_lens)
+}
+
+/// A handle to `staged`, a compiled migration with its schemas where it has one
+/// stage.
+fn alloc_staged_lens(staged: lens::StagedLens) -> u32 {
+    let Some(only) = staged.single() else {
+        return handle::alloc(Resource::StagedLens(Box::new(staged)));
+    };
+    handle::alloc(Resource::MigrationWithSchemas {
+        compiled: Box::new(only.compiled.clone()),
+        src_schema: Arc::new(only.src_schema.clone()),
+        tgt_schema: Arc::new(only.tgt_schema.clone()),
     })
+}
+
+/// The bytes of a complement: those of its one part, or, for a lens of several
+/// stages, the CBOR map `{ stages: [bytes, …] }` of the bytes of each part.
+fn encode_staged_complement(complement: &[lens::Complement]) -> Result<Vec<u8>, FfiError> {
+    if let [only] = complement {
+        return encode_complement_for_host(only);
+    }
+    let parts = complement
+        .iter()
+        .map(|part| encode_complement_for_host(part).map(CborValue::Bytes))
+        .collect::<Result<_, _>>()?;
+    canonical::encode(&CborValue::Map(vec![(
+        CborValue::Text("stages".to_owned()),
+        CborValue::Array(parts),
+    )]))
+}
+
+/// Decode the complement of a lens of `stage_count` stages: the inverse of
+/// [`encode_staged_complement`], with the checks of
+/// [`decode_complement_from_host`] on each part.
+fn decode_staged_complement(
+    bytes: &[u8],
+    stage_count: usize,
+) -> Result<Vec<lens::Complement>, FfiError> {
+    if stage_count == 1 {
+        return Ok(vec![decode_complement_from_host(bytes)?]);
+    }
+    let malformed = || {
+        FfiError::Serialization(format!(
+            "the complement of a lens of {stage_count} stages is a map of its stages"
+        ))
+    };
+    let CborValue::Map(entries) = canonical::decode(bytes)? else {
+        return Err(malformed());
+    };
+    let Some((_, CborValue::Array(parts))) = entries
+        .into_iter()
+        .find(|(key, _)| *key == CborValue::Text("stages".to_owned()))
+    else {
+        return Err(malformed());
+    };
+    parts
+        .iter()
+        .map(|part| match part {
+            CborValue::Bytes(bytes) => decode_complement_from_host(bytes),
+            _ => Err(malformed()),
+        })
+        .collect()
 }
 
 /// Encode a law-check outcome as a [`LawCheckResult`].
@@ -369,7 +439,7 @@ pub fn pp_lens_check_laws(
     guard(|| {
         let inst: WInstance = canonical::decode(instance.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let result = law_result(lens::check_laws(&lens_obj, &inst));
+        let result = law_result(lens_obj.check_stages(&inst, lens::check_laws));
         *out = canonical::encode(&result)?.into();
         Ok(PpStatus::Ok)
     })
@@ -389,7 +459,7 @@ pub fn pp_lens_check_get_put(
     guard(|| {
         let inst: WInstance = canonical::decode(instance.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let result = law_result(lens::check_get_put(&lens_obj, &inst));
+        let result = law_result(lens_obj.check_stages(&inst, lens::check_get_put));
         *out = canonical::encode(&result)?.into();
         Ok(PpStatus::Ok)
     })
@@ -409,7 +479,7 @@ pub fn pp_lens_check_put_get(
     guard(|| {
         let inst: WInstance = canonical::decode(instance.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let result = law_result(lens::check_put_get(&lens_obj, &inst));
+        let result = law_result(lens_obj.check_stages(&inst, lens::check_put_get));
         *out = canonical::encode(&result)?.into();
         Ok(PpStatus::Ok)
     })
@@ -430,8 +500,9 @@ pub fn pp_lens_get_record(
     guard(|| {
         let source: WInstance = canonical::decode(record.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let (view, complement) =
-            lens::get(&lens_obj, &source).map_err(|e| FfiError::Operation(format!("get: {e}")))?;
+        let (view, complement) = lens_obj
+            .get(&source)
+            .map_err(|e| FfiError::Operation(format!("get: {e}")))?;
         *out = encode_get_record(&view, &complement)?.into();
         Ok(PpStatus::Ok)
     })
@@ -458,40 +529,14 @@ pub fn pp_lens_put_record(
 ) -> i32 {
     guard(|| {
         let view_inst: WInstance = canonical::decode(view.as_slice())?;
-        let comp = decode_complement_from_host(complement.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let restored = lens::put(&lens_obj, &view_inst, &comp)
+        let comp = decode_staged_complement(complement.as_slice(), lens_obj.stage_count())?;
+        let restored = lens_obj
+            .put(&view_inst, &comp)
             .map_err(|e| FfiError::Operation(format!("put: {e}")))?;
         *out = canonical::encode(&restored)?.into();
         Ok(PpStatus::Ok)
     })
-}
-
-/// The vertex the view `get` returned is rooted at, as `complement`
-/// records it.
-fn recorded_view_root(complement: &lens::Complement) -> Option<&panproto_core::gat::Name> {
-    complement
-        .view_positions
-        .values()
-        .find_map(|position| match position {
-            ViewPosition::Root { anchor } => Some(anchor),
-            ViewPosition::Child { .. } => None,
-        })
-}
-
-/// `view` aligned to `complement` and with its computed fields folded:
-/// the view a reader that keeps no node ids returns, made the view
-/// `lens::put` reads.
-fn align_and_fold(
-    lens_obj: &lens::Lens,
-    view: &WInstance,
-    complement: &lens::Complement,
-) -> Result<WInstance, FfiError> {
-    let aligned = lens::align_view_to_complement(lens_obj, view, complement)
-        .map_err(|e| FfiError::Operation(format!("align_view: {e}")))?;
-    Ok(lens::fold_computed_children_into_fields(
-        lens_obj, &aligned, complement,
-    ))
 }
 
 /// Bidirectional put from a JSON view: restore a record from a view
@@ -501,12 +546,11 @@ fn align_and_fold(
 /// (not CBOR), as `pp_inst_to_json` writes the view; `complement` is the
 /// CBOR-encoded `Complement` from [`pp_lens_get_record`]. The view is read
 /// under the lens's target schema, rooted at the vertex the complement
-/// records for the root of the view `get` returned; aligned to the
-/// complement with `lens::align_view_to_complement`, so that each node at a
-/// position `get` produced takes back the id `get` gave it and a node the
-/// view adds takes a fresh one; its computed fields are folded back among
-/// their nodes' fields with `lens::fold_computed_children_into_fields`; and
-/// it is put with `lens::put`. On success, `out` receives the restored
+/// records for the root of the view `get` returned and put with
+/// `lens::StagedLens::put_serialized`, which aligns it to the complement,
+/// folds its computed fields back among their nodes' fields, puts it, and
+/// returns the source only once the source's JSON, read back, has a `get`
+/// whose JSON is the view's. On success, `out` receives the restored
 /// record as JSON bytes.
 ///
 /// A complement that records no view positions, a view that does not
@@ -524,26 +568,11 @@ pub fn pp_lens_put_json(
     guard(|| {
         let json: serde_json::Value = serde_json::from_slice(view_json.as_slice())
             .map_err(|e| FfiError::Serialization(e.to_string()))?;
-        let comp = decode_complement_from_host(complement.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let root = recorded_view_root(&comp).ok_or_else(|| {
-            FfiError::Operation(format!(
-                "put_json: {}",
-                lens::ViewAlignmentError::PositionsNotRecorded
-            ))
-        })?;
-        let parsed = panproto_core::inst::parse_json(
-            &lens_obj.tgt_schema,
-            &protocol_for_schema(&lens_obj.tgt_schema),
-            root,
-            &json,
-        )
-        .map_err(|e| FfiError::Operation(format!("parse_json: {e}")))?;
-        let view = align_and_fold(&lens_obj, &parsed, &comp)?;
-        let restored = lens::put(&lens_obj, &view, &comp)
+        let comp = decode_staged_complement(complement.as_slice(), lens_obj.stage_count())?;
+        let restored_json = lens_obj
+            .put_serialized(&protocol_for_schema, &json, &comp)
             .map_err(|e| FfiError::Operation(format!("put: {e}")))?;
-        let restored_json = panproto_core::inst::to_json(&lens_obj.src_schema, &restored)
-            .map_err(|e| FfiError::Operation(format!("to_json: {e}")))?;
         *out = serde_json::to_vec(&restored_json)
             .map_err(|e| FfiError::Serialization(e.to_string()))?
             .into();
@@ -577,9 +606,11 @@ pub fn pp_lens_align_view(
 ) -> i32 {
     guard(|| {
         let view_inst: WInstance = canonical::decode(view.as_slice())?;
-        let comp = decode_complement_from_host(complement.as_slice())?;
         let lens_obj = lens_from_handle(migration)?;
-        let aligned = align_and_fold(&lens_obj, &view_inst, &comp)?;
+        let comp = decode_staged_complement(complement.as_slice(), lens_obj.stage_count())?;
+        let aligned = lens_obj
+            .align_view(&view_inst, &comp)
+            .map_err(|e| FfiError::Operation(format!("align_view: {e}")))?;
         *out = canonical::encode(&aligned)?.into();
         Ok(PpStatus::Ok)
     })
@@ -588,39 +619,19 @@ pub fn pp_lens_align_view(
 /// Compose two lenses sequentially.
 ///
 /// `l1` and `l2` are migration/lens handles. On success, `out_handle`
-/// receives a fresh
-/// [`Resource::MigrationWithSchemas`](crate::handle::Resource) handle.
-/// Calls `lens::compose`.
+/// receives a fresh lens handle:
+/// [`Resource::MigrationWithSchemas`](crate::handle::Resource) where one
+/// migration composes the two, and a lens of several stages otherwise.
 #[must_use = "FFI status codes should not be discarded"]
 #[ffi_export]
 pub fn pp_lens_compose(l1: u32, l2: u32, out_handle: &mut u32) -> i32 {
     guard(|| {
-        let (lens1, lens2) = handle::with_two_resources(l1, l2, |r1, r2| {
-            let (c1, s1_src, s1_tgt) = extract_migration_owned(r1)?;
-            let (c2, s2_src, s2_tgt) = extract_migration_owned(r2)?;
-            Ok((
-                lens::Lens {
-                    compiled: c1,
-                    src_schema: s1_src,
-                    tgt_schema: s1_tgt,
-                },
-                lens::Lens {
-                    compiled: c2,
-                    src_schema: s2_src,
-                    tgt_schema: s2_tgt,
-                },
-            ))
-        })?;
-
-        let composed = lens::compose(&lens1, &lens2)
-            .and_then(lens::LensPath::into_single)
-            .map_err(|e| FfiError::from_single_lens_error("compose", &e))?;
-
-        *out_handle = handle::alloc(Resource::MigrationWithSchemas {
-            compiled: Box::new(composed.compiled),
-            src_schema: Arc::new(composed.src_schema),
-            tgt_schema: Arc::new(composed.tgt_schema),
-        });
+        let (lens1, lens2) =
+            handle::with_two_resources(l1, l2, |r1, r2| Ok((staged_lens(r1)?, staged_lens(r2)?)))?;
+        let composed = lens1
+            .compose(&lens2)
+            .map_err(|e| FfiError::Operation(format!("compose: {e}")))?;
+        *out_handle = alloc_staged_lens(composed);
         Ok(PpStatus::Ok)
     })
 }
@@ -630,12 +641,10 @@ pub fn pp_lens_compose(l1: u32, l2: u32, out_handle: &mut u32) -> i32 {
 /// `chain` is a [`Resource::ProtolensChain`](crate::handle::Resource) or
 /// compiled lens-document handle; `schema` is a
 /// [`Resource::Schema`](crate::handle::Resource) handle. On success,
-/// `out_handle` receives a fresh
-/// [`Resource::MigrationWithSchemas`](crate::handle::Resource) handle.
-/// Plain chains call `ProtolensChain::instantiate`; compiled documents use
-/// their ordered-stage instantiation and retain value transforms at their
-/// stage positions. A compiled document is refused when its normalized path
-/// has more than one group because this ABI returns one concrete lens.
+/// `out_handle` receives a fresh lens handle:
+/// [`Resource::MigrationWithSchemas`](crate::handle::Resource) where one
+/// migration composes the steps, and a lens of several stages otherwise.
+/// Compiled documents retain value transforms at their stage positions.
 #[must_use = "FFI status codes should not be discarded"]
 #[ffi_export]
 pub fn pp_protolens_instantiate(chain: u32, schema: u32, out_handle: &mut u32) -> i32 {
@@ -650,23 +659,15 @@ pub fn pp_protolens_instantiate(chain: u32, schema: u32, out_handle: &mut u32) -
             })?;
         let protocol = protocol_for_schema(&schema_val);
 
-        let lens_obj = if let Some(compiled) = compiled_doc {
-            compiled
-                .instantiate(&schema_val, &protocol)
-                .and_then(lens::LensPath::into_single)
-                .map_err(|e| FfiError::from_single_lens_error("instantiate", &e))?
+        let staged = if let Some(compiled) = compiled_doc {
+            compiled.instantiate_staged(&schema_val, &protocol)
         } else {
-            chain_val
-                .ok_or_else(|| FfiError::Operation("missing protolens chain".to_owned()))?
-                .instantiate(&schema_val, &protocol)
-                .map_err(|e| FfiError::Operation(format!("instantiate: {e}")))?
-        };
-
-        *out_handle = handle::alloc(Resource::MigrationWithSchemas {
-            compiled: Box::new(lens_obj.compiled),
-            src_schema: Arc::new(lens_obj.src_schema),
-            tgt_schema: Arc::new(lens_obj.tgt_schema),
-        });
+            let chain = chain_val
+                .ok_or_else(|| FfiError::Operation("missing protolens chain".to_owned()))?;
+            chain.instantiate_staged(&schema_val, &protocol)
+        }
+        .map_err(|e| FfiError::Operation(format!("instantiate: {e}")))?;
+        *out_handle = alloc_staged_lens(staged);
         Ok(PpStatus::Ok)
     })
 }
@@ -1243,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn a_compiled_document_with_multiple_groups_is_not_a_single_lens() {
+    fn a_compiled_document_with_multiple_groups_is_a_lens_of_stages() {
         let schema = ordered_value_schema();
         let schema_h = schema_handle(&schema);
         let doc = br#"{
@@ -1273,17 +1274,68 @@ mod tests {
         let mut lens_h = u32::MAX;
         assert_eq!(
             pp_protolens_instantiate(chain_h, schema_h, &mut lens_h),
+            PpStatus::Ok as i32,
+        );
+
+        // A compiled migration is required to lift, and this lens has two.
+        let source: WInstance = panproto_core::inst::parse_json(
+            &schema,
+            &protocol_for_schema(&schema),
+            "post",
+            &serde_json::json!({ "text": "t" }),
+        )
+        .unwrap();
+        let source_cbor = canonical::encode(&source).unwrap();
+        let mut out: repr_c::Vec<u8> = Vec::new().into();
+        assert_eq!(
+            crate::api::mig::pp_mig_lift_record(lens_h, slice(&source_cbor).as_ref(), &mut out),
             PpStatus::NotSingleStage as i32,
         );
-        let error = crate::error::take_last_error().expect("instantiation error");
+        let error = crate::error::take_last_error().expect("lift error");
         assert_eq!(error.tag, "not_single_stage");
-        assert!(
-            error.message.contains("lens path has 2 normal-form groups"),
-            "{}",
-            error.message
-        );
-        assert_eq!(lens_h, u32::MAX);
+        pp_buf_free(out);
 
+        // Its get, its put with the one complement get returned, and its laws.
+        let mut get_out: repr_c::Vec<u8> = Vec::new().into();
+        assert_eq!(
+            pp_lens_get_record(lens_h, slice(&source_cbor).as_ref(), &mut get_out),
+            PpStatus::Ok as i32,
+        );
+        let (view_cbor, complement_cbor) = split_get_record(&get_out);
+        pp_buf_free(get_out);
+        let view: WInstance = canonical::decode(&view_cbor).unwrap();
+        assert!(
+            view.nodes
+                .values()
+                .any(|node| node.extra_fields.contains_key("derived")),
+            "{view:?}"
+        );
+        let mut put_out: repr_c::Vec<u8> = Vec::new().into();
+        assert_eq!(
+            pp_lens_put_record(
+                lens_h,
+                slice(&view_cbor).as_ref(),
+                slice(&complement_cbor).as_ref(),
+                &mut put_out,
+            ),
+            PpStatus::Ok as i32,
+        );
+        let restored: WInstance = canonical::decode(&put_out).unwrap();
+        pp_buf_free(put_out);
+        assert_eq!(
+            panproto_core::inst::to_json(&schema, &restored).unwrap(),
+            serde_json::json!({ "text": "t" }),
+        );
+        let mut law_out: repr_c::Vec<u8> = Vec::new().into();
+        assert_eq!(
+            pp_lens_check_laws(lens_h, slice(&source_cbor).as_ref(), &mut law_out),
+            PpStatus::Ok as i32,
+        );
+        let law: LawCheckResult = canonical::decode(&law_out).unwrap();
+        pp_buf_free(law_out);
+        assert!(law.holds, "{:?}", law.violation);
+
+        assert_eq!(pp_handle_free(lens_h), PpStatus::Ok as i32);
         assert_eq!(pp_handle_free(chain_h), PpStatus::Ok as i32);
         assert_eq!(pp_handle_free(schema_h), PpStatus::Ok as i32);
     }
@@ -1692,6 +1744,91 @@ mod tests {
         (serde_json::from_slice(&view_json).unwrap(), comp_cbor)
     }
 
+    /// A schema under `protocol` holding `text` and, with `record`, a
+    /// record `g` whose field `a` is at a union vertex.
+    fn cross_protocol_schema(protocol: &panproto_core::schema::Protocol, record: bool) -> Schema {
+        let mut builder = SchemaBuilder::new(protocol)
+            .vertex("post", "record", None::<&str>)
+            .unwrap()
+            .vertex("post.text", "string", None::<&str>)
+            .unwrap()
+            .edge("post", "post.text", "prop", Some("text"))
+            .unwrap();
+        if record {
+            builder = builder
+                .vertex("post.g", "object", None::<&str>)
+                .unwrap()
+                .edge("post", "post.g", "prop", Some("g"))
+                .unwrap()
+                .vertex("post.g.a", "union", None::<&str>)
+                .unwrap()
+                .edge("post.g", "post.g.a", "prop", Some("a"))
+                .unwrap()
+                .vertex("post.g.a.x", "string", None::<&str>)
+                .unwrap()
+                .variant("post.g.a", "post.g.a.x", Some("x"));
+        }
+        builder.entry("post").build().unwrap()
+    }
+
+    /// `pp_lens_put_json` of a lens whose source schema is read under a
+    /// protocol that holds the record `g` whole and whose target schema is
+    /// read under one that does not: the source put restores is read back
+    /// under the source schema's protocol, so the unedited view puts back.
+    #[test]
+    fn put_json_reads_the_source_back_under_the_source_schemas_protocol() {
+        let protocol = |name: &str, whole: bool| panproto_core::schema::Protocol {
+            value_kinds: if whole {
+                std::collections::BTreeMap::from([(
+                    "object".to_owned(),
+                    panproto_core::schema::ScalarKind::Any,
+                )])
+            } else {
+                std::collections::BTreeMap::new()
+            },
+            obj_kinds: ["record", "string", "object", "union"]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            ..crate::api::helpers::default_protocol(name)
+        };
+        let source_protocol = protocol("c-cross-source", true);
+        let target_protocol = protocol("c-cross-target", false);
+        crate::api::helpers::record_built_protocol(&source_protocol);
+        crate::api::helpers::record_built_protocol(&target_protocol);
+        let src = cross_protocol_schema(&source_protocol, true);
+        let tgt = cross_protocol_schema(&target_protocol, false);
+        let compiled = panproto_core::inst::CompiledMigration {
+            surviving_verts: tgt.vertices.keys().cloned().collect(),
+            surviving_edges: tgt.edges.keys().cloned().collect(),
+            ..panproto_core::inst::CompiledMigration::default()
+        };
+        let src_h = schema_handle(&src);
+        let tgt_h = schema_handle(&tgt);
+        let lens_h = handle::alloc(Resource::MigrationWithSchemas {
+            compiled: Box::new(compiled),
+            src_schema: Arc::new(src),
+            tgt_schema: Arc::new(tgt),
+        });
+        let source = serde_json::json!({ "text": "hello", "g": { "a": "kept" } });
+        let (view, complement) = get_nested(lens_h, src_h, tgt_h, &source);
+        assert_eq!(view, serde_json::json!({ "text": "hello" }));
+        let restored = out_bytes(|out| {
+            pp_lens_put_json(
+                lens_h,
+                slice(view.to_string().as_bytes()).as_ref(),
+                slice(&complement).as_ref(),
+                out,
+            )
+        })
+        .unwrap_or_else(|status| panic!("put_json refused with status {status}"));
+        let restored: serde_json::Value = serde_json::from_slice(&restored).unwrap();
+        assert_eq!(restored, source);
+        for h in [lens_h, src_h, tgt_h] {
+            assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
+        }
+    }
+
     /// `pp_lens_put_json` reads a view that went through JSON, aligns it
     /// to the complement and puts it, so the field the lens dropped from
     /// `obj` comes back: unedited, with a kept field edited, and with a
@@ -1736,6 +1873,43 @@ mod tests {
             assert_eq!(restored, expected, "put_json of {shown}");
         }
 
+        for h in [lens_h, src_h, tgt_h] {
+            assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
+        }
+    }
+
+    /// `pp_lens_put_json` ends with put's gate: with every candidate
+    /// source put proposes corrupted, it returns only a source whose JSON,
+    /// read back and got, shows the view it was given, or refuses.
+    #[test]
+    fn put_json_ends_with_the_gate_under_injected_faults() {
+        use panproto_core::lens::fault::{Fault, faults, with_fault};
+        let (lens_h, src_h, tgt_h) = nested_drop_lens();
+        let source = serde_json::json!({ "text": "hello", "obj": { "k": "1", "d": "2" } });
+        let (view, complement) = get_nested(lens_h, src_h, tgt_h, &source);
+        let shown = view.to_string();
+        let injected: [Fault; 3] = [
+            faults::moved_integer,
+            faults::added_field,
+            faults::dropped_child,
+        ];
+        for fault in injected {
+            let found = with_fault(fault, || {
+                out_bytes(|out| {
+                    pp_lens_put_json(
+                        lens_h,
+                        slice(shown.as_bytes()).as_ref(),
+                        slice(&complement).as_ref(),
+                        out,
+                    )
+                })
+            });
+            if let Ok(found) = found {
+                let found: serde_json::Value = serde_json::from_slice(&found).unwrap();
+                let (again, _) = get_nested(lens_h, src_h, tgt_h, &found);
+                assert_eq!(again, view, "put_json returned {found}");
+            }
+        }
         for h in [lens_h, src_h, tgt_h] {
             assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
         }

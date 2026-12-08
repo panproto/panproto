@@ -2,6 +2,8 @@
 
 // Structural alignment of a tree view read from a serialization.
 mod alignment;
+// Fields of a record that its children hold.
+mod child_fields;
 // The sort coercion protolens's value layer.
 mod coercion;
 // Fused chains, scoped protolenses and sequential composites.
@@ -47,7 +49,7 @@ pub use self::lens::{
     ProtolensError, SchemaPrecondition, SquareError, SquareResult, SquareRouteObservation,
     TableSquareObservation, TreeOperationalError, compose_complement, graph_lens_identity,
     graph_put_square, graph_square, protolens_instance, protolens_schema, put, table_put_square,
-    table_square, tree_check_put_domain, tree_get, tree_put,
+    table_square, tree_check_put_domain, tree_component_view, tree_get, tree_put,
 };
 pub use self::path::{
     FusionCandidate, FusionCondition, FusionDecision, FusionInputs, FusionNormalizationError,

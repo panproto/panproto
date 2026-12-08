@@ -22,7 +22,7 @@ Nickel is the canonical authoring form. JSON and YAML represent the same structu
 }
 ```
 
-Each step is a single-key object whose key selects the variant. The full step grammar is the table in [`crates/panproto-lens-dsl/src/shape.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-lens-dsl/src/shape.rs); the serde types of [`document.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-lens-dsl/src/document.rs) read what that grammar admits.
+Each step is a single-key object whose key selects the variant. A `remove_field` step drops the field and everything below it, and a `drop_sort` step drops a vertex and contracts across it. The full step grammar is the table in [`crates/panproto-lens-dsl/src/shape.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-lens-dsl/src/shape.rs); the serde types of [`document.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-lens-dsl/src/document.rs) read what that grammar admits.
 
 ## Abstract syntax
 

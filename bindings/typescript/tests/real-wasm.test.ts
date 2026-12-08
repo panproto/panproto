@@ -819,6 +819,116 @@ describe('compileLensDocument', () => {
 // typed to bind to. The bundle entry point resolves it.
 // ---------------------------------------------------------------------------
 
+describe('chains of lens steps', () => {
+  const root = 'com.example.note:body';
+  const record = { a: 'A', b: 'B', c: 'C' };
+  const lexicon = () =>
+    pp.parseSchemaBundle('atproto', [
+      {
+        lexicon: 1,
+        id: 'com.example.note',
+        defs: {
+          main: {
+            type: 'record',
+            key: 'any',
+            record: {
+              type: 'object',
+              properties: {
+                a: { type: 'string' },
+                b: { type: 'string' },
+                c: { type: 'string' },
+                d: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+    ]);
+
+  const viewOf = (steps: object[]) => {
+    const chain = pp.compileLensDocument(
+      { id: 'x', description: 'x', source: 'a', target: 'b', steps },
+      root,
+    );
+    const lens = chain.instantiate(lexicon());
+    const { view, complement } = lens.getJson(record, root);
+    expect(lens.putJson(view, complement, root)).toEqual(record);
+    return view;
+  };
+
+  it('two removals', () => {
+    expect(viewOf([{ remove_field: 'a' }, { remove_field: 'b' }])).toEqual({ c: 'C' });
+  });
+
+  it('a rename and a removal', () => {
+    expect(
+      viewOf([{ rename_field: { old: 'a', new: 'z' } }, { remove_field: 'b' }]),
+    ).toEqual({ z: 'A', c: 'C' });
+  });
+
+  it('a removed value does not appear in an added field', () => {
+    expect(
+      viewOf([
+        { remove_field: 'a' },
+        { add_field: { name: 'fresh', kind: 'string', default: 'NEW' } },
+      ]),
+    ).toEqual({ b: 'B', c: 'C', fresh: 'NEW' });
+  });
+
+  it('a step that computes a value after a rename', () => {
+    const view = viewOf([
+      { rename_field: { old: 'a', new: 'z' } },
+      { compute_field: { target: 'd', expr: 'z ++ "!"' } },
+    ]);
+    expect(view).toEqual({ z: 'A', b: 'B', c: 'C', d: 'A!' });
+  });
+});
+
+describe('severed edges', () => {
+  it('drop a field whose contents another field also uses', () => {
+    const body = 'com.example.s:body';
+    const schema = (withTags: boolean) =>
+      pp.parseSchemaBundle('atproto', [
+        {
+          lexicon: 1,
+          id: 'com.example.s',
+          defs: {
+            main: {
+              type: 'record',
+              key: 'any',
+              record: {
+                type: 'object',
+                properties: {
+                  text: { type: 'ref', ref: '#shared' },
+                  ...(withTags ? { tags: { type: 'array', items: { type: 'ref', ref: '#shared' } } } : {}),
+                },
+              },
+            },
+            shared: { type: 'object', properties: { v: { type: 'string' } } },
+          },
+        },
+      ]);
+    const [src, tgt] = [schema(true), schema(false)];
+    let builder = pp.migration(src, tgt);
+    for (const vertex of Object.keys(tgt.vertices)) {
+      builder = builder.map(vertex, vertex);
+    }
+    for (const edge of tgt.edges) {
+      builder = builder.mapEdge(edge, edge);
+    }
+    for (const edge of src.edges) {
+      if (!(edge.tgt in tgt.vertices)) {
+        builder = builder.sever(edge);
+      }
+    }
+    const migration = builder.compile();
+    const record = { text: { v: 't' }, tags: [{ v: 'one' }, { v: 'two' }] };
+    const { view, complement } = migration.getJson(record, body);
+    expect(view).toEqual({ text: { v: 't' } });
+    expect(migration.putJson(view, complement, body)).toEqual(record);
+  });
+});
+
 describe('parseSchemaBundle', () => {
   const annotationLayer = {
     lexicon: 1,

@@ -13,6 +13,8 @@ use panproto_schema::{Protocol, Schema};
 use crate::auto_mig;
 use crate::cherry_pick::{self, advance_head};
 use crate::dag;
+use crate::data_mig::{Fibre, LiftTarget};
+use crate::environment::{ProtocolEnvironment, load_environment, load_protocol, store_environment};
 use crate::error::VcsError;
 use crate::fs_store::FsStore;
 use crate::gat_validate;
@@ -21,13 +23,18 @@ use crate::hash::ObjectId;
 use crate::index::{Index, StagedData, StagedSchema, ValidationStatus};
 use crate::merge;
 use crate::object::{CommitObject, DataSetObject, Object};
+use crate::records::{Check, lift_records};
 use crate::refs;
 use crate::store::{self, HeadState, Store};
 use crate::tree::ProjectProtocol;
 
-/// The versioned-data references a merge commit carries, as
-/// `(data_ids, complement_ids, cst_complement_ids)`.
-type MergedCommitData = (Vec<ObjectId>, Vec<ObjectId>, Vec<ObjectId>);
+/// What a merge commit carries of its parents' data.
+#[derive(Default)]
+struct MergedCommitData {
+    data: Vec<ObjectId>,
+    complements: Vec<ObjectId>,
+    cst_complements: Vec<ObjectId>,
+}
 
 /// The context needed to record a clean three-way merge commit.
 struct MergeCommitCtx<'a> {
@@ -38,9 +45,9 @@ struct MergeCommitCtx<'a> {
     theirs_id: ObjectId,
     ours_schema: Schema,
     result: &'a merge::MergeResult,
-    data_ids: Vec<ObjectId>,
-    complement_ids: Vec<ObjectId>,
-    cst_complement_ids: Vec<ObjectId>,
+    merged_schema_id: ObjectId,
+    environment: ProtocolEnvironment,
+    data: MergedCommitData,
 }
 
 /// Options for creating a commit.
@@ -110,10 +117,6 @@ pub struct Repository {
     /// CLI populates this from the `panproto-protocols` registry before
     /// operating on a repository.
     protocol_theories: HashMap<String, Theory>,
-    /// Protocols registered by name with [`set_protocol`](Self::set_protocol),
-    /// the second place a schema's protocol name is resolved in (after the
-    /// staged or committed protocol object, before the protocol registry).
-    protocols: HashMap<String, Protocol>,
 }
 
 impl Repository {
@@ -132,7 +135,6 @@ impl Repository {
             store,
             working_dir: path.to_owned(),
             protocol_theories: HashMap::new(),
-            protocols: HashMap::new(),
         })
     }
 
@@ -150,7 +152,6 @@ impl Repository {
             store,
             working_dir: path.to_owned(),
             protocol_theories: HashMap::new(),
-            protocols: HashMap::new(),
         })
     }
 
@@ -165,68 +166,36 @@ impl Repository {
         self.protocol_theories.insert(protocol.into(), theory);
     }
 
-    /// Register `protocol` under its name, so that a schema naming it
-    /// resolves to it when no staged or committed protocol object of that
-    /// name exists.
+    /// The protocol environment at HEAD with the staged protocols in it: what
+    /// each protocol name means to data staged now.
     ///
-    /// A schema's protocol name resolves, in this order, to the staged
-    /// protocol object (else the one HEAD records) when its name is that
-    /// name, to a protocol registered here, and to the protocol the
-    /// `panproto-protocols` registry declares. Data is validated and
-    /// migrated under the protocol it resolves to; a name none of the three
-    /// resolves is a recorded violation of every record staged under it.
-    pub fn set_protocol(&mut self, protocol: Protocol) {
-        self.protocols.insert(protocol.name.clone(), protocol);
+    /// # Errors
+    ///
+    /// A store error.
+    pub fn environment(&self) -> Result<ProtocolEnvironment, VcsError> {
+        let head = match store::resolve_head(&self.store)? {
+            Some(head) => self.environment_at(&self.load_commit(head)?)?,
+            None => ProtocolEnvironment::new(),
+        };
+        Ok(head.updated(&self.read_index()?.staged_protocols))
     }
 
-    /// The protocol object of the current state: the staged one, else the
-    /// one HEAD records.
-    fn stored_protocol(&self) -> Result<Option<Protocol>, VcsError> {
-        let index = self.read_index()?;
-        if let Some(id) = index.staged_protocol {
-            return match self.store.get(&id)? {
-                Object::Protocol(protocol) => Ok(Some(*protocol)),
-                other => Err(VcsError::WrongObjectType {
-                    expected: "protocol",
-                    found: other.type_name(),
-                }),
-            };
-        }
-        match store::resolve_head(&self.store)? {
-            Some(head) => crate::data_mig::commit_protocol(&self.store, &self.load_commit(head)?),
-            None => Ok(None),
-        }
+    /// The protocol environment `commit` records.
+    fn environment_at(&self, commit: &CommitObject) -> Result<ProtocolEnvironment, VcsError> {
+        load_environment(&self.store, commit.environment_id)
     }
 
-    /// The protocol `schema` names, resolved in the order
-    /// [`set_protocol`](Self::set_protocol) states, or `None` when the name
-    /// does not resolve.
-    fn resolved_protocol(&self, schema: &Schema) -> Result<Option<Protocol>, VcsError> {
-        let stored = self.stored_protocol()?;
-        match crate::data_mig::protocol_for_schema(
-            schema,
-            crate::data_mig::ProtocolSources {
-                stored: stored.as_ref(),
-                registered: &self.protocols,
-            },
-        ) {
-            Ok(protocol) => Ok(Some(protocol)),
-            Err(VcsError::UnknownProtocol { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
-
-    /// The protocol `schema` names, resolved in the order
-    /// [`set_protocol`](Self::set_protocol) states.
-    fn protocol_for(&self, schema: &Schema) -> Result<Protocol, VcsError> {
-        let stored = self.stored_protocol()?;
-        crate::data_mig::protocol_for_schema(
-            schema,
-            crate::data_mig::ProtocolSources {
-                stored: stored.as_ref(),
-                registered: &self.protocols,
-            },
-        )
+    /// The environment of a commit that makes the edit `staged` to `parent`.
+    fn store_edited_environment(
+        &mut self,
+        parent: Option<&CommitObject>,
+        staged: &ProtocolEnvironment,
+    ) -> Result<Option<ObjectId>, VcsError> {
+        let environment = match parent {
+            Some(parent) => self.environment_at(parent)?.updated(staged),
+            None => staged.clone(),
+        };
+        store_environment(&mut self.store, environment)
     }
 
     /// Validate `schema` against its registered protocol theory's
@@ -497,52 +466,9 @@ impl Repository {
         // type, which has no migration). This keeps `commit` in agreement
         // with `Index::has_staged`: a data-only stage now commits instead
         // of failing with `NothingStaged`.
-        // What a default commit requires is a completed, passing
-        // verification, not merely the absence of a failed one. An
-        // object staged with `add --skip-verify` is left pending, and
-        // reading pending as acceptable is what let unverified material
-        // into an ordinary commit: "not checked" and "checked and
-        // passed" are different states and only the second is a pass.
-        let mut unverified: Vec<String> = Vec::new();
-        for staged_data in &index.staged_data {
-            if matches!(staged_data.validation, ValidationStatus::Pending) {
-                if !options.skip_verify {
-                    return Err(VcsError::ValidationPending {
-                        what: format!("data {}", staged_data.source_path.display()),
-                        detail: "staged with verification skipped".to_owned(),
-                    });
-                }
-                unverified.push(format!("data {}", staged_data.source_path.display()));
-            }
-        }
+        let unverified = unverified_stages(&index, options)?;
 
         let (schema_id, migration_id) = if let Some(ref staged) = index.staged {
-            // Check staged validation unless skip_verify is set.
-            if options.skip_verify {
-                if matches!(staged.validation, ValidationStatus::Pending) {
-                    unverified.push("schema".to_owned());
-                }
-            } else {
-                if let ValidationStatus::Invalid(reasons) = &staged.validation {
-                    return Err(VcsError::ValidationFailed {
-                        reasons: reasons.clone(),
-                    });
-                }
-                if matches!(staged.validation, ValidationStatus::Pending) {
-                    return Err(VcsError::ValidationPending {
-                        what: "schema".to_owned(),
-                        detail: "staged with verification skipped".to_owned(),
-                    });
-                }
-                // Covers type errors and equation violations.
-                if let Some(ref diag) = staged.gat_diagnostics
-                    && diag.has_errors()
-                {
-                    return Err(VcsError::ValidationFailed {
-                        reasons: diag.all_errors(),
-                    });
-                }
-            }
             (staged.schema_id, staged.migration_id)
         } else {
             // Data/protocol-only commit: carry HEAD's schema forward.
@@ -559,16 +485,18 @@ impl Repository {
         let parents: Vec<ObjectId> = head_id.into_iter().collect();
         let data_ids: Vec<ObjectId> = index.staged_data.iter().map(|sd| sd.data_id).collect();
 
+        let head_commit = head_id.map(|head| self.load_commit(head)).transpose()?;
+        let environment_id =
+            self.store_edited_environment(head_commit.as_ref(), &index.staged_protocols)?;
+
         let mut builder = CommitObject::builder(schema_id, schema.protocol, author, message)
-            .theory_ids(theory_ids);
+            .theory_ids(theory_ids)
+            .environment_id(environment_id);
         if !parents.is_empty() {
             builder = builder.parents(parents);
         }
         if let Some(mid) = migration_id {
             builder = builder.migration_id(mid);
-        }
-        if let Some(pid) = index.staged_protocol {
-            builder = builder.protocol_id(pid);
         }
         if !data_ids.is_empty() {
             builder = builder.data_ids(data_ids);
@@ -618,8 +546,8 @@ impl Repository {
 
     /// Merge a branch into the current branch with options.
     ///
-    /// Performs a three-way merge using the merge base as the common
-    /// ancestor. Behavior is controlled by [`merge::MergeOptions`].
+    /// Performs a three-way merge of schemas, and of protocol environments,
+    /// using the merge base as the common ancestor. Behavior is controlled by [`merge::MergeOptions`].
     ///
     /// # Errors
     ///
@@ -679,6 +607,12 @@ impl Repository {
 
         let result = merge::three_way_merge(&base_schema, &ours_schema, &theirs_schema);
 
+        let environment = ProtocolEnvironment::merge(
+            &self.environment_at(&base_commit)?,
+            &self.environment_at(&ours_commit)?,
+            &self.environment_at(&theirs_commit)?,
+        )?;
+
         if result.conflicts.is_empty() && !options.no_commit && !options.squash {
             // Verify the merge pushout cocone conditions before committing:
             // both migrations must be total and the base-to-merged paths
@@ -710,17 +644,23 @@ impl Repository {
                 });
             }
 
-            // Lift both parents' data through the merged schema and union
-            // the results (data, complements, and CST complements), deduped
-            // by ObjectId, rather than set-unioning stale parent data_ids:
-            // the merge commit references the merged schema, so the data it
-            // carries must conform to that schema, not to a parent's.
-            let (data_ids, complement_ids, cst_complement_ids) = self.lift_and_union_parent_data(
-                &ours_commit,
-                &theirs_commit,
-                &ours_schema,
-                &theirs_schema,
-                &result.merged_schema,
+            // Transport both parents' data to the merged schema and union the
+            // results, rather than set-unioning stale parent data: the merge
+            // commit references the merged schema, so the data it carries must
+            // lie over it.
+            let merged_schema_id =
+                crate::tree::store_schema_as_tree(&mut self.store, result.merged_schema.clone())?;
+            let target = LiftTarget {
+                schema_id: merged_schema_id,
+                schema: &result.merged_schema,
+                environment: &environment,
+            };
+            let data = self.lift_and_union_parent_data(
+                [
+                    (&ours_commit, &ours_schema),
+                    (&theirs_commit, &theirs_schema),
+                ],
+                target,
             )?;
 
             self.write_merge_commit(MergeCommitCtx {
@@ -731,9 +671,9 @@ impl Repository {
                 theirs_id,
                 ours_schema,
                 result: &result,
-                data_ids,
-                complement_ids,
-                cst_complement_ids,
+                merged_schema_id,
+                environment,
+                data,
             })?;
         }
 
@@ -742,8 +682,6 @@ impl Repository {
 
     /// Assemble and record a clean three-way merge commit, advancing HEAD.
     fn write_merge_commit(&mut self, ctx: MergeCommitCtx<'_>) -> Result<(), VcsError> {
-        let merged_schema_id =
-            crate::tree::store_schema_as_tree(&mut self.store, ctx.result.merged_schema.clone())?;
         let mig_src = self
             .store
             .put(&Object::FlatSchema(Box::new(ctx.ours_schema)))?;
@@ -767,23 +705,24 @@ impl Repository {
             .unwrap_or_else(|| format!("merge branch '{}'", ctx.branch));
 
         // Store theory for the merged schema.
-        let merged_schema = self.load_schema(merged_schema_id)?;
+        let merged_schema = ctx.result.merged_schema.clone();
         let merge_theory_ids = self.store_schema_theory(&merged_schema)?;
 
-        let mut merge_builder =
-            CommitObject::builder(merged_schema_id, merged_schema.protocol, ctx.author, msg)
-                .parents(vec![ctx.ours_id, ctx.theirs_id])
-                .migration_id(migration_id)
-                .theory_ids(merge_theory_ids);
-        if !ctx.data_ids.is_empty() {
-            merge_builder = merge_builder.data_ids(ctx.data_ids);
-        }
-        if !ctx.complement_ids.is_empty() {
-            merge_builder = merge_builder.complement_ids(ctx.complement_ids);
-        }
-        if !ctx.cst_complement_ids.is_empty() {
-            merge_builder = merge_builder.cst_complement_ids(ctx.cst_complement_ids);
-        }
+        let environment_id = store_environment(&mut self.store, ctx.environment)?;
+
+        let merge_builder = CommitObject::builder(
+            ctx.merged_schema_id,
+            merged_schema.protocol,
+            ctx.author,
+            msg,
+        )
+        .parents(vec![ctx.ours_id, ctx.theirs_id])
+        .migration_id(migration_id)
+        .theory_ids(merge_theory_ids)
+        .environment_id(environment_id)
+        .data_ids(ctx.data.data)
+        .complement_ids(ctx.data.complements)
+        .cst_complement_ids(ctx.data.cst_complements);
         let merge_commit = merge_builder.build();
         let merge_id = self.store.put(&Object::Commit(merge_commit))?;
         advance_head(
@@ -811,43 +750,54 @@ impl Repository {
 
     /// Amend the most recent commit.
     ///
-    /// Replaces HEAD commit with a new commit that has the same parents
-    /// but the currently staged schema (or the same schema if nothing
-    /// is staged) and the given message.
+    /// Replaces HEAD with a commit of the same parents that records what is
+    /// staged on top of what HEAD records: the staged schema, else HEAD's;
+    /// HEAD's data sets followed by the staged ones; and the staged protocols
+    /// with HEAD's. A staged schema's migration is derived anew from the
+    /// first parent's schema, since the commit it was derived from is the one
+    /// replaced.
     ///
     /// # Errors
     ///
-    /// Returns [`VcsError::NothingToAmend`] if there are no commits.
+    /// Returns [`VcsError::NothingToAmend`] if there are no commits, and
+    /// refuses a stage that [`commit`](Self::commit) refuses.
     pub fn amend(&mut self, message: &str, author: &str) -> Result<ObjectId, VcsError> {
         let head_id = store::resolve_head(&self.store)?.ok_or(VcsError::NothingToAmend)?;
         let old_commit = self.load_commit(head_id)?;
-
-        // Use staged schema if available, otherwise keep the old one.
         let index = self.read_index()?;
-        let (schema_id, migration_id) = if let Some(staged) = index.staged {
-            (staged.schema_id, staged.migration_id)
-        } else {
-            (old_commit.schema_id, old_commit.migration_id)
+        unverified_stages(&index, &CommitOptions::default())?;
+
+        let (schema_id, migration_id) = match &index.staged {
+            Some(staged) => (
+                staged.schema_id,
+                self.migration_from_parent(&old_commit, staged.schema_id)?,
+            ),
+            None => (old_commit.schema_id, old_commit.migration_id),
+        };
+        let schema = self.load_schema(schema_id)?;
+        let theory_ids = self.store_schema_theory(&schema)?;
+        let environment_id =
+            self.store_edited_environment(Some(&old_commit), &index.staged_protocols)?;
+        let mut data_ids = old_commit.data_ids;
+        data_ids.extend(index.staged_data.iter().map(|staged| staged.data_id));
+
+        let renames = match index.staged {
+            Some(_) => Vec::new(),
+            None => old_commit.renames,
         };
 
-        let mut builder = CommitObject::builder(schema_id, old_commit.protocol, author, message);
-        if !old_commit.parents.is_empty() {
-            builder = builder.parents(old_commit.parents);
-        }
+        let mut builder = CommitObject::builder(schema_id, schema.protocol, author, message)
+            .parents(old_commit.parents)
+            .renames(renames)
+            .theory_ids(theory_ids)
+            .environment_id(environment_id)
+            .data_ids(data_ids)
+            .complement_ids(old_commit.complement_ids)
+            .edit_log_ids(old_commit.edit_log_ids)
+            .cst_complement_ids(old_commit.cst_complement_ids)
+            .unverified(old_commit.unverified);
         if let Some(mid) = migration_id {
             builder = builder.migration_id(mid);
-        }
-        if let Some(pid) = old_commit.protocol_id {
-            builder = builder.protocol_id(pid);
-        }
-        if !old_commit.data_ids.is_empty() {
-            builder = builder.data_ids(old_commit.data_ids);
-        }
-        if !old_commit.complement_ids.is_empty() {
-            builder = builder.complement_ids(old_commit.complement_ids);
-        }
-        if !old_commit.edit_log_ids.is_empty() {
-            builder = builder.edit_log_ids(old_commit.edit_log_ids);
         }
         let new_commit = builder.build();
         let new_id = self.store.put(&Object::Commit(new_commit))?;
@@ -865,6 +815,37 @@ impl Repository {
         self.write_index(&Index::default())?;
 
         Ok(new_id)
+    }
+
+    /// Store the migration from the schema of `commit`'s first parent to the
+    /// schema at `schema_id`; `None` when `commit` has no parent or the two
+    /// schemas are the same.
+    fn migration_from_parent(
+        &mut self,
+        commit: &CommitObject,
+        schema_id: ObjectId,
+    ) -> Result<Option<ObjectId>, VcsError> {
+        let Some(parent) = commit.parents.first() else {
+            return Ok(None);
+        };
+        let source = self.load_schema(self.load_commit(*parent)?.schema_id)?;
+        let target = self.load_schema(schema_id)?;
+        let schema_diff = diff::diff(&source, &target);
+        if schema_diff.is_empty() {
+            return Ok(None);
+        }
+        let migration = auto_mig::derive_migration(&source, &target, &schema_diff);
+        let src = self.store.put(&Object::FlatSchema(Box::new(source)))?;
+        let tgt = self.store.put(&Object::FlatSchema(Box::new(target)))?;
+        let mapping = migration.with_endpoints(
+            Some(panproto_gat::Name::from(src.to_string())),
+            Some(panproto_gat::Name::from(tgt.to_string())),
+        );
+        Ok(Some(self.store.put(&Object::Migration {
+            src,
+            tgt,
+            mapping,
+        })?))
     }
 
     /// Walk the commit log from HEAD.
@@ -905,7 +886,7 @@ impl Repository {
     ///
     /// Returns an error if the cherry-pick produces conflicts.
     pub fn cherry_pick(&mut self, commit_id: ObjectId, author: &str) -> Result<ObjectId, VcsError> {
-        cherry_pick::cherry_pick(&mut self.store, commit_id, author, &self.protocols)
+        cherry_pick::cherry_pick(&mut self.store, commit_id, author)
     }
 
     /// Rebase the current branch onto `onto`.
@@ -914,7 +895,7 @@ impl Repository {
     ///
     /// Returns an error if rebase produces conflicts.
     pub fn rebase(&mut self, onto: ObjectId, author: &str) -> Result<ObjectId, VcsError> {
-        crate::rebase::rebase(&mut self.store, onto, author, &self.protocols)
+        crate::rebase::rebase(&mut self.store, onto, author)
     }
 
     /// Reset HEAD to a target commit.
@@ -1026,15 +1007,25 @@ impl Repository {
             commit.schema_id
         };
         let schema = self.load_schema(schema_id)?;
-        let protocol = self.resolved_protocol(&schema)?;
-
+        let (protocol, check) = match self.environment()?.resolve(&self.store, &schema.protocol) {
+            Ok(protocol) if options.skip_verify => (Some(protocol), Check::Skipped),
+            Ok(protocol) => (Some(protocol), Check::Complete),
+            Err(VcsError::UnknownProtocol { .. }) if options.skip_verify => (None, Check::Skipped),
+            Err(error) => return Err(error),
+        };
+        // With no protocol no vertex kind is classified, so every object and
+        // array is read as structure.
+        let unclassified = Protocol::default();
         let instances = lift_records(
             &data_bytes,
             path,
             &schema,
-            protocol.as_ref(),
-            options.skip_verify,
+            protocol.as_ref().unwrap_or(&unclassified),
+            check,
         )?;
+        let protocol_id = protocol
+            .map(|protocol| self.store.put(&Object::Protocol(Box::new(protocol))))
+            .transpose()?;
         let record_count = instances.len() as u64;
         let data = rmp_serde::to_vec(&instances)?;
 
@@ -1046,6 +1037,7 @@ impl Repository {
             data,
             record_count,
             key: Some(key),
+            protocol_id,
         };
         let data_id = self.store.put(&Object::DataSet(dataset))?;
 
@@ -1068,7 +1060,8 @@ impl Repository {
     /// Stage a protocol definition for the next commit.
     ///
     /// Stores the protocol as a `Protocol` object and records it in the
-    /// index for inclusion in the next commit.
+    /// index for inclusion in the next commit, beside any staged protocols
+    /// of other names. A staged protocol of the same name is replaced.
     ///
     /// # Errors
     ///
@@ -1081,7 +1074,9 @@ impl Repository {
             .store
             .put(&Object::Protocol(Box::new(protocol.clone())))?;
         let mut index = self.read_index()?;
-        index.staged_protocol = Some(protocol_id);
+        index
+            .staged_protocols
+            .define(protocol.name.clone(), protocol_id);
         self.write_index(&index)?;
         Ok(index)
     }
@@ -1112,13 +1107,10 @@ impl Repository {
 
         // 3. If schemas differ, migrate data files
         if current_commit.schema_id != target_commit.schema_id && data_dir.is_dir() {
-            let protocol = self.protocol_for(&current_schema)?;
-            crate::data_mig::migrate_data_directory(
-                &mut self.store,
+            self.migrate_data_directory(
                 data_dir,
-                &current_schema,
-                &target_schema,
-                &protocol,
+                (&current_commit, &current_schema),
+                (&target_commit, &target_schema),
             )?;
         }
 
@@ -1166,6 +1158,11 @@ impl Repository {
     /// by each data set, validates every decoded record, verifies the recorded
     /// count, and returns the records in source-JSON-equivalent form.
     ///
+    /// Records are validated under the protocol the data set records, so what
+    /// they mean and whether they are valid are the same at every commit that
+    /// holds them. A data set that records none, as those committed before
+    /// 0.78.0 do, is checked against what its schema decides by itself.
+    ///
     /// # Errors
     ///
     /// Returns an error if the ref, data set, or schema cannot be read, if the
@@ -1179,10 +1176,13 @@ impl Repository {
             .collect()
     }
 
-    /// Decode one committed data set through the schema it names.
+    /// Decode one committed data set through the schema and protocol it names.
     fn decode_data_set(&self, dataset: DataSetObject) -> Result<DecodedDataSet, VcsError> {
         let schema = self.load_schema(dataset.schema_id)?;
-        let protocol = self.resolved_protocol(&schema)?;
+        let (protocol, check) = match dataset.protocol_id {
+            Some(id) => (load_protocol(&self.store, id)?, Check::Complete),
+            None => (Protocol::default(), Check::SchemaAlone),
+        };
         let display = dataset
             .key
             .clone()
@@ -1197,8 +1197,8 @@ impl Repository {
                     &dataset.data,
                     Path::new(&display),
                     &schema,
-                    protocol.as_ref(),
-                    false,
+                    &protocol,
+                    check,
                 )?
             } else {
                 rmp_serde::from_slice(&dataset.data)?
@@ -1217,7 +1217,7 @@ impl Repository {
 
         let mut records = Vec::with_capacity(instances.len());
         for (index, instance) in instances.iter().enumerate() {
-            let reasons = record_violations(&schema, protocol.as_ref(), instance);
+            let reasons = check.violations(&schema, &protocol, instance);
             if !reasons.is_empty() {
                 return Err(VcsError::DataValidationFailed {
                     path: display,
@@ -1279,13 +1279,10 @@ impl Repository {
 
             if pre_merge_commit.schema_id != head_commit.schema_id {
                 let merged_schema = self.load_schema(head_commit.schema_id)?;
-                let protocol = self.protocol_for(&pre_merge_schema)?;
-                crate::data_mig::migrate_data_directory(
-                    &mut self.store,
+                self.migrate_data_directory(
                     data_dir,
-                    &pre_merge_schema,
-                    &merged_schema,
-                    &protocol,
+                    (&pre_merge_commit, &pre_merge_schema),
+                    (&head_commit, &merged_schema),
                 )?;
             }
         }
@@ -1295,57 +1292,66 @@ impl Repository {
 
     // -- internal helpers --
 
-    /// Lift both parents' versioned data through the merged schema and
-    /// union the results, deduped by [`ObjectId`].
+    /// Migrate the data files in `data_dir` from one commit's schema to
+    /// another's, each read under the protocol it names at its commit.
+    fn migrate_data_directory(
+        &mut self,
+        data_dir: &Path,
+        source: (&CommitObject, &Schema),
+        target: (&CommitObject, &Schema),
+    ) -> Result<(), VcsError> {
+        let mut protocols = Vec::with_capacity(2);
+        for (commit, schema) in [source, target] {
+            let protocol = self
+                .environment_at(commit)?
+                .resolve(&self.store, &schema.protocol)?;
+            let id = self
+                .store
+                .put(&Object::Protocol(Box::new(protocol.clone())))?;
+            protocols.push((id, protocol));
+        }
+        let [src, tgt] = [(source, &protocols[0]), (target, &protocols[1])].map(
+            |((commit, schema), (protocol_id, protocol))| Fibre {
+                schema_id: commit.schema_id,
+                schema,
+                protocol_id: Some(*protocol_id),
+                protocol,
+            },
+        );
+        crate::data_mig::migrate_data_directory(&mut self.store, data_dir, src, tgt)
+    }
+
+    /// Transport each parent's data to `target` and union the results,
+    /// deduped by [`ObjectId`].
     ///
-    /// Returns `(data_ids, complement_ids, cst_complement_ids)` for the
-    /// merge commit: each parent's data sets lifted from its own schema to
-    /// `merged_schema` (returned unchanged when a parent did not change the
-    /// schema), its complements extended with the fresh backward-migration
-    /// complements, and both parents' CST complements carried through
-    /// unchanged (they are keyed by content, not schema).
+    /// CST complements are carried through unchanged: they are keyed by
+    /// content, not schema.
     fn lift_and_union_parent_data(
         &mut self,
-        ours_commit: &CommitObject,
-        theirs_commit: &CommitObject,
-        ours_schema: &Schema,
-        theirs_schema: &Schema,
-        merged_schema: &Schema,
+        parents: [(&CommitObject, &Schema); 2],
+        target: LiftTarget<'_>,
     ) -> Result<MergedCommitData, VcsError> {
-        let (ours_data_ids, ours_complement_ids) = crate::data_mig::lift_commit_data(
-            &mut self.store,
-            ours_commit,
-            ours_schema,
-            merged_schema,
-            &self.protocols,
-        )?;
-        let (theirs_data_ids, theirs_complement_ids) = crate::data_mig::lift_commit_data(
-            &mut self.store,
-            theirs_commit,
-            theirs_schema,
-            merged_schema,
-            &self.protocols,
-        )?;
+        fn union(into: &mut Vec<ObjectId>, ids: impl IntoIterator<Item = ObjectId>) {
+            for id in ids {
+                if !into.contains(&id) {
+                    into.push(id);
+                }
+            }
+        }
 
-        let mut data_ids = ours_data_ids;
-        for id in theirs_data_ids {
-            if !data_ids.contains(&id) {
-                data_ids.push(id);
-            }
+        let mut merged = MergedCommitData::default();
+        for (commit, schema) in parents {
+            let lifted =
+                crate::data_mig::lift_commit_data(&mut self.store, commit, schema, target)?;
+            crate::square::verify_lifted_squares(&mut self.store, commit, &lifted, schema, target)?;
+            union(&mut merged.data, lifted.data_ids);
+            union(&mut merged.complements, lifted.complement_ids);
+            union(
+                &mut merged.cst_complements,
+                commit.cst_complement_ids.iter().copied(),
+            );
         }
-        let mut complement_ids = ours_complement_ids;
-        for id in theirs_complement_ids {
-            if !complement_ids.contains(&id) {
-                complement_ids.push(id);
-            }
-        }
-        let mut cst_complement_ids = ours_commit.cst_complement_ids.clone();
-        for id in &theirs_commit.cst_complement_ids {
-            if !cst_complement_ids.contains(id) {
-                cst_complement_ids.push(*id);
-            }
-        }
-        Ok((data_ids, complement_ids, cst_complement_ids))
+        Ok(merged)
     }
 
     fn load_commit(&self, id: ObjectId) -> Result<CommitObject, VcsError> {
@@ -1359,6 +1365,10 @@ impl Repository {
     }
 
     fn load_schema(&self, id: ObjectId) -> Result<Schema, VcsError> {
+        // A migration endpoint is stored flat.
+        if let Object::FlatSchema(schema) = self.store.get(&id)? {
+            return Ok(*schema);
+        }
         let proto = crate::tree::project_coproduct_protocol();
         crate::tree::assemble_schema(&self.store, &id, &proto)
     }
@@ -1407,153 +1417,56 @@ impl Repository {
     }
 }
 
-/// Count records in a data blob.
+/// What `index` stages without a passing verification, for a commit made
+/// under `options` to record.
 ///
-/// Tries to parse as a JSON array and returns the number of elements.
-/// Falls back to 1 for non-array JSON or non-JSON data.
-/// The vertices a record of `schema` may be rooted at.
-///
-/// A schema is pointed by a *family* of basepoints, not by one: its
-/// declared entries are the sorts at which an instance may be rooted,
-/// and which of them a given record belongs to is a property of the
-/// record. So a record is read at whichever entry accepts it rather
-/// than at a single vertex chosen in advance.
-///
-/// Falls back to [`panproto_schema::primary_entry`] for a schema that
-/// declares no entries, which is that function's own documented
-/// fallback for schemas predating declared entries.
-fn candidate_roots(schema: &Schema) -> Vec<&panproto_gat::Name> {
-    let declared = schema.entry_vertices();
-    if declared.is_empty() {
-        panproto_schema::primary_entry(schema).into_iter().collect()
-    } else {
-        declared.iter().collect()
+/// What a default commit requires is a completed, passing verification, not
+/// merely the absence of a failed one: "not checked" and "checked and passed"
+/// are different states and only the second is a pass. A stage left pending
+/// by `add --skip-verify` is refused unless `options.skip_verify`, and so is
+/// a schema that failed its checks.
+fn unverified_stages(index: &Index, options: &CommitOptions) -> Result<Vec<String>, VcsError> {
+    let mut unverified: Vec<String> = Vec::new();
+    for staged_data in &index.staged_data {
+        if matches!(staged_data.validation, ValidationStatus::Pending) {
+            if !options.skip_verify {
+                return Err(VcsError::ValidationPending {
+                    what: format!("data {}", staged_data.source_path.display()),
+                    detail: "staged with verification skipped".to_owned(),
+                });
+            }
+            unverified.push(format!("data {}", staged_data.source_path.display()));
+        }
     }
-}
-
-/// Read a data file's records as W-type instances of `schema`.
-///
-/// A top-level JSON array is a set of records; anything else is one
-/// record. Each is lifted at one of the schema's entry vertices and,
-/// unless `skip_verify`, checked against the schema's W-type shape and
-/// its attribute constraints. A record is accepted at the first entry
-/// that both reads it and validates it; a record no entry accepts is
-/// reported with what went wrong at each, since which entry was meant
-/// is exactly what is in question.
-///
-/// Counting bytes instead would report a file which is not JSON at all
-/// as holding one record, which is wrong under any policy: nothing would
-/// have read the bytes.
-fn lift_records(
-    data: &[u8],
-    path: &Path,
-    schema: &Schema,
-    protocol: Option<&Protocol>,
-    skip_verify: bool,
-) -> Result<Vec<panproto_inst::WInstance>, VcsError> {
-    let display = path.display().to_string();
-    let value: serde_json::Value =
-        serde_json::from_slice(data).map_err(|e| VcsError::DataParseFailed {
-            path: display.clone(),
-            reason: format!("not JSON: {e}"),
-        })?;
-
-    let records: Vec<&serde_json::Value> = match &value {
-        serde_json::Value::Array(items) => items.iter().collect(),
-        single => vec![single],
+    let Some(staged) = &index.staged else {
+        return Ok(unverified);
     };
-
-    let roots = candidate_roots(schema);
-    if roots.is_empty() {
-        return Err(VcsError::DataParseFailed {
-            path: display,
-            reason: "the schema has no vertex to root a record at".to_owned(),
+    if options.skip_verify {
+        if matches!(staged.validation, ValidationStatus::Pending) {
+            unverified.push("schema".to_owned());
+        }
+        return Ok(unverified);
+    }
+    if let ValidationStatus::Invalid(reasons) = &staged.validation {
+        return Err(VcsError::ValidationFailed {
+            reasons: reasons.clone(),
         });
     }
-
-    // An unknown protocol classifies no vertex kind, so the parse reads
-    // every object and array as structure; validation then refuses the
-    // record for the unknown protocol unless verification is skipped.
-    let unclassified = Protocol::default();
-    let parse_protocol = protocol.unwrap_or(&unclassified);
-    let mut instances = Vec::with_capacity(records.len());
-    for (i, record) in records.iter().enumerate() {
-        let mut accepted = None;
-        let mut rejections: Vec<String> = Vec::with_capacity(roots.len());
-
-        for root in &roots {
-            match panproto_inst::parse_json(schema, parse_protocol, root.as_str(), record) {
-                Err(e) => rejections.push(format!("at {root}: {e}")),
-                Ok(instance) => {
-                    let reasons = if skip_verify {
-                        Vec::new()
-                    } else {
-                        record_violations(schema, protocol, &instance)
-                    };
-                    if reasons.is_empty() {
-                        accepted = Some(instance);
-                        break;
-                    }
-                    rejections.push(format!("at {root}: {}", reasons.join("; ")));
-                }
-            }
-        }
-
-        let Some(instance) = accepted else {
-            return Err(VcsError::DataValidationFailed {
-                path: display,
-                reasons: rejections
-                    .into_iter()
-                    .map(|r| format!("record {i} {r}"))
-                    .collect(),
-            });
-        };
-        instances.push(instance);
+    if matches!(staged.validation, ValidationStatus::Pending) {
+        return Err(VcsError::ValidationPending {
+            what: "schema".to_owned(),
+            detail: "staged with verification skipped".to_owned(),
+        });
     }
-
-    Ok(instances)
-}
-
-/// Everything wrong with `instance` as a record of `schema` under
-/// `protocol`, the protocol the schema's name resolved to (`None` when it
-/// resolved to none).
-///
-/// No reason when the validation report's status is `Passed`; otherwise
-/// the message of every required diagnostic, in report order, then one per
-/// required check left undecided. Advisory entries never decide the status
-/// and give no reason. An unresolved protocol name is the one reason
-/// `unknown protocol "{name}"`.
-fn record_violations(
-    schema: &Schema,
-    protocol: Option<&Protocol>,
-    instance: &panproto_inst::WInstance,
-) -> Vec<String> {
-    let Some(protocol) = protocol else {
-        return vec![
-            VcsError::UnknownProtocol {
-                name: schema.protocol.clone(),
-            }
-            .to_string(),
-        ];
-    };
-    let report = panproto_inst::validate_wtype(instance, schema, protocol);
-    if report.status == panproto_gat::CheckStatus::Passed {
-        return Vec::new();
+    // Covers type errors and equation violations.
+    if let Some(diag) = &staged.gat_diagnostics
+        && diag.has_errors()
+    {
+        return Err(VcsError::ValidationFailed {
+            reasons: diag.all_errors(),
+        });
     }
-    let required = panproto_inst::validation::Requirement::Required;
-    report
-        .diagnostics
-        .iter()
-        .filter(|d| d.requirement == required)
-        .map(ToString::to_string)
-        .chain(
-            report
-                .incomplete
-                .iter()
-                .filter(|i| i.requirement == required)
-                .map(ToString::to_string),
-        )
-        .collect()
+    Ok(unverified)
 }
 
 #[cfg(test)]
@@ -1634,7 +1547,7 @@ mod tests {
     fn init_add_commit() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         let s = make_schema(&[("a", "object"), ("b", "string")]);
         repo.add(&s)?;
@@ -1657,7 +1570,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let root_id = crate::tree::build_schema_tree(
             repo.store_mut(),
             vec![
@@ -1708,7 +1621,7 @@ mod tests {
     fn add_commit_second_schema() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         let s1 = make_schema(&[("a", "object")]);
         repo.add(&s1)?;
@@ -1732,7 +1645,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         let s1 = make_schema(&[("a", "object")]);
         repo.add(&s1)?;
@@ -1798,7 +1711,7 @@ mod tests {
     fn merge_fast_forward() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         let s1 = make_schema(&[("a", "object")]);
         repo.add(&s1)?;
@@ -1829,7 +1742,7 @@ mod tests {
     fn nothing_staged_errors() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         assert!(matches!(
             repo.commit("empty", "alice"),
             Err(VcsError::NothingStaged)
@@ -1844,7 +1757,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // Stage a valid first schema so we have an object in the store.
         let s = make_schema(&[("a", "object")]);
@@ -1872,7 +1785,7 @@ mod tests {
                 gat_diagnostics: Some(diag),
             }),
             staged_data: vec![],
-            staged_protocol: None,
+            staged_protocols: ProtocolEnvironment::new(),
         };
         repo.write_index(&index)?;
 
@@ -1901,7 +1814,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // First commit.
         let s = make_schema(&[("a", "object")]);
@@ -1928,7 +1841,7 @@ mod tests {
                 gat_diagnostics: Some(diag),
             }),
             staged_data: vec![],
-            staged_protocol: None,
+            staged_protocols: ProtocolEnvironment::new(),
         };
         repo.write_index(&index)?;
 
@@ -1952,7 +1865,7 @@ mod tests {
     fn add_data_and_commit() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // First commit: a schema.
         let s = make_record_schema(&[("a", "object"), ("b", "string")])?;
@@ -1996,7 +1909,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // First commit: a schema, no data.
         let s = make_record_schema(&[("a", "object"), ("b", "string")])?;
@@ -2054,7 +1967,7 @@ mod tests {
     fn decoded_data_at_reads_current_canonical_data() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let schema = make_record_schema(&[("a", "object"), ("b", "string")])?;
         repo.add(&schema)?;
         repo.commit("schema", "alice")?;
@@ -2085,7 +1998,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let schema = make_record_schema(&[("a", "object"), ("b", "string")])?;
         let schema_id = crate::tree::store_schema_as_tree(repo.store_mut(), schema)?;
         let dataset = DataSetObject {
@@ -2093,6 +2006,7 @@ mod tests {
             data: br#"[{"a": 1}]"#.to_vec(),
             record_count: 1,
             key: Some("legacy-key".to_owned()),
+            protocol_id: None,
         };
         let dataset_id = repo.store_mut().put(&Object::DataSet(dataset))?;
         let commit = CommitObject::builder(schema_id, "test", "alice", "legacy")
@@ -2114,7 +2028,7 @@ mod tests {
     fn decoded_data_at_rejects_record_count_mismatch() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let schema = make_record_schema(&[("a", "object")])?;
         repo.add(&schema)?;
         repo.commit("schema", "alice")?;
@@ -2139,7 +2053,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let schema = make_record_schema(&[("a", "object")])?;
         let schema_id = crate::tree::store_schema_as_tree(repo.store_mut(), schema)?;
         let dataset = DataSetObject {
@@ -2147,6 +2061,7 @@ mod tests {
             data: vec![0x91],
             record_count: 1,
             key: Some("broken".to_owned()),
+            protocol_id: None,
         };
 
         let Err(error) = repo.decode_data_set(dataset) else {
@@ -2161,7 +2076,7 @@ mod tests {
     fn data_only_commit_carries_schema_forward() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // First commit: a schema, no data.
         let s = make_record_schema(&[("a", "object"), ("b", "string")])?;
@@ -2212,7 +2127,7 @@ mod tests {
     fn add_data_defaults_key_to_source_path() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let s = make_record_schema(&[("a", "object")])?;
         repo.add(&s)?;
         repo.commit("schema", "alice")?;
@@ -2235,7 +2150,7 @@ mod tests {
     fn add_protocol_and_commit() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // First commit.
         let s = make_schema(&[("a", "object")]);
@@ -2250,20 +2165,18 @@ mod tests {
             ..Default::default()
         };
         let index = repo.add_protocol(&protocol)?;
-        assert!(index.staged_protocol.is_some());
+        assert!(index.staged_protocols.get(&protocol.name).is_some());
 
         // Evolve schema and commit.
         let s2 = make_schema(&[("a", "object"), ("b", "string")]);
         repo.add(&s2)?;
         let commit_id = repo.commit("add protocol", "alice")?;
 
-        // Verify commit has protocol_id.
+        // Verify the commit records the protocol.
         let log = repo.log(None)?;
         assert_eq!(log[0].message, "add protocol");
-        assert!(log[0].protocol_id.is_some());
-
-        // Verify the protocol object exists in the store.
-        let protocol_id = log[0].protocol_id.ok_or("missing protocol_id")?;
+        let environment = load_environment(repo.store(), log[0].environment_id)?;
+        let protocol_id = environment.get(&protocol.name).ok_or("missing protocol")?;
         let proto_obj = repo.store().get(&protocol_id)?;
         match proto_obj {
             Object::Protocol(p) => {
@@ -2283,8 +2196,8 @@ mod tests {
             b"[{}, {}, {}]",
             Path::new("d.json"),
             &schema,
-            Some(&test_protocol()),
-            false,
+            &test_protocol(),
+            Check::Complete,
         )?;
         assert_eq!(records.len(), 3);
         Ok(())
@@ -2297,8 +2210,8 @@ mod tests {
             b"{}",
             Path::new("d.json"),
             &schema,
-            Some(&test_protocol()),
-            false,
+            &test_protocol(),
+            Check::Complete,
         )?;
         assert_eq!(records.len(), 1);
         Ok(())
@@ -2314,8 +2227,8 @@ mod tests {
             b"NOT JSON AT ALL",
             Path::new("junk.json"),
             &schema,
-            Some(&test_protocol()),
-            false,
+            &test_protocol(),
+            Check::Complete,
         );
         let Err(VcsError::DataParseFailed { ref path, .. }) = result else {
             panic!("expected a parse failure, got {result:?}");
@@ -2334,8 +2247,8 @@ mod tests {
             b"NOT JSON AT ALL",
             Path::new("junk.json"),
             &schema,
-            Some(&test_protocol()),
-            true,
+            &test_protocol(),
+            Check::Skipped,
         );
         assert!(
             matches!(result, Err(VcsError::DataParseFailed { .. })),
@@ -2359,6 +2272,7 @@ mod tests {
             data: rmp_serde::to_vec(&vec![inst])?,
             record_count: 1,
             key: Some(key.to_owned()),
+            protocol_id: None,
         };
         store.put(&Object::DataSet(ds))
     }
@@ -2367,12 +2281,14 @@ mod tests {
     fn merge_lifts_data_instead_of_unioning() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        let staged = repo.add_protocol(&test_protocol())?.staged_protocols;
+        let environment_id = store_environment(repo.store_mut(), staged)?;
 
         // Base {a}.
         let s0 = make_schema(&[("a", "object")]);
         let s0_id = crate::tree::store_schema_as_tree(repo.store_mut(), s0)?;
         let c0 = CommitObject::builder(s0_id, "test", "alice", "base")
+            .environment_id(environment_id)
             .timestamp(100)
             .build();
         let c0_id = repo.store_mut().put(&Object::Commit(c0))?;
@@ -2383,6 +2299,7 @@ mod tests {
         let s_ours_id = crate::tree::store_schema_as_tree(repo.store_mut(), s_ours)?;
         let c_ours = CommitObject::builder(s_ours_id, "test", "alice", "ours change + data")
             .parents(vec![c0_id])
+            .environment_id(environment_id)
             .timestamp(200)
             .data_ids(vec![ds_ours])
             .build();
@@ -2394,6 +2311,7 @@ mod tests {
         let s_theirs_id = crate::tree::store_schema_as_tree(repo.store_mut(), s_theirs)?;
         let c_theirs = CommitObject::builder(s_theirs_id, "test", "bob", "theirs change + data")
             .parents(vec![c0_id])
+            .environment_id(environment_id)
             .timestamp(300)
             .data_ids(vec![ds_theirs])
             .build();
@@ -2450,7 +2368,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         // A single shared schema tree: neither parent changes the schema.
         let s0 = make_schema(&[("a", "object")]);
@@ -2535,7 +2453,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let s = make_schema(&[("a", "object")]);
         repo.add(&s)?;
         repo.commit("initial", "alice")?;
@@ -2561,7 +2479,7 @@ mod tests {
                 gat_diagnostics: Some(diag),
             }),
             staged_data: vec![],
-            staged_protocol: None,
+            staged_protocols: ProtocolEnvironment::new(),
         };
         repo.write_index(&index)?;
 
@@ -2580,7 +2498,7 @@ mod tests {
     fn commit_blocks_on_protocol_equation_violation() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         repo.set_protocol_theory("p", f_identity_theory());
 
         // Schema whose `f` edge is not the identity, violating f(x) = x.
@@ -2611,7 +2529,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         // No theory registered for protocol "test".
         let s = make_schema(&[("a", "object")]);
         let index = repo.add(&s)?;
@@ -2676,6 +2594,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let (dom, cod, morph) = panproto_mig::induced_theory_morphism(&old, &new, &crossed);
@@ -2759,7 +2678,7 @@ mod tests {
     fn homogeneous_project_is_equation_checked() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         repo.set_protocol_theory("proj_test", prop_identity_theory());
 
         // Two files in one protocol, the second carrying a `prop` edge
@@ -2811,7 +2730,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         repo.set_protocol_theory("proj_test", prop_identity_theory());
 
         let a = schema_with_edges("proj_test", &[("root", "Node"), ("a", "Node")], &[]);
@@ -2839,7 +2758,7 @@ mod tests {
     fn heterogeneous_project_reports_mixed_protocols() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
 
         let a = schema_with_edges("alpha", &[("root", "Node")], &[]);
         let b = schema_with_edges("beta", &[("other", "Node")], &[]);
@@ -2876,7 +2795,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         // "zeta" is homogeneous but has no registered theory.
         let a = schema_with_edges("zeta", &[("root", "Node")], &[]);
         let b = schema_with_edges("zeta", &[("other", "Node")], &[]);
@@ -2958,7 +2877,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        repo.set_protocol(test_protocol());
+        repo.add_protocol(&test_protocol())?;
         let leaves = vec![
             (
                 PathBuf::from(defs_path),
@@ -3074,81 +2993,37 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_protocol_name_is_a_recorded_violation() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn data_under_an_unknown_protocol_name_is_refused() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
         let mut schema = make_schema(&[("a", "string")]);
         schema.protocol = "nonesuch".into();
         repo.add(&schema)?;
         repo.commit("initial", "alice")?;
-        let reasons = refusal(stage(&mut repo, dir.path(), r#""x""#));
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(
-            reasons[0].ends_with(r#"unknown protocol "nonesuch""#),
-            "{reasons:?}"
-        );
-        // The bare reason, as record_violations gives it.
-        assert_eq!(
-            record_violations(&schema, None, &text_record("x")),
-            vec![r#"unknown protocol "nonesuch""#.to_owned()]
-        );
+        match stage(&mut repo, dir.path(), r#""x""#) {
+            Err(VcsError::UnknownProtocol { name }) => assert_eq!(name, "nonesuch"),
+            other => panic!("expected UnknownProtocol, got {other:?}"),
+        }
         Ok(())
     }
 
     #[test]
-    fn a_caller_registered_protocol_resolves() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let mut repo = Repository::init(dir.path())?;
-        let schema = constrained_schema("custom", "maxLength", "3");
-        repo.add(&schema)?;
-        repo.commit("initial", "alice")?;
-        // Unregistered, the name resolves to nothing.
-        assert!(stage(&mut repo, dir.path(), r#""ab""#).is_err());
-        repo.set_protocol(protocol_with("custom", "maxLength", max_length()));
-        stage(&mut repo, dir.path(), r#""ab""#)?;
-        Ok(())
-    }
-
-    #[test]
-    fn record_violations_uses_the_registered_protocol() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let mut repo = Repository::init(dir.path())?;
-        let schema = constrained_schema("custom", "maxLength", "3");
-        repo.add(&schema)?;
-        repo.commit("initial", "alice")?;
-        // Under a protocol that gives the sort no check, a long value passes.
-        repo.set_protocol(protocol_with(
-            "custom",
-            "maxLength",
-            panproto_schema::ConstraintSemantics::Annotation,
-        ));
-        stage(&mut repo, dir.path(), r#""abcdef""#)?;
-        // Registering the checking protocol under the name replaces it.
-        repo.set_protocol(protocol_with("custom", "maxLength", max_length()));
-        let reasons = refusal(stage(&mut repo, dir.path(), r#""abcdef""#));
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("value_constraint"), "{reasons:?}");
-        Ok(())
-    }
-
-    #[test]
-    fn record_violations_uses_a_committed_protocol_object() -> Result<(), Box<dyn std::error::Error>>
+    fn staged_data_is_checked_under_the_staged_protocol() -> Result<(), Box<dyn std::error::Error>>
     {
         let dir = tempfile::tempdir()?;
         let mut repo = Repository::init(dir.path())?;
-        let schema = constrained_schema("custom", "maxLength", "3");
-        repo.add(&schema)?;
-        // The committed protocol object checks the sort; the registered one
-        // of the same name does not, and the committed one comes first.
-        repo.add_protocol(&protocol_with("custom", "maxLength", max_length()))?;
-        repo.commit("initial", "alice")?;
-        repo.set_protocol(protocol_with(
+        repo.add(&constrained_schema("custom", "maxLength", "3"))?;
+        // Under a protocol that gives the sort no check, a long value passes.
+        repo.add_protocol(&protocol_with(
             "custom",
             "maxLength",
             panproto_schema::ConstraintSemantics::Annotation,
-        ));
+        ))?;
+        stage(&mut repo, dir.path(), r#""abcdef""#)?;
+        // Staging the checking protocol under the name takes its place.
+        repo.add_protocol(&protocol_with("custom", "maxLength", max_length()))?;
         let reasons = refusal(stage(&mut repo, dir.path(), r#""abcdef""#));
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
         assert!(reasons[0].contains("value_constraint"), "{reasons:?}");
         stage(&mut repo, dir.path(), r#""abc""#)?;
         Ok(())
@@ -3164,11 +3039,11 @@ mod tests {
         let expected: Vec<String> = report.diagnostics.iter().map(ToString::to_string).collect();
         assert_ne!(expected, Vec::<String>::new());
         assert_eq!(
-            record_violations(&schema, Some(&protocol), &record),
+            crate::records::violations(&schema, &protocol, &record),
             expected
         );
         assert_eq!(
-            record_violations(&schema, Some(&protocol), &text_record("abc")),
+            crate::records::violations(&schema, &protocol, &text_record("abc")),
             Vec::<String>::new()
         );
     }
@@ -3189,7 +3064,7 @@ mod tests {
         assert_eq!(expected.len(), 1, "{expected:?}");
         assert!(expected[0].contains("not decided"), "{expected:?}");
         assert_eq!(
-            record_violations(&schema, Some(&protocol), &record),
+            crate::records::violations(&schema, &protocol, &record),
             expected
         );
     }
@@ -3303,7 +3178,7 @@ mod tests {
             "{report:?}"
         );
         assert_eq!(
-            record_violations(&schema, Some(&protocol), &record),
+            crate::records::violations(&schema, &protocol, &record),
             Vec::<String>::new()
         );
     }

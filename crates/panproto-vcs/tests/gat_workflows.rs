@@ -272,7 +272,7 @@ fn commit_blocked_by_equation_violation_then_skip_verify() -> Result<(), Box<dyn
             gat_diagnostics: Some(diag),
         }),
         staged_data: vec![],
-        staged_protocol: None,
+        staged_protocols: panproto_vcs::ProtocolEnvironment::new(),
     };
 
     // Write the index by serializing to JSON at the expected location.
@@ -909,6 +909,7 @@ fn acset_fixture() -> AcsetFixture {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
     AcsetFixture {
         protocol,
@@ -1146,6 +1147,7 @@ fn gat_validate_migration_with_schema_checking() {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let diag = gat_validate::validate_migration(&old_schema, &new_schema, &bad_migration);
@@ -1181,6 +1183,7 @@ fn gat_validate_migration_with_schema_checking() {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let diag_good = gat_validate::validate_migration(&old_schema, &new_schema, &good_migration);

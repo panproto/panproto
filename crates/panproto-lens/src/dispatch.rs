@@ -2391,12 +2391,19 @@ mod tests {
         complement.id_floor = IdFloor { node: 4, edge: 9 };
         complement.identity = Some(lens.identity(ComplementShape::Graph));
 
-        let graph = crate::graph_lens::put(&lens, &view, &complement).test_unwrap("test fixture");
-        let dispatched = graph_put_via_tree(&lens, &view, &complement)
-            .test_unwrap("test fixture")
-            .test_unwrap("a conversion error reruns the graph path");
-        assert!(GInstance::identical(&dispatched, &graph));
-        assert_eq!(dispatched.in_edges(3).len(), 2);
+        // The complement records as dropped an edge the lens keeps, so the
+        // source put restores holds an edge the view does not, get of it
+        // shows that edge, and graph put refuses at its check. The tree
+        // attempt fails on the two parallel edges and reruns the graph path,
+        // which gives that refusal.
+        let graph = crate::graph_lens::put(&lens, &view, &complement);
+        assert!(
+            matches!(&graph, Err(LensError::PutDomain(violation))
+                if matches!(**violation, panproto_inst::PutDomainError::TransformNotInvertible { .. })),
+            "{graph:?}"
+        );
+        let dispatched = graph_put_via_tree(&lens, &view, &complement);
+        assert_eq!(format!("{dispatched:?}"), format!("{:?}", graph.map(Some)));
     }
 
     fn dropped_edge_lens() -> (Lens, Edge) {

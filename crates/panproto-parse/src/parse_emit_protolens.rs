@@ -76,5 +76,6 @@ pub fn parse_emit_protolens(grammar: &str, policy: &LayoutPolicy) -> Protolens {
             kind: EnrichmentKind::Layout,
             enricher,
         },
+        composition: panproto_lens::Composition::Step,
     }
 }

@@ -31,6 +31,9 @@ git2 = { workspace = true, optional = true }
 [dev-dependencies]
 # Builds throwaway on-disk git repositories for the `git`-feature tests.
 tempfile = "3"
+# Corrupts the candidate sources put proposes, to check that the JSON put
+# entry point ends with put's gate.
+panproto-core = { workspace = true, features = ["fault-injection"] }
 
 [features]
 default = []

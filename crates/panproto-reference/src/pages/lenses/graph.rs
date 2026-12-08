@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::domain::{
-    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, part_column,
-    required_value_violations, structural_required_cell_violations, uniqueness_role,
+    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, moved_residue,
+    part_column, required_value_violations, structural_required_cell_violations, uniqueness_role,
 };
 use super::tree::TreeOperationalError;
 use crate::fan::{candidates, violations_at};
@@ -263,6 +263,17 @@ pub(super) fn next_get_refusal(refusal: crate::restrict::RestrictError) -> Optio
         other => (ViewRef::Node(0), evaluation(format!("{other:?}"))),
     };
     Some(PutDomainError::SurvivalPredicateRefused { elem, refusal })
+}
+
+/// Whether get refuses a pair it finds no target edge for.
+const fn unresolved_pair(refusal: &crate::restrict::RestrictError) -> bool {
+    matches!(
+        refusal,
+        crate::restrict::RestrictError::At {
+            error: crate::restrict::EngineError::NoEdgeFound { .. },
+            ..
+        }
+    )
 }
 
 /// The put-domain error of a value layer's field refusal at `elem`.
@@ -742,7 +753,10 @@ impl GraphLens<'_> {
             }
             refusals.insert(*id, layer.refusals);
         }
-        errs.extend(self.next_get_violations(&restored, &out));
+        let moved = moved_residue(self.src, view, c, &out);
+        let has_moved = !moved.is_empty();
+        errs.extend(moved);
+        errs.extend(self.next_get_violations(&restored, &out, has_moved));
         errs.extend(self.replay_violations(view, &out, &refusals));
         errs.extend(self.source_violations(&restored, &out));
         if errs.is_empty() { Ok(out) } else { Err(errs) }
@@ -754,14 +768,19 @@ impl GraphLens<'_> {
     /// no surviving child) drops it. A get that refuses the restored source
     /// puts the view outside the domain, since `PutGet` asks that get return
     /// the view: its refusal is [`next_get_refusal`], and the clause reports
-    /// nothing else.
+    /// nothing else. Where the restored source holds a dropped edge at a
+    /// moved endpoint (`moved`), a pair get finds no edge for is that
+    /// endpoint's violation, reported by [`moved_residue`], and not a
+    /// refusal of get.
     pub(super) fn next_get_violations(
         &self,
         restored: &BTreeSet<u32>,
         out: &Graph,
+        moved: bool,
     ) -> Vec<PutDomainError> {
         let next = match self.get(out) {
             Ok((next, _)) => next,
+            Err(refusal) if moved && unresolved_pair(&refusal) => return Vec::new(),
             Err(refusal) => return next_get_refusal(refusal).into_iter().collect(),
         };
         restored
@@ -936,12 +955,13 @@ pub fn present(n: &Node) -> Option<&Value> {
 
 /// Whether a lens lies on the Delta fragment of L-lenses-4: a subschema
 /// restriction with monic deletions and no contraction, expansion, fan
-/// retargeting, survival predicate or transform.
+/// retargeting, survival predicate, transform or severed edge.
 ///
 /// Every surviving source vertex keeps its own name and every surviving
 /// source edge is kept as itself, the target schema's vertices and edges are
 /// among the source schema's, and the migration states no resolver,
-/// expansion path, hyper-edge resolver, survival predicate or transform.
+/// expansion path, hyper-edge resolver, survival predicate, transform or
+/// severed edge.
 ///
 /// Book anchors: `L-lenses-4`.
 #[must_use]
@@ -954,6 +974,7 @@ pub fn on_delta_fragment(lens: &GraphLens<'_>) -> bool {
         && m.hyper_resolver.is_empty()
         && m.conditional.is_empty()
         && m.transformed.is_empty()
+        && m.severed.is_empty()
         && lens
             .tgt
             .vertices

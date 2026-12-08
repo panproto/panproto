@@ -2281,6 +2281,7 @@ fn make_migration(
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     }
 }
 
@@ -3143,16 +3144,14 @@ fn cli_lens_compile_retains_value_transforms_and_stage_order() {
     );
 }
 
-/// A compiled artifact whose ordered stages form two tree normal-form
-/// groups is a lens path, not one lens. Until the CLI applies lens paths
-/// stage by stage, `lens apply` refuses it with the typed single-stage
-/// error rather than fusing stages the tree composition rule keeps apart.
+/// A compiled artifact whose ordered stages form two tree normal-form groups
+/// is a lens of two stages, and `lens apply` runs them in order.
 #[test]
-fn cli_lens_apply_refuses_a_compiled_artifact_of_two_normal_form_groups() {
+fn cli_lens_apply_runs_a_compiled_artifact_of_two_stages() {
     let tmp = tempfile::tempdir().unwrap();
     write_ordered_lens_document(tmp.path(), "ordered.json");
     // The schema declares `derived`, the attribute the document's
-    // `compute_field` writes, so the apply reaches the group refusal.
+    // `compute_field` writes.
     write_schema_with_edges(
         tmp.path(),
         "source.json",
@@ -3196,15 +3195,15 @@ fn cli_lens_apply_refuses_a_compiled_artifact_of_two_normal_form_groups() {
         ])
         .current_dir(tmp.path())
         .assert()
-        .failure()
+        .success()
         .get_output()
         .clone();
 
-    assert!(output.stdout.is_empty(), "a refused apply prints no view");
-    let stderr = String::from_utf8(output.stderr).unwrap();
+    let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let fields = view.as_object().unwrap();
     assert!(
-        stderr.contains("lens path has 2 normal-form groups; one is required"),
-        "the refusal names the number of groups: {stderr}"
+        fields.contains_key("derived") && !fields.contains_key("text"),
+        "{view}"
     );
 }
 

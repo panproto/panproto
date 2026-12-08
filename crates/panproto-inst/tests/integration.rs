@@ -524,6 +524,7 @@ fn test_recursive_schema_restrict_drops_to_3_nodes() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let result = RestrictPlan::compile(&src_schema, &tgt_schema, &migration)
@@ -646,6 +647,7 @@ fn test_fan_reconstruction_4_to_3() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let result = reconstruct_fans(&inst, &surviving, &ancestors, &migration, &schema);

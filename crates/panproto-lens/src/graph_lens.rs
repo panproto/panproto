@@ -265,10 +265,36 @@ pub fn put_checked(
     if let Err(found) = check_put_domain(lens, view, complement) {
         return Err(LensError::PutDomain(Box::new(found[0].clone())));
     }
-    Ok((
-        restore(lens, view, complement).map_err(first_put_error)?,
-        status,
-    ))
+    let source = restore(lens, view, complement).map_err(first_put_error)?;
+    #[cfg(any(test, feature = "fault-injection"))]
+    let source = crate::fault::apply_graph(source);
+    check_put_get_of(lens, view, complement, &source)?;
+    Ok((source, status))
+}
+
+/// Refuse `source`, restored from `view`, unless get of it shows `view`,
+/// naming the first node and field at which it does not, as tree put does.
+/// This is the last step of graph put, so every source it returns is one
+/// whose get shows the view.
+fn check_put_get_of(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    source: &GInstance,
+) -> Result<(), LensError> {
+    use crate::lens_shape::{GraphShape, LensShape};
+    let (again, taken) = get(lens, source)?;
+    let difference = crate::lens_shape::graph_difference(
+        view,
+        &GraphShape::synth_index(view, complement),
+        &again,
+        &GraphShape::synth_index(&again, &taken),
+        None,
+    );
+    difference.map_or(Ok(()), |difference| {
+        let whole = view.nodes().keys().copied().min().unwrap_or(0);
+        Err(crate::gate::refusal(whole, difference))
+    })
 }
 
 /// Reconstruct a graph through an isomorphism without a complement.
@@ -500,7 +526,10 @@ pub fn check_put_domain(
     let restored = restore_with_plan(lens, view, complement, &plan);
     let restored_view_node =
         |id: u32| restored.determined.node(id).is_some() && restored.source.node(id).is_some();
-    found.extend(next_get_violations(complement, &restored, &plan));
+    let moved = moved_residue(lens, &restored.determined, complement, &restored.source);
+    let has_moved = !moved.is_empty();
+    found.extend(moved);
+    found.extend(next_get_violations(complement, &restored, &plan, has_moved));
     found.extend(replay_violations(lens, complement, &restored));
     found.extend(schema_violations(
         &restored.source,
@@ -511,6 +540,41 @@ pub fn check_put_domain(
     found.extend(restored.errors);
     sort_violations(&mut found);
     if found.is_empty() { Ok(()) } else { Err(found) }
+}
+
+/// The dropped edges that `source` holds at a view node whose anchor is not the
+/// endpoint of the edge. The view gave the node another anchor, and an edge of
+/// the source schema has the endpoints its label says.
+fn moved_residue(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    source: &GInstance,
+) -> Vec<PutDomainError> {
+    complement
+        .dropped_edges
+        .iter()
+        .filter(|(id, edge)| {
+            lens.src_schema.edges.contains_key(&edge.edge) && source.edge(**id) == Some(*edge)
+        })
+        .flat_map(|(_, edge)| {
+            [
+                (edge.src, &edge.edge.src, &edge.edge),
+                (edge.tgt, &edge.edge.tgt, &edge.edge),
+            ]
+        })
+        .filter(|(node, _, _)| {
+            view.nodes().contains_key(node) && !complement.dropped_nodes.contains_key(node)
+        })
+        .filter_map(|(node, expected, label)| {
+            let found = &source.node(node)?.anchor;
+            (found != expected).then(|| PutDomainError::ResidueEndpointMoved {
+                elem: ViewRef::Node(node),
+                edge: label.clone(),
+                found: found.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The part of `view` put can restore given the restoration violations
@@ -1025,9 +1089,9 @@ struct Restoration {
     source: GInstance,
     /// The part of the view `source` restores.
     determined: GInstance,
-    /// The operations each restored view node's transforms executed on the
-    /// baseline source, or `None` where they refuse it.
-    baseline: HashMap<u32, Option<Vec<panproto_inst::FieldTransform>>>,
+    /// The run of each restored view node's transforms on the baseline
+    /// source, or `None` where they refuse it.
+    baseline: HashMap<u32, Option<TransformTrace>>,
     /// The violations that leave a node without a source anchor or an edge
     /// without a source label.
     errors: Vec<PutDomainError>,
@@ -1183,7 +1247,7 @@ fn restore_with_plan(
         if complement.synthesized_nodes.contains_key(&id) {
             continue;
         }
-        let operations = graph_transform_trace(lens, &reference, id)
+        let trace = graph_transform_trace(lens, &reference, id)
             .ok()
             .map(|trace| {
                 if let Some(node) = source.node_mut(id) {
@@ -1195,9 +1259,9 @@ fn restore_with_plan(
                             || complement.identity.is_some(),
                     );
                 }
-                trace.operations
+                trace
             });
-        baseline.insert(id, operations);
+        baseline.insert(id, trace);
     }
     invert_graph_child_scalars(&determined, &baseline, &mut source);
     Restoration {
@@ -1233,16 +1297,29 @@ fn graph_transform_trace(
     } else {
         Vec::new()
     };
+    let columns = source
+        .out_edges(id)
+        .iter()
+        .filter_map(|edge| source.edge(*edge))
+        .map(|edge| {
+            edge.edge
+                .name
+                .as_ref()
+                .map_or_else(|| edge.edge.tgt.to_string(), ToString::to_string)
+        })
+        .collect();
     Ok(TransformTrace {
         operations,
         fields: node.extra_fields,
         value: node.value,
+        columns,
+        refused: false,
     })
 }
 
 fn invert_graph_child_scalars(
     view: &GInstance,
-    traces: &HashMap<u32, Option<Vec<panproto_inst::FieldTransform>>>,
+    traces: &HashMap<u32, Option<TransformTrace>>,
     source: &mut GInstance,
 ) {
     use panproto_inst::{FieldPresence, FieldTransform};
@@ -1253,7 +1330,7 @@ fn invert_graph_child_scalars(
         let Some(parent) = view.node(parent_id) else {
             continue;
         };
-        let Some(Some(transforms)) = traces.get(&parent_id) else {
+        let Some(Some(trace)) = traces.get(&parent_id) else {
             continue;
         };
         let child_of: HashMap<String, (u32, panproto_inst::Value)> = view
@@ -1277,7 +1354,7 @@ fn invert_graph_child_scalars(
             .iter()
             .map(|(name, (_, value))| (name.clone(), value.clone()))
             .collect();
-        for transform in transforms {
+        for transform in &trace.operations {
             let FieldTransform::ComputeField {
                 target_key,
                 expr,
@@ -1287,6 +1364,10 @@ fn invert_graph_child_scalars(
             else {
                 continue;
             };
+            // A result the program moved or dropped is on no child.
+            if !trace.fields.contains_key(target_key) {
+                continue;
+            }
             if parent.extra_fields.contains_key(target_key) || !child_of.contains_key(target_key) {
                 continue;
             }
@@ -1763,14 +1844,20 @@ fn chain_endpoint_removed(view: &GInstance, complement: &GraphComplement, key: &
 
 /// Clause 5: get of the restored source, run once. When it returns, a
 /// restored view node it does not keep is `SurvivalPredicateFails`; when it
-/// refuses, its refusal is the clause's only report.
+/// refuses, its refusal is the clause's only report. Where the source holds
+/// a dropped edge at a moved endpoint (`has_moved`), a contraction pair the
+/// plan does not resolve is that endpoint's violation, already reported.
 fn next_get_violations(
     complement: &GraphComplement,
     restored: &Restoration,
     plan: &RestrictPlan,
+    has_moved: bool,
 ) -> Vec<PutDomainError> {
     let next = match graph_restrict_with_plan(&restored.source, plan) {
         Ok((next, _)) => next,
+        // An edge at a moved endpoint gives a contraction pair that the plan
+        // need not resolve; the endpoint is the violation.
+        Err(error) if has_moved && is_unresolved_pair(&error) => return Vec::new(),
         Err(error) => return refusal_from_restrict(error),
     };
     restored
@@ -1807,23 +1894,32 @@ fn replay_violations(
         let Ok(replay) = graph_transform_trace(lens, &restored.source, id) else {
             continue;
         };
+        let children: Vec<(&panproto_schema::Edge, &panproto_inst::Node)> = view
+            .out_edges(id)
+            .iter()
+            .filter_map(|edge_id| {
+                let edge = view.edge(*edge_id)?;
+                Some((&edge.edge, view.node(edge.tgt)?))
+            })
+            .collect();
         found.extend(crate::asymmetric::replay_disagreements(
             id,
+            &children,
             shown,
-            baseline.as_deref(),
+            baseline.as_ref().map(|trace| trace.operations.as_slice()),
             &replay,
-            &|| {
-                view.out_edges(id)
-                    .iter()
-                    .filter_map(|edge_id| {
-                        let edge = view.edge(*edge_id)?;
-                        Some((&edge.edge, view.node(edge.tgt)?))
-                    })
-                    .collect()
-            },
+            &BTreeMap::new(),
         ));
     }
     found
+}
+
+/// Whether `error` refuses a contraction pair that the plan does not resolve.
+pub(crate) fn is_unresolved_pair(error: &panproto_inst::RestrictError) -> bool {
+    match error {
+        panproto_inst::RestrictError::At { error, .. } => is_unresolved_pair(error),
+        error => matches!(error, panproto_inst::RestrictError::NoEdgeFound { .. }),
+    }
 }
 
 pub(crate) fn refusal_from_restrict(error: panproto_inst::RestrictError) -> Vec<PutDomainError> {
@@ -2513,9 +2609,35 @@ mod tests {
     use panproto_inst::identity::{ComplementShape, IdentityCarrier};
     use panproto_inst::{GInstance, GraphComplement, PutDomainError};
 
-    use super::{check_put_domain, put};
+    use super::{check_put_domain, get, put};
     use crate::LensError;
     use crate::tests::{identity_lens, three_node_schema};
+
+    /// Graph put with every candidate corrupted, its first integer moved:
+    /// the check graph put ends with refuses the source, since get of it
+    /// shows another value; unedited and uncorrupted, the source comes
+    /// back.
+    #[test]
+    fn graph_put_ends_with_its_check_under_an_injected_fault() {
+        let schema = three_node_schema();
+        let lens = identity_lens(&schema);
+        let source = GInstance::new()
+            .with_node(panproto_inst::Node::new(0, "post:body"))
+            .with_node(panproto_inst::Node::new(1, "post:body.text"))
+            .with_value(1, panproto_inst::Value::Int(3));
+        let (view, complement) = get(&lens, &source).unwrap_or_else(|error| panic!("{error}"));
+        let back = put(&lens, &view, &complement).unwrap_or_else(|error| panic!("{error}"));
+        assert!(GInstance::identical(&back, &source));
+        let corrupted =
+            crate::fault::with_graph_fault(crate::fault::faults::moved_graph_integer, || {
+                put(&lens, &view, &complement)
+            });
+        assert!(
+            matches!(&corrupted, Err(LensError::PutDomain(violation))
+                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
+            "{corrupted:?}"
+        );
+    }
 
     #[test]
     fn a_plan_compilation_failure_is_outside_the_graph_put_domain() {

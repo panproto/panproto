@@ -1,5 +1,12 @@
 /// Errors that can occur in GAT operations.
-#[derive(Debug, thiserror::Error)]
+///
+/// Serializes externally tagged in `snake_case`: a unit-payload variant
+/// such as [`GatError::SortNotFound`] becomes `{"sort_not_found": "S"}` and
+/// a struct variant becomes `{"equation_not_preserved": {"equation": ...,
+/// "detail": ...}}`, so a binding can hand a caller the variant and its
+/// fields rather than only the rendered message.
+#[derive(Debug, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GatError {
     /// A referenced sort was not found in the theory.
@@ -605,6 +612,19 @@ pub enum GatError {
         limit: usize,
     },
 
+    /// Checking a model's interpretation of an operation would enumerate
+    /// more argument tuples than the configured bound allows, so the
+    /// operation's totality and closure were not checked.
+    #[error("operation `{op}` requires {required} argument tuples, exceeding the bound of {limit}")]
+    ModelInterpretationLimitExceeded {
+        /// The operation whose argument tuples exceeded the bound.
+        op: String,
+        /// The number of argument tuples its input carriers hold.
+        required: usize,
+        /// The configured bound.
+        limit: usize,
+    },
+
     /// A diagram step of a composition recipe carries two inline theories
     /// with one name, so a node of that name has no single theory to
     /// resolve to. Replay refuses the step before resolving any node.
@@ -616,6 +636,41 @@ pub enum GatError {
         /// whose name an earlier inline theory of the step carries.
         name: String,
     },
+
+    /// A morphism sends an operation to a derived term, and the
+    /// construction was not given the domain theory, whose declaration of
+    /// that operation names the term's parameters in order.
+    #[error(
+        "operation `{op}` is sent to a derived term; its parameter order comes from the domain theory, which this construction was not given"
+    )]
+    DerivedTermNeedsDomain {
+        /// The operation sent to a derived term.
+        op: String,
+    },
+
+    /// A model construction (a reduct, a free extension, or a right Kan
+    /// extension) does not apply to the given theory, because the theory
+    /// lacks a property the construction depends on.
+    #[error("{construction} does not apply: {property}")]
+    ModelConstructionUnsupported {
+        /// The construction refused.
+        construction: String,
+        /// The property the theory lacks, naming the offending declaration.
+        property: String,
+    },
+
+    /// A model construction enumerated more elements or assignments than
+    /// its budget allows before it reached a fixed point, so it did not
+    /// establish its result.
+    #[error("{construction} did not close within {limit} {unit}")]
+    ModelBudgetExhausted {
+        /// The construction that ran out of budget.
+        construction: String,
+        /// The budget that was hit.
+        limit: usize,
+        /// What the budget counts (`elements`, `assignments`, or `models`).
+        unit: String,
+    },
 }
 
 /// Render a list of signature defects for an error message.
@@ -625,4 +680,34 @@ fn render_defects(defects: &[crate::typecheck::SignatureDefect]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+#[cfg(test)]
+mod serialization_tests {
+    use super::GatError;
+
+    #[test]
+    fn errors_serialize_externally_tagged_in_snake_case() -> Result<(), serde_json::Error> {
+        assert_eq!(
+            serde_json::to_value(GatError::SortNotFound("S".to_owned()))?,
+            serde_json::json!({"sort_not_found": "S"})
+        );
+        assert_eq!(
+            serde_json::to_value(GatError::EquationPreservationUnknown {
+                equation: "assoc".to_owned(),
+                detail: "budget".to_owned(),
+            })?,
+            serde_json::json!({
+                "equation_preservation_unknown": {"equation": "assoc", "detail": "budget"}
+            })
+        );
+        let composition = GatError::from(crate::compose::CompositionError::UnknownNodeLabel {
+            label: "T".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(composition)?,
+            serde_json::json!({"composition": {"unknown_node_label": {"label": "T"}}})
+        );
+        Ok(())
+    }
 }

@@ -38,6 +38,8 @@
 //! | Restriction plan compilation | [`restrict::compile`] | `restrict-and-contraction.md` |
 //! | Restrict (Delta, then contraction, then fans) | [`restrict::get`] | `restrict-and-contraction.md` |
 //! | Restrict reachability by explicit walks | [`restrict::realized_pairs_by_walks`] | `restrict-and-contraction.md` |
+//! | The source schema without its severed edges | [`restrict::without_severed`] | `restrict-and-contraction.md` |
+//! | The tree view on every plan, severed edges included | [`lens::tree_component_view`] | `restrict-and-contraction.md` |
 //! | Relational-column and ordered-child restriction observables | [`restrict::column_fates`], [`restrict::scalar_child_bindings`] | `restrict-and-contraction.md` |
 //! | Tree restriction domain and law basis | [`lens::TreeShape::check_put_domain`](lens::LawShape::check_put_domain), [`lens::TreeShape::single_step_basis`](lens::LawShape::single_step_basis), [`lens::check_tree_laws`] | `restrict-and-contraction.md` |
 //! | Tree-edit restriction translation | [`pages::restrict_and_contraction::tree_edit_lens::lower`], [`pages::restrict_and_contraction::tree_edit_lens::Lens::get_edit`], [`pages::restrict_and_contraction::tree_edit_lens::Lens::put_edit`], [`pages::restrict_and_contraction::tree_edit_lens::Delta::compose`], [`pages::restrict_and_contraction::tree_edit_lens::Delta::invert`], [`pages::restrict_and_contraction::tree_edit_lens::Delta::apply`], [`pages::restrict_and_contraction::tree_edit_lens::is_minimal`] | `restrict-and-contraction.md` |
@@ -49,6 +51,7 @@
 //! | Get and put of the table lens | [`table::get`], [`table::TableLens::put`] | `lenses.md` |
 //! | The table plan and cell writers | [`table::compile_for_tables`], [`table::TablePlan::writer`] | `lenses.md` |
 //! | Get and put of the tree lens | [`lens::tree_get`], [`lens::tree_put`] | `lenses.md` |
+//! | Get and put of the fields a record's children hold | [`lens::child_get`], [`lens::child_put`], [`lens::child_put_together`], [`lens::child_put_solutions`] | `lenses.md` |
 //! | Shape-specific path folds | [`lens::TreeShape::get`](lens::LawShape::get), [`lens::TreeShape::put`](lens::LawShape::put), [`lens::TableShape::get`](lens::LawShape::get), [`lens::TableShape::put`](lens::LawShape::put) | `lenses.md` |
 //! | Get and put of the resolution lens | [`resolution::get`], [`resolution::put`], [`resolution::deferred_form`] | `resolution.md` |
 //! | Lens-path composition (the free category; no fusion) | [`path::LensPath::then`], [`path::get_path`], [`path::put_path`] | `lenses.md` |
@@ -70,6 +73,8 @@
 //! | Allocation within a range | [`segment::fresh`] | `segments.md` |
 //! | Signature type checking | [`theory::typecheck_signature`] | `theories.md` |
 //! | Theory colimits | [`theory::compose`] | `theories.md` |
+//! | Equality of theory content up to bound names, declaration and branch order, and orientation, the oracle for the content hash | [`content::same_content`] | `theories.md` |
+//! | Finite algebras, homomorphisms and reducts, the oracle for the adjoints of the model reduct | [`algebra::homs`], [`algebra::reduct`], [`algebra::reduct_hom`], [`algebra::is_model`] | `theories.md` |
 //! | `L_b`: round to nearest, ties to even, at widths 16, 32 and 64 | [`float::round_to`] | `values.md` |
 //! | `C_b`: closest-shortest decimal, ties to even | [`float::shortest`] | `values.md` |
 //! | NaN narrowing and widening on the bits | [`float::narrow_bits`], [`float::widen_bits`] | `values.md` |
@@ -108,7 +113,7 @@
 //! | Tree and graph presentation equivalence | [`lens::GraphShape::equivalent`](lens::LensShape::equivalent), [`lens::TreeShape::equivalent`](lens::LensShape::equivalent) | `lenses.md` |
 //! | Lens construction obstructions and span compatibility | [`lens::construction_obstruction`], [`lens::span_has_shared_middle`] | `lenses.md` |
 //! | Table isomorphism and complement-free put | [`table::is_isomorphism`], [`table::obstruction_to_isomorphism`], [`table::put_without_complement`] | `lenses.md` |
-//! | Theory morphisms, quotients and recomposition | [`theory::check_morphism`], [`theory::quotient`], [`theory::recompose`] | `theories.md` |
+//! | Theory morphisms (equations decided by bounded saturation and refuted by finite counter-models), quotients and recomposition | [`theory::check_morphism`], [`theory::quotient`], [`theory::recompose`] | `theories.md` |
 //! | Declared resolution observables | [`resolution::declared_key_equality`], [`resolution::guarded_partition`], [`resolution::inherited_base`], [`resolution::preserving_registry`], [`resolution::text_identity`], [`resolution::uri_environment`] | `resolution.md` |
 //! | Validation observables for new declarations | [`validation::annotated_format_advisory`], [`validation::annotated_format_parse`], [`validation::classify_selector`], [`validation::format_assertion_acceptance`], [`validation::lexical_space`] | `validation.md` |
 //! | Canonical theory and composition bytes | [`theory::canonical_theory_bytes`], [`theory::canonical_composition_bytes`] | `keys-and-registration.md` |
@@ -142,11 +147,13 @@
 //! with no pruning of isomorphic copies, each with an independent count),
 //! and [`harness`] the differential harness.
 
+pub mod algebra;
 mod blake3_ref;
 
 pub mod bytes;
 pub mod canonical;
 pub mod coerce;
+pub mod content;
 pub mod dsl_path;
 pub mod edit;
 pub mod encode;

@@ -104,7 +104,10 @@ pub struct LensDocument {
 #[serde(untagged)]
 pub enum Step {
     // -- High-level field combinators --
-    /// Remove a field (drop a sort and its incoming edges).
+    /// Remove a field with everything below it, which the complement keeps.
+    ///
+    /// The edges into the field are severed. `drop_sort` drops a vertex and
+    /// contracts across it instead.
     RemoveField {
         /// Vertex ID of the field to remove.
         remove_field: String,

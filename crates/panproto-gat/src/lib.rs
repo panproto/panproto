@@ -12,7 +12,9 @@
 //! - **Theory morphisms**: Structure-preserving maps between theories
 //! - **Colimits**: Pushouts of theories for composing schema languages
 //! - **Pullbacks**: Intersections of theories for overlap discovery
-//! - **Models**: Interpretations of theories in Set
+//! - **Models**: Interpretations of theories in Set, with the reduct along
+//!   a theory morphism and its adjoints (free extension and right Kan
+//!   extension)
 //! - **Type-checking**: Verification that terms and equations are well-typed
 //! - **Natural transformations**: Morphisms between theory morphisms
 //! - **Free models**: Initial model construction from theories
@@ -27,13 +29,16 @@ pub mod check_status;
 mod colimit;
 pub mod compose;
 pub mod composition;
+mod counter_model;
 mod enrichment;
+mod entailment;
 mod eq;
 mod error;
 mod factorize;
 mod free_model;
 mod ident;
 mod model;
+mod model_adjoints;
 mod morphism;
 mod nat_transform;
 mod op;
@@ -49,8 +54,9 @@ mod typecheck;
 pub mod witness;
 
 pub use check_model::{
-    CheckModelOptions, EquationViolation, Incompleteness, VerificationReport, VerificationStatus,
-    check_model, check_model_with_options, verify_model,
+    CheckModelOptions, EquationViolation, Incompleteness, InterpretationDefect, VerificationReport,
+    VerificationStatus, check_interpretation, check_model, check_model_with_options,
+    verify_algebra, verify_model,
 };
 pub use check_status::CheckStatus;
 pub use colimit::{ColimitResult, colimit, colimit_by_name, pushout_by_name};
@@ -64,10 +70,12 @@ pub use compose::{
 pub use composition::{CompositionSpec, CompositionStep, RecipeEdge, RecipeOpImage, recompose};
 pub use factorize::{Factorization, factorize, validate_factorization};
 
+pub use counter_model::{COUNTER_MODEL_ELEMENTS, COUNTER_MODEL_STEPS};
 pub use enrichment::{
     Adjacency, EnrichmentKind, LayoutPolicySpec, LayoutRole, LayoutSpec, RuleLayout,
     is_interstitial_text_sort, is_layout_sort,
 };
+pub use entailment::{Derivability, decide_equation};
 pub use eq::{
     CaseBranch, DirectedEquation, Equation, Term, alpha_equivalent, alpha_equivalent_equation,
     compose_subst, match_pattern, normalize, normalize_with_status, normalize_with_witness,
@@ -75,8 +83,12 @@ pub use eq::{
 pub use error::GatError;
 pub use free_model::{FreeModelConfig, FreeModelResult, free_model};
 pub use ident::{Ident, Name, NameSite, ScopeTag, SiteRename};
-pub use model::{Model, ModelValue, migrate_model};
-pub use morphism::{OpAssignment, TheoryMorphism, check_morphism, check_morphism_with_witnesses};
+pub use model::{Model, ModelValue, migrate_model, reduct_model};
+pub use model_adjoints::{ModelBudget, SigmaResult, pi_model, sigma_model};
+pub use morphism::{
+    EQUATION_DECISION_BUDGET, OpAssignment, TheoryMorphism, check_morphism,
+    check_morphism_with_witnesses, check_morphism_within,
+};
 pub use nat_transform::{
     NaturalTransformation, check_interchange, check_natural_transformation, horizontal_compose,
     vertical_compose,

@@ -40,7 +40,9 @@ pub fn compose(l1: &Lens, l2: &Lens) -> Result<LensPath, LensError> {
 /// Its edge map sends every source edge whose endpoints survive both lenses
 /// to the edge the two lenses give its arcs in sequence, so that an edge
 /// either lens maps implicitly (same kind and label across remapped
-/// endpoints) is carried through the other lens's explicit map.
+/// endpoints) is carried through the other lens's explicit map. It severs a
+/// source edge when the first lens severs it, or sends it to an edge that the
+/// second severs.
 fn fuse(l1: &Lens, l2: &Lens) -> Result<Lens, LensError> {
     let mut compiled = compose_compiled_migrations(&l1.compiled, &l2.compiled, &l1.src_schema)?;
     compiled.edge_remap = l1
@@ -48,6 +50,17 @@ fn fuse(l1: &Lens, l2: &Lens) -> Result<Lens, LensError> {
         .edges
         .keys()
         .filter_map(|edge| sequential_edge_image(l1, l2, edge).map(|image| (edge.clone(), image)))
+        .collect();
+    compiled.severed = l1
+        .src_schema
+        .edges
+        .keys()
+        .filter(|edge| {
+            l1.compiled.severed.contains(*edge)
+                || direct_edge_image(l1, edge)
+                    .is_some_and(|middle| l2.compiled.severed.contains(&middle))
+        })
+        .cloned()
         .collect();
     Ok(Lens {
         compiled,
@@ -59,14 +72,18 @@ fn fuse(l1: &Lens, l2: &Lens) -> Result<Lens, LensError> {
 /// The edge `get` through `lens` gives a direct arc along the source edge
 /// `edge` when both its endpoints survive, or `None` when it drops the arc.
 ///
-/// This is the direct-arc rule of the tree restrict: the explicit edge map,
-/// else the target edge of the same kind and label between the remapped
-/// endpoints, else the resolver's entry for the remapped endpoints when the
-/// source has no parallel edge.
+/// This is the direct-arc rule of the tree restrict: none for a severed edge;
+/// otherwise the explicit edge map, else the target edge of the same kind and
+/// label between the remapped endpoints, else the resolver's entry for the
+/// remapped endpoints when the source has no parallel edge that is not
+/// severed.
 fn direct_edge_image(lens: &Lens, edge: &Edge) -> Option<Edge> {
     if !crate::asymmetric::vertex_survives(lens, &edge.src)
         || !crate::asymmetric::vertex_survives(lens, &edge.tgt)
     {
+        return None;
+    }
+    if lens.compiled.severed.contains(edge) {
         return None;
     }
     if let Some(mapped) = lens.compiled.edge_remap.get(edge) {
@@ -85,7 +102,9 @@ fn direct_edge_image(lens: &Lens, edge: &Edge) -> Option<Edge> {
     if lens
         .src_schema
         .edges_between(edge.src.as_str(), edge.tgt.as_str())
-        .len()
+        .iter()
+        .filter(|parallel| !lens.compiled.severed.contains(*parallel))
+        .count()
         == 1
     {
         return lens.compiled.resolver.get(&(src, tgt)).cloned();
@@ -462,7 +481,8 @@ pub(crate) fn duplicate(lens: &Lens) -> Lens {
 }
 
 /// Whether `get` through `lens` contracts no path: no surviving source
-/// vertex reaches another (or itself) in the source schema through a
+/// vertex reaches another (or itself) in the source schema, along edges that
+/// are not severed, through a
 /// vertex some of whose nodes are dropped, that is a vertex that does not
 /// survive or survives only under a predicate.
 fn contraction_free(lens: &Lens) -> bool {
@@ -477,6 +497,7 @@ fn contraction_free(lens: &Lens) -> bool {
         let mut frontier: Vec<&Name> = schema
             .outgoing_edges(a)
             .iter()
+            .filter(|e| !lens.compiled.severed.contains(*e))
             .map(|e| &e.tgt)
             .filter(|v| interior(v))
             .collect();
@@ -485,6 +506,9 @@ fn contraction_free(lens: &Lens) -> bool {
                 continue;
             }
             for e in schema.outgoing_edges(x) {
+                if lens.compiled.severed.contains(e) {
+                    continue;
+                }
                 if endpoint(&e.tgt) {
                     return false;
                 }
@@ -520,7 +544,8 @@ fn edge_images_coherent(lens: &Lens) -> bool {
 /// `src_schema` is `m1`'s source schema. `m2`'s per-anchor entries are
 /// re-keyed onto every vertex of it that `m1` sends to their anchor, and it
 /// tells a dropped `extra_fields` key apart from a surviving child edge of
-/// the same name.
+/// the same name. The result severs what `m1` severs; [`fuse`] adds the edges
+/// whose image `m2` severs, which depend on both schemas.
 ///
 /// # Errors
 ///
@@ -592,6 +617,7 @@ pub(crate) fn compose_compiled_migrations(
         conditional_survival,
         op_term_assignments,
         expansion_path,
+        severed: m1.severed.clone(),
     })
 }
 
@@ -1712,10 +1738,13 @@ mod tests {
             .test_unwrap("root exists")
             .anchor = Name::from("b");
         sequential_view.schema_root = Name::from("b");
-        let intermediate = crate::asymmetric::put(&second, &sequential_view, &second_complement)
-            .test_unwrap("second put uses identity extension outside c");
-        let sequential = crate::asymmetric::put(&first, &intermediate, &first_complement)
-            .test_unwrap("first put maps b back to a");
+        // The fused view is outside get's image, so put of it refuses; the
+        // sources put restores before its gate show the reverse maps apart.
+        let intermediate =
+            crate::gate::restore_as_held(&second, &sequential_view, &second_complement)
+                .test_unwrap("second restoration uses identity extension outside c");
+        let sequential = crate::gate::restore_as_held(&first, &intermediate, &first_complement)
+            .test_unwrap("first restoration maps b back to a");
 
         let candidate = fuse(&first, &second).test_unwrap("the structural migrations compose");
         let (mut fused_view, fused_complement) =
@@ -1731,12 +1760,14 @@ mod tests {
             &fused_view,
             &fused_complement
         )));
-        // The candidate's own identity extension restores `b`, which its get
-        // does not keep, where the sequence restores `a`.
+        let fused = crate::gate::restore_as_held(&candidate, &fused_view, &fused_complement)
+            .test_unwrap("candidate restoration uses its own identity extension");
+
         assert_eq!(sequential.nodes[&0].anchor, Name::from("a"));
+        assert_eq!(fused.nodes[&0].anchor, Name::from("b"));
         assert!(
             tree_fusion(&first, &second).is_none(),
-            "two non-identity relabelings must remain atomic on outside-schema anchors"
+            "two non-identity relabelings must remain atomic on outside-schema edits"
         );
     }
 
@@ -1772,21 +1803,18 @@ mod tests {
             crate::asymmetric::get(&second, &middle).test_unwrap("second tree get");
         sequential_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
         sequential_view.schema_root = Name::from("y");
+        // The view is outside get's image, so put refuses it; the sources
+        // put restores before its gate show the reverse maps apart.
         assert!(hides_the_root(&crate::asymmetric::put(
             &second,
             &sequential_view,
             &second_complement
         )));
-        // The first lens's raw entry restores `y` at `x`, which the composed
-        // reverse map of the candidate does not.
-        let mut first_view = middle;
-        first_view.nodes.get_mut(&0).test_unwrap("root").anchor = Name::from("y");
-        first_view.schema_root = Name::from("y");
-        assert!(hides_the_root(&crate::asymmetric::put(
-            &first,
-            &first_view,
-            &first_complement
-        )));
+        let intermediate =
+            crate::gate::restore_as_held(&second, &sequential_view, &second_complement)
+                .test_unwrap("second restoration uses identity extension at y");
+        let sequential = crate::gate::restore_as_held(&first, &intermediate, &first_complement)
+            .test_unwrap("first restoration uses its raw reverse entry");
 
         let candidate = fuse(&first, &second).test_unwrap("the raw migrations compose");
         let (mut fused_view, fused_complement) =
@@ -1798,7 +1826,11 @@ mod tests {
             &fused_view,
             &fused_complement
         )));
+        let fused = crate::gate::restore_as_held(&candidate, &fused_view, &fused_complement)
+            .test_unwrap("candidate restoration uses its composed reverse map");
 
+        assert_eq!(sequential.nodes[&0].anchor, Name::from("x"));
+        assert_eq!(fused.nodes[&0].anchor, Name::from("y"));
         assert!(
             tree_fusion(&first, &second).is_none(),
             "raw remap entries outside the declared carrier still affect put"

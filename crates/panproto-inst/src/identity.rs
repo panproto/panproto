@@ -1047,7 +1047,8 @@ fn lens_digest_over(src: &Digest, tgt: &Digest, compiled: &CompiledMigration) ->
 ///
 /// Written with [`CanonicalWriter`], in the same form as
 /// [`panproto_schema::canonical_bytes`]: every field in declaration order
-/// and always present, every map and set at every nesting level in
+/// and always present, except that the last, the severed edges, is written
+/// only when there are some, every map and set at every nesting level in
 /// ascending key order behind its length, every `Vec` in stored order
 /// behind its length, every sum behind a one-byte discriminant, and every
 /// float by its bit pattern. Equal migrations give equal bytes in any
@@ -1067,6 +1068,7 @@ pub fn canonical_compiled_bytes(compiled: &CompiledMigration) -> Vec<u8> {
         conditional_survival,
         op_term_assignments,
         expansion_path,
+        severed,
     } = compiled;
     let mut w = CanonicalWriter::new();
 
@@ -1163,6 +1165,15 @@ pub fn canonical_compiled_bytes(compiled: &CompiledMigration) -> Vec<u8> {
         w.name(src);
         w.name(tgt);
         write_names(&mut w, path);
+    }
+
+    // 11. severed, written only when nonempty; it is the last field, so the
+    // bytes before it delimit themselves.
+    if !severed.is_empty() {
+        w.len(severed.len());
+        for e in severed {
+            w.edge(e);
+        }
     }
 
     w.into_bytes()
@@ -2774,7 +2785,7 @@ mod tests {
     #[test]
     fn every_compiled_field_reaches_the_encoding() {
         let base = canonical_compiled_bytes(&rich_migration());
-        let edits: [(&str, Edit); 11] = [
+        let edits: [(&str, Edit); 12] = [
             ("surviving_verts", |m| {
                 m.surviving_verts.insert("z".into());
             }),
@@ -2796,6 +2807,14 @@ mod tests {
             }),
             ("op_term_assignments", |m| m.op_term_assignments.clear()),
             ("expansion_path", |m| m.expansion_path.clear()),
+            ("severed", |m| {
+                m.severed.insert(Edge {
+                    src: "a".into(),
+                    tgt: "b".into(),
+                    kind: "prop".into(),
+                    name: None,
+                });
+            }),
             ("a float's sign", |m| {
                 if let Some(ts) = m.field_transforms.get_mut("a") {
                     ts[2] = FieldTransform::AddField {

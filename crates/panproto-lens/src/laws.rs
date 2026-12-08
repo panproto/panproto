@@ -770,6 +770,11 @@ pub fn check_get_put(lens: &Lens, instance: &WInstance) -> Result<(), LawViolati
 /// Verify strict `PutGet`, `get(put(s, v, c)) = v`, on the original view and
 /// every admitted positive view in the deterministic single-step basis.
 ///
+/// A field that a rewrite may change and that a child of its node holds is
+/// one coordinate, which get may leave among the node's own fields and a
+/// serialized view holds on the child. A view holding such a field on the
+/// child is compared by the value it shows there.
+///
 /// Success means that there was no counterexample found in that finite basis; it
 /// is not a proof over arbitrary views.
 ///
@@ -9103,15 +9108,19 @@ mod tests {
         );
         let mut stripped = complement;
         assert!(stripped.dropped_nodes.remove(&2).is_some());
-        assert_eq!(
-            GraphShape::check_put_domain(&lens, &replacement, &stripped, &()),
-            Ok(())
-        );
-        let restored = GraphShape::put(&lens, &replacement, &stripped, &())?;
-        assert_eq!(
-            panproto_inst::validate_graph(&restored, &lens.src_schema, &Protocol::default()).status,
-            panproto_gat::CheckStatus::Failed,
-            "the checker-admitted counterfactual violates the source schema"
+        let Err(report) = GraphShape::check_put_domain(&lens, &replacement, &stripped, &()) else {
+            return Err("the counterfactual violates the source schema".into());
+        };
+        assert!(
+            report.len() == 2
+                && report.iter().all(|violation| matches!(
+                    violation,
+                    PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Node(2),
+                        ..
+                    }
+                )),
+            "{report:?}"
         );
         Ok(())
     }
@@ -11003,6 +11012,7 @@ mod tests {
                                 conditional_survival: HashMap::new(),
                                 op_term_assignments: HashMap::new(),
                                 expansion_path: HashMap::new(),
+                                severed: std::collections::BTreeSet::new(),
                             },
                             src_schema: schema.clone(),
                             tgt_schema: schema,
@@ -11085,6 +11095,7 @@ mod tests {
                                 conditional_survival: HashMap::new(),
                                 op_term_assignments: HashMap::new(),
                                 expansion_path: HashMap::new(),
+                                severed: std::collections::BTreeSet::new(),
                             },
                             src_schema,
                             tgt_schema,
@@ -11282,6 +11293,7 @@ mod tests {
                                 conditional_survival: HashMap::new(),
                                 op_term_assignments: HashMap::new(),
                                 expansion_path: HashMap::new(),
+                                severed: std::collections::BTreeSet::new(),
                             },
                             src_schema: schema.clone(),
                             tgt_schema: schema,
@@ -11413,6 +11425,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema: schema.clone(),
                 tgt_schema: schema,
@@ -11521,6 +11534,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema,
                 tgt_schema,
@@ -11629,6 +11643,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema: schema.clone(),
                 tgt_schema: schema,
@@ -11723,6 +11738,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema: schema.clone(),
                 tgt_schema: schema,

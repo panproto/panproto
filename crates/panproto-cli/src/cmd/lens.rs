@@ -640,6 +640,22 @@ pub fn cmd_lens_inspect(chain_path: &Path, protocol_name: &str, verbose: bool) -
     Ok(())
 }
 
+/// The complement a file holds: that of a lens of one stage, or `{ "stages":
+/// [...] }` with the parts of a lens of several.
+fn load_complement(path: &Path) -> Result<Vec<lens::Complement>> {
+    let json: serde_json::Value = load_json(path)?;
+    let parts = match json.get("stages") {
+        Some(serde_json::Value::Array(parts)) => parts.clone(),
+        _ => vec![json],
+    };
+    parts
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .into_diagnostic()
+        .wrap_err("failed to parse complement data")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_lens_apply(
     lens_path: &Path,
@@ -686,8 +702,7 @@ pub fn cmd_lens_apply(
             );
         }
         compiled
-            .instantiate(&schema, &protocol)
-            .and_then(lens::LensPath::into_single)
+            .instantiate_staged(&schema, &protocol)
             .into_diagnostic()
             .wrap_err("failed to instantiate compiled lens artifact at schema")?
     } else if let Ok(chain) = serde_json::from_value::<lens::ProtolensChain>(lens_value.clone()) {
@@ -695,7 +710,7 @@ pub fn cmd_lens_apply(
             eprintln!("Parsed protolens chain with {} step(s)", chain.len());
         }
         chain
-            .instantiate(&schema, &protocol)
+            .instantiate_staged(&schema, &protocol)
             .into_diagnostic()
             .wrap_err("failed to instantiate protolens chain at schema")?
     } else {
@@ -715,7 +730,7 @@ pub fn cmd_lens_apply(
                 result.alignment_quality
             );
         }
-        result.lens
+        result.lens.into()
     };
 
     let data_json: serde_json::Value = load_json(data_path)?;
@@ -726,10 +741,11 @@ pub fn cmd_lens_apply(
             let instance = inst::parse_json(&schema, &protocol, root_vertex.as_str(), &data_json)
                 .into_diagnostic()
                 .wrap_err("failed to parse data as W-type instance")?;
-            let (view, _complement) = lens::get(&the_lens, &instance)
+            let (view, _complement) = the_lens
+                .get(&instance)
                 .into_diagnostic()
                 .wrap_err("lens get (forward) failed")?;
-            let output = inst::to_json(&the_lens.tgt_schema, &view)
+            let output = inst::to_json(the_lens.tgt_schema(), &view)
                 .into_diagnostic()
                 .wrap_err("failed to write the instance as JSON")?;
             let pretty = serde_json::to_string_pretty(&output)
@@ -738,22 +754,9 @@ pub fn cmd_lens_apply(
             println!("{pretty}");
         }
         "backward" => {
-            let complement: Option<lens::Complement> = match complement_path {
-                Some(cp) => {
-                    let comp_json: serde_json::Value = load_json(cp)?;
-                    Some(
-                        serde_json::from_value(comp_json)
-                            .into_diagnostic()
-                            .wrap_err("failed to parse complement data")?,
-                    )
-                }
-                None => None,
-            };
+            let complement = complement_path.map(load_complement).transpose()?;
 
-            let restored = put_json_view(&the_lens, &protocol, &data_json, complement.as_ref())?;
-            let output = inst::to_json(&the_lens.src_schema, &restored)
-                .into_diagnostic()
-                .wrap_err("failed to write the instance as JSON")?;
+            let output = put_json_view(&the_lens, &protocol, &data_json, complement.as_deref())?;
             let pretty = serde_json::to_string_pretty(&output)
                 .into_diagnostic()
                 .wrap_err("failed to serialize output")?;
@@ -924,8 +927,8 @@ pub fn cmd_lens_compose(
             .into_diagnostic()
             .wrap_err("failed to generate second lens")?;
 
-        let composed = lens::compose(&result_a.lens, &result_b.lens)
-            .and_then(lens::LensPath::into_single)
+        let composed = lens::StagedLens::from(result_a.lens)
+            .compose(&result_b.lens.into())
             .into_diagnostic()
             .wrap_err("failed to compose lenses")?;
 
@@ -945,8 +948,8 @@ pub fn cmd_lens_compose(
                 "first_steps": result_a.chain.steps.len(),
                 "second_steps": result_b.chain.steps.len(),
                 "total_steps": result_a.chain.steps.len() + result_b.chain.steps.len(),
-                "src_vertices": composed.src_schema.vertex_count(),
-                "tgt_vertices": composed.tgt_schema.vertex_count(),
+                "src_vertices": composed.src_schema().vertex_count(),
+                "tgt_vertices": composed.tgt_schema().vertex_count(),
             });
             let pretty = serde_json::to_string_pretty(&info)
                 .into_diagnostic()
@@ -966,8 +969,8 @@ pub fn cmd_lens_compose(
             );
             println!(
                 "  Result: {} vertices -> {} vertices",
-                composed.src_schema.vertex_count(),
-                composed.tgt_schema.vertex_count()
+                composed.src_schema().vertex_count(),
+                composed.tgt_schema().vertex_count()
             );
         }
     }

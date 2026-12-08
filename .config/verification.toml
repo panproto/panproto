@@ -13,6 +13,7 @@
 [[bucket]]
 name = "lens"
 packages = ["panproto-lens", "panproto-lens-dsl"]
+features = ["panproto-lens/fault-injection"]
 
 [[bucket]]
 name = "inst"
@@ -80,6 +81,17 @@ tests = [
     "protolens_transforms_agree_with_the_reference_exhaustively",
     "randomized_protolens_instance_differential",
     "randomized_protolens_schema_differential",
+]
+
+[[gate]]
+tier = "certificate"
+name = "drawn child-field programs"
+package = "panproto-lens"
+binary = "reference_child_fields"
+tests = [
+    "put_agrees_with_the_reference_on_drawn_programs_of_four_operations",
+    "put_agrees_with_the_reference_on_drawn_programs_of_five_operations",
+    "put_agrees_with_the_reference_on_more_drawn_programs_of_three_operations",
 ]
 
 [[gate]]

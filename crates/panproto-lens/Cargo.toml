@@ -22,6 +22,11 @@ smallvec = { workspace = true }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 
+[features]
+# Lets tests corrupt the candidate sources put proposes, to check that the
+# gate every route of put ends with is its last step.
+fault-injection = []
+
 [dev-dependencies]
 panproto-reference = { workspace = true }
 panproto-protocols = { workspace = true }

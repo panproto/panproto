@@ -1419,7 +1419,7 @@ fn restore_with_plan(
     let (functor, cells) = (boundary.table.as_ref()?, boundary.cells.as_ref()?);
     let (mut source, mut errors) = restore_rows(lens, view, complement, functor, cells);
     restore_view_pairs(view, complement, plan, functor, &mut source, &mut errors);
-    restore_dropped_pairs(complement, &mut source);
+    restore_dropped_pairs(complement, &mut source, &mut errors);
 
     let reference = source.clone();
     let mut baseline = BTreeMap::new();
@@ -1662,7 +1662,14 @@ fn pull_changed_row(
         for writer in &removed {
             node.extra_fields.remove(writer);
         }
-        propagate_field_differences(&mut node, &shown, &trace.operations, Some(&trace.fields));
+        // A row's columns are cells, held by no child.
+        let no_children = BTreeSet::new();
+        propagate_field_differences(
+            &mut node,
+            &shown,
+            &trace.operations,
+            Some((&trace.fields, &no_children)),
+        );
         *row = node.extra_fields;
         row.retain(|key, _| columns.contains_key(key));
     }
@@ -1761,14 +1768,33 @@ fn restore_view_pairs(
     }
 }
 
-fn restore_dropped_pairs(complement: &TableComplement, source: &mut FInstance) {
+fn restore_dropped_pairs(
+    complement: &TableComplement,
+    source: &mut FInstance,
+    errors: &mut Vec<PutDomainError>,
+) {
     for (edge, pairs) in &complement.dropped_fk_pairs {
         for &(src, tgt) in pairs {
-            if source.table_of(src) == Some(&edge.src)
-                && source.table_of(tgt) == Some(&edge.tgt)
-                && !source.contains_pair(edge, src, tgt)
+            let (Some(src_table), Some(tgt_table)) = (source.table_of(src), source.table_of(tgt))
+            else {
+                // Deleting either endpoint removes its pairs.
+                continue;
+            };
+            if src_table == &edge.src && tgt_table == &edge.tgt {
+                if !source.contains_pair(edge, src, tgt) {
+                    let _ = source.insert_foreign_key(edge.clone(), src, tgt);
+                }
+                continue;
+            }
+            for (row, found, expected) in [(src, src_table, &edge.src), (tgt, tgt_table, &edge.tgt)]
             {
-                let _ = source.insert_foreign_key(edge.clone(), src, tgt);
+                if found != expected {
+                    errors.push(PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Row(row),
+                        edge: edge.clone(),
+                        found: found.clone(),
+                    });
+                }
             }
         }
     }
@@ -1921,6 +1947,7 @@ fn table_transform_trace(
         operations,
         fields: node.extra_fields,
         value: node.value,
+        ..TransformTrace::default()
     })
 }
 

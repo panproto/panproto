@@ -720,6 +720,14 @@ fn put_domain_reason(error: &PutDomainError) -> String {
         PutDomainError::KeyRefused { table, key, reason } => {
             format!("KeyRefused {table} {key} {}", key_refusal_reason(reason))
         }
+        PutDomainError::ResidueEndpointMoved { elem, edge, found } => format!(
+            "ResidueEndpointMoved {} {} {} {} {:?} {found}",
+            view_ref(elem),
+            edge.src,
+            edge.tgt,
+            edge.kind,
+            edge.name.as_deref()
+        ),
         PutDomainError::PlanCompilation { detail } => {
             format!("PlanCompilation {detail}")
         }
@@ -815,6 +823,14 @@ fn ref_put_domain_reason_with(
                 ref_key_refusal_reason(reason)
             )
         }
+        R::ResidueEndpointMoved { elem, edge, found } => format!(
+            "ResidueEndpointMoved {} {} {} {} {:?} {found}",
+            elem_reason(elem),
+            edge.src,
+            edge.tgt,
+            edge.kind,
+            edge.name.as_deref()
+        ),
     }
 }
 
@@ -3994,6 +4010,49 @@ fn table_put_refusals_are_typed_and_complete() {
     for case in TablePutRefusalCase::ALL {
         assert_table_put_refusal_case(case);
     }
+}
+
+#[test]
+fn table_put_agrees_on_the_moved_endpoint_of_a_dropped_pair() {
+    let target = RefSchema {
+        vertices: ["a", "b", "c"]
+            .into_iter()
+            .map(|name| (name.to_owned(), TABLE_FIXTURE_TABLE_KIND.to_owned()))
+            .collect(),
+        ..RefSchema::default()
+    };
+    let edge = RefSEdge::new("a", "b", "foreign-key", Some("ab"));
+    let mut source_schema = target.clone();
+    source_schema.edges.insert(edge.clone());
+    let migration = reference_carrier_migration(&target);
+    let pair = TablePair::new(
+        source_schema,
+        target,
+        migration,
+        TABLE_FIXTURE_VALUE_KIND,
+        ScalarKind::Any,
+    );
+    let source = RefTable {
+        rows: [(0, "a"), (1, "b")]
+            .into_iter()
+            .map(|(id, name)| (id, (name.to_owned(), BTreeMap::new())))
+            .collect(),
+        pairs: [(edge, 0, 1)].into(),
+    };
+    let mut view = reference_table_get(&pair, &source).unwrap().0;
+    view.rows.get_mut(&1).unwrap().0 = "c".to_owned();
+    let expected_reason = "ResidueEndpointMoved Row(1) a b foreign-key Some(\"ab\") c";
+    let expected = TablePutOutcome {
+        put: Err(Reason::PutDomain(expected_reason.to_owned())),
+        domain: Err(vec![expected_reason.to_owned()]),
+    };
+    assert_eq!(production_table_put(&pair, &source, &view), expected);
+    assert_eq!(reference_table_put(&pair, &source, &view), expected);
+
+    view.rows.remove(&0);
+    let production = production_table_put(&pair, &source, &view);
+    assert_eq!(reference_table_put(&pair, &source, &view), production);
+    assert_eq!(production.domain, Ok(()));
 }
 
 #[test]
@@ -12541,6 +12600,7 @@ fn assert_false_precondition_protolens_refusal() {
                 TheoryConstraint::Unconstrained,
             ),
             complement_constructor: ComplementConstructor::Empty,
+            composition: panproto_lens::Composition::Step,
         };
         let empty_schema = Schema::default();
         let expected_reasons = vec![
@@ -12631,7 +12691,17 @@ fn assert_overlong_protolens_expansion_refusal() {
             transform: TheoryTransform::Identity,
         },
         target: protolens_add_enrichment("l19-overlong-expansion", TheoryConstraint::Unconstrained),
-        complement_constructor: ComplementConstructor::Empty,
+        // The step nests the data of the edge it drops along the path it adds.
+        complement_constructor: ComplementConstructor::DroppedEdge {
+            src: "a".into(),
+            tgt: "b".into(),
+            edge_name: Some("ab".into()),
+            edge_kind: "source".into(),
+            through: (0..L19_OVERLONG_EXPANSION_INTERMEDIATES)
+                .map(|index| format!("m{index}").into())
+                .collect(),
+        },
+        composition: panproto_lens::Composition::Step,
     };
     let production_error = panproto_lens::graph_protolens::apply(
         &overlong,
@@ -12895,6 +12965,7 @@ fn assert_malformed_fan_protolens_application_refusal() {
         source: identity_endofunctor(),
         target: identity_endofunctor(),
         complement_constructor: ComplementConstructor::Empty,
+        composition: panproto_lens::Composition::Step,
     };
     let production_error = panproto_lens::graph_protolens::apply(
         &production,
@@ -20925,4 +20996,298 @@ proptest! {
 #[test]
 fn a_structural_tree_put_refuses_a_view_whose_restored_tree_get_refuses() {
     replayed_trees::a_structural_lens_is_checked();
+}
+
+// ---------------------------------------------------------------------------
+// Residue at a view node whose anchor the view changed
+// ---------------------------------------------------------------------------
+
+/// A lens that drops `b` with its edges, or every edge, from a schema whose
+/// edges start and end at `b`.
+fn reanchor_pairs() -> Vec<Pair> {
+    use panproto_reference::enumerate::lenses::bounded_lens_schema;
+    type Target<'t> = (&'t [&'t str], &'t [(&'t str, &'t str)]);
+    let source_edges: &[&[(&str, &str)]] = &[
+        &[("a", "b")],
+        &[("a", "b"), ("b", "c")],
+        &[("a", "b"), ("b", "c"), ("c", "b")],
+        &[("a", "b"), ("b", "c"), ("a", "c")],
+        &[("a", "a"), ("a", "b"), ("a", "c"), ("c", "b"), ("c", "c")],
+    ];
+    let targets: &[Target<'_>] = &[
+        (&["a", "c"], &[]),
+        (&["a", "c"], &[("a", "c")]),
+        (&["a", "c"], &[("a", "a"), ("a", "c"), ("c", "c")]),
+        (&["a", "b", "c"], &[]),
+        (&["a", "b", "c"], &[("a", "c")]),
+    ];
+    let mut out = Vec::new();
+    for edges in source_edges {
+        for (vertices, kept) in targets {
+            if !kept.iter().all(|edge| edges.contains(edge)) {
+                continue;
+            }
+            let src = bounded_lens_schema(&["a", "b", "c"], edges);
+            let tgt = bounded_lens_schema(vertices, kept);
+            let migration = reference_carrier_migration(&tgt);
+            out.push(Pair::new(src, tgt, migration));
+        }
+    }
+    out
+}
+
+/// Every graph over `schema` with at most three nodes and at most two edges,
+/// each edge between nodes of its endpoints.
+fn coherent_graphs(schema: &RefSchema) -> Vec<RefGraph> {
+    let anchors: Vec<&String> = schema.vertices.keys().collect();
+    let mut out = Vec::new();
+    for count in 1..=3_u32 {
+        for code in 0..anchors.len().pow(count) {
+            let nodes: BTreeMap<u32, RefNode> = (0..count)
+                .map(|id| {
+                    let anchor = anchors[code / anchors.len().pow(id) % anchors.len()];
+                    (id, RefNode::new(id, anchor))
+                })
+                .collect();
+            let mut candidates = Vec::new();
+            for label in &schema.edges {
+                for (src, from) in &nodes {
+                    for (tgt, to) in &nodes {
+                        if from.anchor == label.src && to.anchor == label.tgt {
+                            candidates.push(RefGEdge {
+                                src: *src,
+                                tgt: *tgt,
+                                label: label.clone(),
+                                position: None,
+                            });
+                        }
+                    }
+                }
+            }
+            for mask in 0_u32..1 << candidates.len() {
+                if mask.count_ones() > 2 {
+                    continue;
+                }
+                let edges = (0_u32..)
+                    .zip(
+                        candidates
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| mask >> i & 1 == 1)
+                            .map(|(_, edge)| edge.clone()),
+                    )
+                    .collect();
+                out.push(RefGraph {
+                    nodes: nodes.clone(),
+                    edges,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Every tree over `schema` with at most five nodes, the parent of each node of
+/// a smaller id, each arc between nodes of its endpoints.
+fn coherent_trees(schema: &RefSchema) -> Vec<RefTree> {
+    let mut out: Vec<RefTree> = schema
+        .vertices
+        .keys()
+        .map(|anchor| RefTree {
+            nodes: BTreeMap::from([(0, RefNode::new(0, anchor))]),
+            arcs: Vec::new(),
+            fans: Vec::new(),
+            root: 0,
+        })
+        .collect();
+    let mut smaller = out.clone();
+    for id in 1..5 {
+        let mut larger = Vec::new();
+        for tree in &smaller {
+            for (parent, from) in &tree.nodes {
+                for label in schema.edges.iter().filter(|e| e.src == from.anchor) {
+                    let mut tree = tree.clone();
+                    tree.nodes.insert(id, RefNode::new(id, &label.tgt));
+                    tree.arcs.push((*parent, id, label.clone()));
+                    larger.push(tree);
+                }
+            }
+        }
+        out.extend(larger.iter().cloned());
+        smaller = larger;
+    }
+    out
+}
+
+/// Every view that differs from `nodes` in the anchors of nodes alone.
+fn reanchored(nodes: &BTreeMap<u32, RefNode>, anchors: &[String]) -> Vec<BTreeMap<u32, RefNode>> {
+    let ids: Vec<u32> = nodes.keys().copied().collect();
+    (0..anchors.len().pow(u32::try_from(ids.len()).unwrap()))
+        .map(|mut code| {
+            let mut out = nodes.clone();
+            for id in &ids {
+                out.get_mut(id)
+                    .unwrap()
+                    .anchor
+                    .clone_from(&anchors[code % anchors.len()]);
+                code /= anchors.len();
+            }
+            out
+        })
+        .collect()
+}
+
+/// Whether every schema edge of `graph` joins nodes of its endpoints.
+fn coherent(schema: &RefSchema, graph: &RefGraph) -> bool {
+    graph.edges.values().all(|edge| {
+        !schema.edges.contains(&edge.label)
+            || (graph.nodes[&edge.src].anchor == edge.label.src
+                && graph.nodes[&edge.tgt].anchor == edge.label.tgt)
+    })
+}
+
+/// Put restores no dropped edge at a node of another anchor: over every small
+/// source and every assignment of anchors to the nodes of its view, production
+/// and the reference give the same report, the report names a moved endpoint
+/// exactly when restoring the dropped edges would give an incoherent graph,
+/// and every source put returns is coherent.
+#[test]
+fn graph_put_restores_no_dropped_edge_at_a_moved_endpoint() {
+    let (mut views, mut moved, mut accepted) = (0_u32, 0_u32, 0_u32);
+    for pair in reanchor_pairs() {
+        let anchors: Vec<String> = pair.tgt.vertices.keys().cloned().collect();
+        for source in coherent_graphs(&pair.src) {
+            let Ok((view, complement)) = reference_get(&pair, &source) else {
+                continue;
+            };
+            for nodes in reanchored(&view.nodes, &anchors) {
+                let mut edited = view.clone();
+                edited.nodes = nodes;
+                let reference = reference_strict_put(&pair, &source, &edited).unwrap();
+                let production = production_put(&pair, &source, &edited).unwrap();
+                assert_eq!(production, reference, "{source:?}\n{edited:?}");
+                views += 1;
+
+                // The nodes of the source with the anchors of the view, and
+                // the dropped edges between them.
+                let mut restored = RefGraph {
+                    nodes: complement.dropped_nodes.clone(),
+                    edges: complement.dropped_edges.clone(),
+                };
+                restored.nodes.extend(edited.nodes.clone());
+                let names_one = reference.domain.as_ref().is_err_and(|report| {
+                    report.iter().any(|r| r.starts_with("ResidueEndpointMoved"))
+                });
+                assert_eq!(
+                    names_one,
+                    !coherent(&pair.src, &restored),
+                    "{source:?}\n{edited:?}\n{:?}",
+                    reference.domain
+                );
+                if names_one {
+                    moved += 1;
+                }
+                if let Ok(put) = &reference.put {
+                    accepted += 1;
+                    assert!(coherent(&pair.src, put), "{source:?}\n{edited:?}\n{put:?}");
+                }
+            }
+        }
+    }
+    println!("{views} graph views, {moved} with a moved endpoint, {accepted} accepted");
+    assert!(moved > 1000 && accepted > 1000, "{moved} {accepted}");
+}
+
+/// [`graph_put_restores_no_dropped_edge_at_a_moved_endpoint`] for trees.
+#[test]
+fn tree_put_restores_no_dropped_arc_at_a_moved_endpoint() {
+    let (mut views, mut moved, mut accepted) = (0_u32, 0_u32, 0_u32);
+    for pair in reanchor_pairs() {
+        let anchors: Vec<String> = pair.tgt.vertices.keys().cloned().collect();
+        for source in coherent_trees(&pair.src) {
+            let Ok((view, _)) = panproto_lens::get(&pair.production, &prod_tree(&source)) else {
+                continue;
+            };
+            let view = ref_tree(&view);
+            for nodes in reanchored(&view.nodes, &anchors) {
+                let mut edited = view.clone();
+                edited.nodes = nodes;
+                let Some(production) = production_tree_put(&pair, &source, &edited) else {
+                    continue;
+                };
+                let Some(reference) = reference_tree_put(&pair, &source, &edited) else {
+                    continue;
+                };
+                assert_eq!(production, reference, "{source:?}\n{edited:?}");
+                views += 1;
+                if reference.domain.as_ref().is_err_and(|report| {
+                    report.iter().any(|r| r.starts_with("ResidueEndpointMoved"))
+                }) {
+                    moved += 1;
+                }
+                if let Ok(put) = &reference.put {
+                    accepted += 1;
+                    let graph = RefGraph {
+                        nodes: put.nodes.clone(),
+                        edges: (0_u32..)
+                            .zip(&put.arcs)
+                            .map(|(id, (src, tgt, label))| {
+                                (
+                                    id,
+                                    RefGEdge {
+                                        src: *src,
+                                        tgt: *tgt,
+                                        label: label.clone(),
+                                        position: None,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    };
+                    assert!(
+                        coherent(&pair.src, &graph),
+                        "{source:?}\n{edited:?}\n{put:?}"
+                    );
+                }
+            }
+        }
+    }
+    println!("{views} tree views, {moved} with a moved endpoint, {accepted} accepted");
+    assert!(moved > 100 && accepted > 100, "{moved} {accepted}");
+}
+
+/// Graph put agrees with the reference on every view of the identity lens
+/// on a hyper-edge schema, among them a view that re-anchors a member of a
+/// hyper-edge and keeps the labels of the edges into it, which name its old
+/// anchor: put relabels those edges from their endpoints' anchors, and get
+/// shows the source it returns with the relabelled edges.
+#[test]
+fn graph_put_agrees_with_the_reference_where_a_hyper_edge_member_is_reanchored() {
+    let stages = bounded_lens_stages();
+    let pairs: Vec<Pair> = stages.iter().map(Pair::from_stage).collect();
+    let stage = stages
+        .iter()
+        .position(|stage| stage.name == "Id_h")
+        .expect("the hyper-edge identity stage");
+    let (mut puts, mut disagreements) = (0_usize, Vec::new());
+    for source in bounded_lens_sources(&stages[stage]) {
+        for case in bounded_lens_graph_unit_cases(&pairs, &stages, stage, &source) {
+            let GraphCase::Put(_, source, view) = case else {
+                continue;
+            };
+            puts += 1;
+            let production = production_put(&pairs[stage], source, &view);
+            let reference = reference_put(&pairs[stage], source, &view);
+            if production != reference {
+                disagreements.push(format!("{view:?}: {production:?} against {reference:?}"));
+            }
+        }
+    }
+    assert_eq!(
+        disagreements.first(),
+        None,
+        "{} disagreements",
+        disagreements.len()
+    );
+    assert_eq!(puts, 2657);
 }

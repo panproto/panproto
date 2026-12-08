@@ -32,7 +32,7 @@ panproto-lens-dsl = { workspace = true }
 panproto-check = { workspace = true }
 panproto-project = { workspace = true }
 panproto-vcs = { workspace = true }
-panproto-core = { workspace = true }
+panproto-core = { workspace = true, features = ["fault-injection"] }
 panproto-expr = { workspace = true }
 panproto-expr-parser = { workspace = true }
 serde = { workspace = true }

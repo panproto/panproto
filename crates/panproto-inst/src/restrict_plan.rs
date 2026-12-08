@@ -36,8 +36,8 @@ use crate::value::coerce::coerce_value;
 use crate::value::{Value, ValueSite};
 use crate::view_ref::SynthKey;
 use crate::wtype::{
-    CompiledMigration, FieldTransform, KeyTrack, TransformContext, apply_transforms_tracked,
-    check_expansion, direct_source_edge_image,
+    CompiledMigration, FieldTransform, KeyTrack, TransformContext, TransformTrace,
+    apply_transforms_observed, apply_transforms_tracked, check_expansion, direct_source_edge_image,
 };
 
 /// An element of the source schema on which the survival rule of the
@@ -100,7 +100,9 @@ pub struct EdgeImage {
 impl EdgeImage {
     /// Compile the image of every source schema edge.
     ///
-    /// An edge with an endpoint vertex that does not survive (its image
+    /// A severed edge is [`EdgeFate::Drop`], and it is not one of the source
+    /// edges between its endpoints for the rules below. An edge with an
+    /// endpoint vertex that does not survive (its image
     /// under the vertex map is no surviving vertex) is [`EdgeFate::Drop`].
     /// Otherwise, with `a'` and `b'` the images of its endpoints, the fate
     /// is the tree's decision for a direct arc: the edge's direct image
@@ -141,7 +143,10 @@ impl EdgeImage {
         migration: &CompiledMigration,
         edge: &Edge,
     ) -> Result<EdgeFate, RestrictError> {
-        if !survives(migration, &edge.src) || !survives(migration, &edge.tgt) {
+        if migration.severed.contains(edge)
+            || !survives(migration, &edge.src)
+            || !survives(migration, &edge.tgt)
+        {
             return Ok(EdgeFate::Drop);
         }
         let a = remap(migration, &edge.src);
@@ -267,6 +272,8 @@ pub struct RestrictPlan {
     tgt: Schema,
     /// The migration.
     migration: CompiledMigration,
+    /// The value transforms of each source anchor that has any.
+    programs: HashMap<Name, Vec<FieldTransform>>,
 }
 
 impl RestrictPlan {
@@ -278,6 +285,9 @@ impl RestrictPlan {
     /// [`RestrictError::TargetDeclarations`] when a schema's key and
     /// reference declarations are ill formed
     /// ([`panproto_schema::validate_declarations`]);
+    /// [`RestrictError::UndeclaredSeveredEdge`] or
+    /// [`RestrictError::SeveredEdgeHasImage`] for the least severed edge that
+    /// is not a source edge or has an explicit image;
     /// [`RestrictError::IncoherentEdgeImage`] from [`EdgeImage::compile`];
     /// then [`RestrictError::IncoherentPairImage`] from
     /// [`ContractionPlan::compile`]; then
@@ -300,6 +310,7 @@ impl RestrictPlan {
     ) -> Result<Self, RestrictError> {
         panproto_schema::validate_declarations(src).map_err(RestrictError::SourceDeclarations)?;
         panproto_schema::validate_declarations(tgt).map_err(RestrictError::TargetDeclarations)?;
+        check_severed(src, migration)?;
         let plan = Self {
             src_schema: schema_digest(src),
             tgt_schema: schema_digest(tgt),
@@ -308,6 +319,12 @@ impl RestrictPlan {
             boundary: None,
             src: src.clone(),
             tgt: tgt.clone(),
+            programs: migration
+                .field_transforms
+                .keys()
+                .chain(migration.op_term_assignments.keys())
+                .map(|anchor| (anchor.clone(), migration.value_transforms(anchor)))
+                .collect(),
             migration: migration.clone(),
         };
         validate_transform_outputs(tgt, migration, protocol)?;
@@ -514,9 +531,10 @@ impl RestrictPlan {
     }
 
     /// Whether the plan sends every tree to a tree the graph engine also
-    /// gives: false iff some source schema edge between two surviving
-    /// vertices has [`EdgeFate::Drop`], where the tree engine drops the
-    /// arc's subtree but the graph engine drops the edge alone.
+    /// gives: false iff some source schema edge is severed, or some source
+    /// schema edge between two surviving vertices has [`EdgeFate::Drop`],
+    /// where the tree engine drops the arc's subtree but the graph engine
+    /// drops the edge alone.
     ///
     /// Contraction does not decide it: on a tree the walk through dropped
     /// nodes into a surviving node is unique, so tree ancestor contraction
@@ -528,11 +546,18 @@ impl RestrictPlan {
     /// differs from the graph engine's view of the tree's graph form.
     #[must_use]
     pub fn preserves_tree_shape(&self) -> bool {
-        !self.edge_image.fates.iter().any(|(edge, fate)| {
-            matches!(fate, EdgeFate::Drop)
-                && self.anchor_survives(&edge.src)
-                && self.anchor_survives(&edge.tgt)
-        })
+        self.migration.severed.is_empty()
+            && !self.edge_image.fates.iter().any(|(edge, fate)| {
+                matches!(fate, EdgeFate::Drop)
+                    && self.anchor_survives(&edge.src)
+                    && self.anchor_survives(&edge.tgt)
+            })
+    }
+
+    /// Whether the migration severs the source edge `edge`.
+    #[must_use]
+    pub fn severs(&self, edge: &Edge) -> bool {
+        self.migration.severed.contains(edge)
     }
 
     /// The cell layer, when the plan has one.
@@ -546,6 +571,24 @@ impl RestrictPlan {
     pub(crate) fn table_functor(&self) -> Option<&EntityFunctor> {
         self.boundary.as_ref().and_then(|b| b.table.as_ref())
     }
+}
+
+/// Every severed edge is a source edge with no explicit image.
+fn check_severed(src: &Schema, migration: &CompiledMigration) -> Result<(), RestrictError> {
+    for edge in &migration.severed {
+        if !src.edges.contains_key(edge) {
+            return Err(RestrictError::UndeclaredSeveredEdge {
+                edge: Box::new(edge.clone()),
+            });
+        }
+        if let Some(image) = migration.edge_remap.get(edge) {
+            return Err(RestrictError::SeveredEdgeHasImage {
+                edge: Box::new(edge.clone()),
+                image: Box::new(image.clone()),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Check every possible top-level write, in source-anchor and transform
@@ -807,13 +850,19 @@ impl RestrictPlan {
         survives(&self.migration, anchor)
     }
 
+    /// The value transforms of the elements anchored at `anchor`, the
+    /// migration's [`value_transforms`](CompiledMigration::value_transforms).
+    #[must_use]
+    pub fn program(&self, anchor: &Name) -> &[FieldTransform] {
+        self.programs.get(anchor).map_or(&[], Vec::as_slice)
+    }
+
     /// Every name the survival predicate and the value transforms of
     /// `anchor` read.
     pub(crate) fn demand(&self, anchor: &Name) -> crate::wtype::Demand {
-        let mut names: BTreeSet<String> =
-            crate::wtype::referenced_names(&self.migration.value_transforms(anchor))
-                .into_iter()
-                .collect();
+        let mut names: BTreeSet<String> = crate::wtype::referenced_names(self.program(anchor))
+            .into_iter()
+            .collect();
         if let Some(predicate) = self.migration.conditional_survival.get(anchor) {
             names.extend(
                 panproto_expr::free_vars(predicate)
@@ -875,36 +924,67 @@ impl RestrictPlan {
     /// key (an identity read, say) is not coerced: it carries the source
     /// cell unchanged, as it would under no transform.
     ///
-    /// Returns the keys an `ApplyExpr` rewrote from the value of the child
-    /// the key names, the element having no field of that name: the result
-    /// is left in `node.extra_fields` and the attribute lives on the child,
-    /// so a tree engine moves it back there.
-    ///
     /// # Errors
     ///
     /// The errors of the transforms ([`apply_field_transforms`]), and
     /// [`RestrictError::ValueFidelity`] for the least written key whose
     /// value the column cannot hold exactly.
+    ///
+    /// [`apply_field_transforms`]: crate::wtype::apply_field_transforms
     pub(crate) fn transform(
         &self,
         node: &mut Node,
         source_anchor: &Name,
         ctx: &TransformContext<'_>,
         cells: bool,
-    ) -> Result<BTreeSet<String>, RestrictError> {
-        let transforms = self.migration.value_transforms(source_anchor);
+    ) -> Result<(), RestrictError> {
+        self.transform_tracked(
+            node,
+            source_anchor,
+            ctx,
+            cells,
+            &mut KeyTrack::default(),
+            None,
+        )
+    }
+
+    /// [`Self::transform`], recording in `track` what the transforms did to
+    /// the element's keys. The result of an `ApplyExpr` that read the child
+    /// its key names is left in `node.extra_fields`; the attribute lives on
+    /// the child, so a tree engine moves it back there. `ran`, when given,
+    /// records the operations that executed and the fields they left before
+    /// the coercion.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::transform`].
+    pub(crate) fn transform_tracked<'p>(
+        &'p self,
+        node: &mut Node,
+        source_anchor: &Name,
+        ctx: &TransformContext<'_>,
+        cells: bool,
+        track: &mut KeyTrack<'p>,
+        ran: Option<&mut TransformTrace>,
+    ) -> Result<(), RestrictError> {
+        let transforms = self.program(source_anchor);
         let layer = self.cells();
         let fates = layer
             .filter(|_| cells)
             .and_then(|layer| layer.fates.get(source_anchor));
         if transforms.is_empty() && fates.is_none() {
             // Nothing moves, writes or drops a key, so nothing is coerced.
-            return Ok(BTreeSet::new());
+            return Ok(());
         }
-        let mut track = KeyTrack::default();
         if !transforms.is_empty() {
             let before = layer.map(|_| node.extra_fields.clone());
-            apply_transforms_tracked(node, &transforms, ctx, &mut track)?;
+            if let Some(ran) = ran {
+                let operations = &mut ran.operations;
+                apply_transforms_observed(node, transforms, ctx, track, Some(operations))?;
+                ran.fields = Some(node.extra_fields.clone());
+            } else {
+                apply_transforms_tracked(node, transforms, ctx, track)?;
+            }
             if let Some(before) = before {
                 track
                     .written
@@ -915,19 +995,19 @@ impl RestrictPlan {
             }
         }
         let Some(layer) = layer else {
-            return Ok(track.on_child);
+            return Ok(());
         };
         if let Some(fates) = fates {
             let transformed =
                 (!transforms.is_empty()).then(|| (node.extra_fields.clone(), track.clone()));
-            apply_cell_fates(&mut node.extra_fields, fates, &mut track);
+            apply_cell_fates(&mut node.extra_fields, fates, track);
             if let Some((transformed, mut before)) = transformed {
                 overwrite_with_outputs(
                     &mut node.extra_fields,
                     &transformed,
-                    &transforms,
+                    transforms,
                     &mut before,
-                    &mut track,
+                    track,
                 );
             }
         }
@@ -946,7 +1026,7 @@ impl RestrictPlan {
                 })?;
             node.extra_fields.insert(key, coerced);
         }
-        Ok(track.on_child)
+        Ok(())
     }
 
     /// The value vertex of `column` of the target table `table`.
@@ -980,7 +1060,11 @@ impl RestrictPlan {
 /// column is read from the cells as they were, so a rename onto a column
 /// that is itself renamed or dropped moves the right value. A renamed value
 /// carries whether a transform wrote it.
-fn apply_cell_fates(fields: &mut HashMap<String, Value>, fates: &[CellFate], track: &mut KeyTrack) {
+fn apply_cell_fates(
+    fields: &mut HashMap<String, Value>,
+    fates: &[CellFate],
+    track: &mut KeyTrack<'_>,
+) {
     let mut moved = Vec::new();
     for fate in fates {
         match fate {
@@ -1011,8 +1095,8 @@ fn overwrite_with_outputs(
     fields: &mut HashMap<String, Value>,
     transformed: &HashMap<String, Value>,
     transforms: &[FieldTransform],
-    before: &mut KeyTrack,
-    track: &mut KeyTrack,
+    before: &mut KeyTrack<'_>,
+    track: &mut KeyTrack<'_>,
 ) {
     let mut outputs = Vec::new();
     for transform in transforms {
@@ -1105,6 +1189,8 @@ impl RestrictError {
             Self::TargetDeclarations(_) => 39,
             Self::UndeclaredTransformField { .. } => 40,
             Self::MultipleArcsOnSingleValuedEdge { .. } => 41,
+            Self::UndeclaredSeveredEdge { .. } => 42,
+            Self::SeveredEdgeHasImage { .. } => 43,
         }
     }
 

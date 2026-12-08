@@ -311,6 +311,7 @@ fn restrict_functor_contravariance() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Migration second: S2 -> S3 (keeps root)
@@ -325,6 +326,7 @@ fn restrict_functor_contravariance() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Composed migration: S1 -> S3 (keeps root only)
@@ -339,6 +341,7 @@ fn restrict_functor_contravariance() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Build instance conforming to S1.
@@ -417,6 +420,7 @@ fn migration_compose_identity_roundtrip() -> Result<(), Box<dyn std::error::Erro
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Build instance.
@@ -514,6 +518,7 @@ mod property {
                         conditional_survival: HashMap::new(),
                         op_term_assignments: HashMap::new(),
                         expansion_path: HashMap::new(),
+                        severed: std::collections::BTreeSet::new(),
                     };
 
                     (schema, instance, id_mig)
@@ -583,6 +588,7 @@ mod property {
                         conditional_survival: HashMap::new(),
                         op_term_assignments: HashMap::new(),
                         expansion_path: HashMap::new(),
+                        severed: std::collections::BTreeSet::new(),
                     };
 
                     // Migration S2 -> S3
@@ -597,6 +603,7 @@ mod property {
                         conditional_survival: HashMap::new(),
                         op_term_assignments: HashMap::new(),
                         expansion_path: HashMap::new(),
+                        severed: std::collections::BTreeSet::new(),
                     };
 
                     // Composed migration S1 -> S3
@@ -611,6 +618,7 @@ mod property {
                         conditional_survival: HashMap::new(),
                         op_term_assignments: HashMap::new(),
                         expansion_path: HashMap::new(),
+                        severed: std::collections::BTreeSet::new(),
                     };
 
                     // Instance conforming to S1.
@@ -848,6 +856,7 @@ fn sigma_delta_unit_wtype() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Build instance of S1.
@@ -885,6 +894,7 @@ fn sigma_delta_unit_wtype() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
     let restricted = wtype_restrict(&extended, &s2, &s1, &reverse_mig, protocols(&protocol))?;
 
@@ -947,6 +957,7 @@ fn functor_identity_restrict() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let protocol = test_protocol();

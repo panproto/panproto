@@ -11,8 +11,8 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 
 use panproto_core::gat::Name;
-use panproto_core::inst::{BoundaryProtocols, FieldTransform, RestrictPlan};
-use panproto_core::lens::{self, AutoLensConfig, Complement, Lens, LensPath, Stringency};
+use panproto_core::inst::FieldTransform;
+use panproto_core::lens::{self, AutoLensConfig, Complement, Lens, StagedLens, Stringency};
 
 /// Parse a Python-side stringency string into the engine [`Stringency`].
 ///
@@ -49,77 +49,39 @@ pub enum SerializedPutError {
     Lens(String),
 }
 
-/// The vertex the view `get` returned is rooted at, as `complement`
-/// records it.
-fn recorded_view_root(complement: &Complement) -> Option<&Name> {
-    complement
-        .view_positions
-        .values()
-        .find_map(|position| match position {
-            panproto_core::inst::ViewPosition::Root { anchor } => Some(anchor),
-            panproto_core::inst::ViewPosition::Child { .. } => None,
-        })
-}
-
-/// `view` with each node given the id `get` gave the node at its position,
-/// then with every computed field `to_json` wrote as a child moved back
-/// among its node's fields: the view a serialized reader returns, made the
-/// view `put` reads.
-fn align_and_fold(
-    the_lens: &Lens,
-    view: &panproto_core::inst::WInstance,
-    complement: &Complement,
-) -> Result<panproto_core::inst::WInstance, SerializedPutError> {
-    let aligned = lens::align_view_to_complement(the_lens, view, complement)
-        .map_err(|e| SerializedPutError::Lens(format!("align_view failed: {e}")))?;
-    Ok(lens::fold_computed_children_into_fields(
-        the_lens, &aligned, complement,
-    ))
-}
-
 /// Put a JSON view back through `the_lens`, returning the restored source
-/// as JSON.
-///
-/// The view is read under the lens's target schema, rooted at the vertex
-/// `complement` records for the root of the view `get` returned; aligned
-/// to `complement`; its computed fields folded; and put.
+/// as JSON: [`StagedLens::put_serialized`], reading each schema of the lens
+/// under the protocol it names.
 pub fn put_json_view(
-    the_lens: &Lens,
+    the_lens: &StagedLens,
     view_json: &str,
-    complement: &Complement,
+    complement: &[Complement],
 ) -> Result<String, SerializedPutError> {
     let json: serde_json::Value = serde_json::from_str(view_json)
         .map_err(|e| SerializedPutError::Read(format!("invalid JSON: {e}")))?;
-    let root = recorded_view_root(complement).ok_or_else(|| {
-        SerializedPutError::Lens(format!(
-            "put_json failed: {}",
-            lens::ViewAlignmentError::PositionsNotRecorded
-        ))
-    })?;
-    let parsed = panproto_core::inst::parse_json(
-        &the_lens.tgt_schema,
-        &crate::protocols::protocol_for_schema(&the_lens.tgt_schema),
-        root,
-        &json,
-    )
-    .map_err(|e| SerializedPutError::Read(format!("parse failed: {e}")))?;
-    let view = align_and_fold(the_lens, &parsed, complement)?;
-    let restored = lens::put(the_lens, &view, complement)
-        .map_err(|e| SerializedPutError::Lens(format!("put failed: {e}")))?;
-    let restored_json = panproto_core::inst::to_json(&the_lens.src_schema, &restored)
-        .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))?;
-    serde_json::to_string(&restored_json)
+    let restored = the_lens
+        .put_serialized(&crate::protocols::protocol_for_schema, &json, complement)
+        .map_err(|e| match e {
+            lens::gate::SerializedPutError::Read(detail) => SerializedPutError::Read(detail),
+            lens::gate::SerializedPutError::Lens(error) => {
+                SerializedPutError::Lens(format!("put failed: {error}"))
+            }
+            other => SerializedPutError::Read(other.to_string()),
+        })?;
+    serde_json::to_string(&restored)
         .map_err(|e| SerializedPutError::Read(format!("to_json failed: {e}")))
 }
 
-/// [`align_and_fold`] for a Python view instance.
+/// [`StagedLens::align_view`] for a Python view instance.
 pub fn align_view(
-    the_lens: &Lens,
+    the_lens: &StagedLens,
     view: &PyInstance,
-    complement: &Complement,
+    complement: &[Complement],
 ) -> Result<PyInstance, SerializedPutError> {
     Ok(PyInstance {
-        inner: align_and_fold(the_lens, &view.inner, complement)?,
+        inner: the_lens
+            .align_view(&view.inner, complement)
+            .map_err(|e| SerializedPutError::Lens(format!("align_view failed: {e}")))?,
         schema: Arc::clone(&view.schema),
     })
 }
@@ -141,10 +103,44 @@ impl SerializedPutError {
 /// through the lens (producing a view and complement), and ``put``
 /// reconstructs the original from a modified view and the complement.
 ///
-/// ``Lens`` is not ``Clone`` in Rust; it is wrapped in ``Arc`` here.
+/// A lens has one or more stages, each with its own migration. ``get`` runs
+/// them in order, and ``put`` runs them back against the complement, which
+/// holds one part per stage.
 #[pyclass(name = "Lens", frozen, module = "panproto._native")]
 pub struct PyLens {
-    pub(crate) inner: Arc<Lens>,
+    pub(crate) inner: StagedLens,
+}
+
+impl PyLens {
+    /// Put `view` back against `complement`, a failure raised as
+    /// `lens_error`.
+    pub(crate) fn put_with(
+        &self,
+        view: &PyInstance,
+        complement: &PyComplement,
+        lens_error: fn(String) -> PyErr,
+    ) -> PyResult<PyInstance> {
+        let restored = self
+            .inner
+            .put(&view.inner, &complement.stages)
+            .map_err(|e| lens_error(format!("put failed: {e}")))?;
+        Ok(PyInstance {
+            inner: restored,
+            schema: Arc::new(self.inner.src_schema().clone()),
+        })
+    }
+
+    /// Run `check` on each stage and the view it takes.
+    fn check_stages(
+        &self,
+        instance: &PyInstance,
+        law: &str,
+        check: impl Fn(&Lens, &panproto_core::inst::WInstance) -> Result<(), lens::LawViolation>,
+    ) -> PyResult<()> {
+        self.inner
+            .check_stages(&instance.inner, check)
+            .map_err(|e| crate::error::LensError::new_err(format!("{law} violation: {e}")))
+    }
 }
 
 /// The complement from a ``get`` operation.
@@ -153,7 +149,16 @@ pub struct PyLens {
 /// to reconstruct the original source instance.
 #[pyclass(name = "Complement", frozen, module = "panproto._native")]
 pub struct PyComplement {
-    pub(crate) inner: Complement,
+    pub(crate) stages: Vec<Complement>,
+}
+
+impl PyComplement {
+    /// The complement of a lens of one stage.
+    pub(crate) fn single(complement: Complement) -> Self {
+        Self {
+            stages: vec![complement],
+        }
+    }
 }
 
 #[pymethods]
@@ -161,25 +166,29 @@ impl PyComplement {
     /// Number of dropped nodes.
     #[getter]
     fn dropped_node_count(&self) -> usize {
-        self.inner.dropped_nodes.len()
+        self.stages.iter().map(|c| c.dropped_nodes.len()).sum()
     }
 
     /// Number of dropped arcs.
     #[getter]
-    const fn dropped_arc_count(&self) -> usize {
-        self.inner.dropped_arcs.len()
+    fn dropped_arc_count(&self) -> usize {
+        self.stages.iter().map(|c| c.dropped_arcs.len()).sum()
     }
 
-    /// Serialize the complement to a Python dict.
+    /// Serialize the complement to a Python dict: that of its one part, or
+    /// ``{"stages": [...]}`` with the parts of a lens of several stages.
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        convert::to_python(py, &self.inner)
+        match self.stages.as_slice() {
+            [only] => convert::to_python(py, only),
+            stages => convert::to_python(py, &HashMap::from([("stages", stages)])),
+        }
     }
 
     fn __repr__(&self) -> String {
         format!(
             "Complement(dropped_nodes={}, dropped_arcs={})",
-            self.inner.dropped_nodes.len(),
-            self.inner.dropped_arcs.len()
+            self.dropped_node_count(),
+            self.dropped_arc_count()
         )
     }
 }
@@ -194,14 +203,15 @@ impl PyLens {
     ///     The view instance and the complement (data needed by ``put``
     ///     to reconstruct the original).
     fn get(&self, instance: &PyInstance) -> PyResult<(PyInstance, PyComplement)> {
-        let (view, complement) = lens::get(&self.inner, &instance.inner)
+        let (view, stages) = self
+            .inner
+            .get(&instance.inner)
             .map_err(|e| crate::error::LensError::new_err(format!("get failed: {e}")))?;
-
         let view_inst = PyInstance {
             inner: view,
-            schema: Arc::new(self.inner.tgt_schema.clone()),
+            schema: Arc::new(self.inner.tgt_schema().clone()),
         };
-        Ok((view_inst, PyComplement { inner: complement }))
+        Ok((view_inst, PyComplement { stages }))
     }
 
     /// Reconstruct an instance from a view and complement.
@@ -210,8 +220,11 @@ impl PyLens {
     /// complement keys what the view dropped by those ids. A view read
     /// back from JSON (``Instance.from_json``) is numbered afresh, and
     /// putting it directly can lose a dropped field while reporting
-    /// success. Put a JSON view with ``put_json``, or pass a view you
-    /// parsed yourself through ``align_view`` first.
+    /// success. Put a JSON view with ``put_json``. A view you parsed
+    /// yourself and passed through ``align_view`` is put as it is held in
+    /// memory: where it holds on a child a field that ``get`` holds on the
+    /// child's parent, as a reader of JSON does, no source's ``get`` shows
+    /// it and ``put`` refuses it, while ``put_json`` reads it.
     ///
     /// Parameters
     /// ----------
@@ -226,12 +239,7 @@ impl PyLens {
     /// Instance
     ///     The reconstructed instance of the source schema.
     fn put(&self, view: &PyInstance, complement: &PyComplement) -> PyResult<PyInstance> {
-        let restored = lens::put(&self.inner, &view.inner, &complement.inner)
-            .map_err(|e| crate::error::LensError::new_err(format!("put failed: {e}")))?;
-        Ok(PyInstance {
-            inner: restored,
-            schema: Arc::new(self.inner.src_schema.clone()),
-        })
+        self.put_with(view, complement, crate::error::LensError::new_err)
     }
 
     /// Reconstruct the source from a JSON view and the complement.
@@ -266,7 +274,7 @@ impl PyLens {
     ///     records no view positions, or a view rooted elsewhere), or
     ///     ``put`` refuses it.
     fn put_json(&self, view_json: &str, complement: &PyComplement) -> PyResult<String> {
-        put_json_view(&self.inner, view_json, &complement.inner)
+        put_json_view(&self.inner, view_json, &complement.stages)
             .map_err(|e| e.into_py(crate::error::LensError::new_err))
     }
 
@@ -277,8 +285,10 @@ impl PyLens {
     /// numbers a view's nodes afresh. This gives each node at a position
     /// ``get`` produced the id ``get`` gave it, and a node the view adds a
     /// fresh id, then moves each computed field the reader read as a
-    /// child back among its node's fields. ``put_json`` does this for a
-    /// JSON view in one call.
+    /// child back among its node's fields. ``put`` of the result compares
+    /// it as it is held in memory, so a field it holds on a child where
+    /// ``get`` holds it on the parent is refused; ``put_json`` aligns a
+    /// JSON view and compares it as JSON, which holds the two alike.
     ///
     /// Parameters
     /// ----------
@@ -300,11 +310,12 @@ impl PyLens {
     ///     at another vertex than the view ``get`` returned, or no fresh id
     ///     is left.
     fn align_view(&self, view: &PyInstance, complement: &PyComplement) -> PyResult<PyInstance> {
-        align_view(&self.inner, view, &complement.inner)
+        align_view(&self.inner, view, &complement.stages)
             .map_err(|e| e.into_py(crate::error::LensError::new_err))
     }
 
-    /// Run the five strict lens gates on a test instance.
+    /// Run the five strict lens gates on a test instance, for each stage on
+    /// the view it takes.
     ///
     /// The gates are `GetPut`, `PutGet`, totality over the finite single-step
     /// basis, `PutTwice`, and congruence.
@@ -314,43 +325,45 @@ impl PyLens {
     /// `LensError`
     ///     If any gate is violated, with details in the message.
     fn check_laws(&self, instance: &PyInstance) -> PyResult<()> {
-        lens::check_laws(&self.inner, &instance.inner)
-            .map_err(|e| crate::error::LensError::new_err(format!("law violation: {e}")))
+        self.check_stages(instance, "law", lens::check_laws)
     }
 
     /// Check the `GetPut` law: ``put(get(s), complement(s)) = s``.
     fn check_get_put(&self, instance: &PyInstance) -> PyResult<()> {
-        lens::check_get_put(&self.inner, &instance.inner)
-            .map_err(|e| crate::error::LensError::new_err(format!("GetPut violation: {e}")))
+        self.check_stages(instance, "GetPut", lens::check_get_put)
     }
 
     /// Check the `PutGet` law: ``get(put(v, c)) = v``.
     fn check_put_get(&self, instance: &PyInstance) -> PyResult<()> {
-        lens::check_put_get(&self.inner, &instance.inner)
-            .map_err(|e| crate::error::LensError::new_err(format!("PutGet violation: {e}")))
+        self.check_stages(instance, "PutGet", lens::check_put_get)
     }
 
-    /// Compose this lens with another: ``self ; other``.
+    /// Compose this lens with another: ``self ; other``, which runs the stages
+    /// of both.
     ///
     /// Raises
     /// ------
     /// `LensError`
-    ///     If the boundary schemas differ, or the composite has more than
-    ///     one normal-form group, which no single ``Lens`` can hold.
+    ///     If the boundary schemas differ.
     fn compose(&self, other: &Self) -> PyResult<Self> {
-        let composed = lens::compose(&self.inner, &other.inner)
-            .and_then(LensPath::into_single)
+        let inner = self
+            .inner
+            .then(&other.inner)
             .map_err(|e| crate::error::LensError::new_err(format!("compose failed: {e}")))?;
-        Ok(Self {
-            inner: Arc::new(composed),
-        })
+        Ok(Self { inner })
+    }
+
+    /// How many stages the lens has.
+    #[getter]
+    const fn stage_count(&self) -> usize {
+        self.inner.stage_count()
     }
 
     fn __repr__(&self) -> String {
         format!(
             "Lens(src_vertices={}, tgt_vertices={})",
-            self.inner.src_schema.vertex_count(),
-            self.inner.tgt_schema.vertex_count()
+            self.inner.src_schema().vertex_count(),
+            self.inner.tgt_schema().vertex_count()
         )
     }
 }
@@ -414,7 +427,7 @@ pub fn auto_generate_lens(
         })
         .map_err(|e| crate::error::LensError::new_err(format!("auto-generate failed: {e}")))?;
     let lens = PyLens {
-        inner: Arc::new(result.lens),
+        inner: result.lens.into(),
     };
     let proposals_json = coerce_proposals_to_json(&result.coerce_proposals);
     let proposals_py = convert::to_python(py, &proposals_json)?;
@@ -454,7 +467,7 @@ fn coerce_proposals_to_json(
 pub struct PyProtolensChain {
     pub(crate) inner: Arc<lens::ProtolensChain>,
     field_transforms: Arc<HashMap<Name, Vec<FieldTransform>>>,
-    stages: Arc<Vec<panproto_core::lens_dsl::steps::CompiledStage>>,
+    pub(crate) stages: Arc<Vec<panproto_core::lens_dsl::steps::CompiledStage>>,
 }
 
 /// Serialized Python representation of a compiled protolens chain.
@@ -473,7 +486,7 @@ struct SerializedProtolensChain {
 }
 
 impl PyProtolensChain {
-    fn from_chain(chain: lens::ProtolensChain) -> Self {
+    pub(crate) fn from_chain(chain: lens::ProtolensChain) -> Self {
         Self::from_parts(chain, HashMap::new())
     }
 
@@ -492,7 +505,20 @@ impl PyProtolensChain {
         Self::from_stages(stages)
     }
 
-    fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
+    /// Instantiate the chain with the shared staged-lens compiler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the compiler's lens error if a stage fails to instantiate.
+    pub(crate) fn instantiate_at(
+        &self,
+        schema: &panproto_core::schema::Schema,
+        protocol: &panproto_core::schema::Protocol,
+    ) -> Result<StagedLens, lens::LensError> {
+        panproto_core::lens_dsl::compile::instantiate_staged(&self.stages, schema, protocol)
+    }
+
+    pub(crate) fn from_stages(stages: Vec<panproto_core::lens_dsl::steps::CompiledStage>) -> Self {
         let mut steps = Vec::new();
         let mut field_transforms = HashMap::new();
         for stage in &stages {
@@ -653,58 +679,20 @@ impl PyProtolensChain {
 
     /// Instantiate against a concrete schema to produce a ``Lens``.
     ///
-    /// The stages are instantiated in order, each against the target
-    /// schema of the one before, and the resulting path is returned as one
-    /// lens.
+    /// The lens has one stage where one migration composes the steps. Otherwise
+    /// consecutive steps without value transforms are a stage, or a stage each,
+    /// and a step with value transforms is a stage of its own, each against the
+    /// target schema of the one before.
     ///
     /// Raises
     /// ------
     /// `LensError`
-    ///     If a stage does not instantiate, or the path has more than one
-    ///     normal-form group, which no single ``Lens`` can hold.
+    ///     If a stage does not instantiate.
     fn instantiate(&self, schema: &PySchema, protocol: &PyProtocol) -> PyResult<PyLens> {
-        let mut lens_path: Option<LensPath> = None;
-        for stage in self.stages.iter() {
-            let running_schema = lens_path
-                .as_ref()
-                .map_or_else(|| schema.inner.as_ref(), LensPath::tgt_schema);
-            let mut stage_lens = stage
-                .chain
-                .instantiate(running_schema, &protocol.inner)
-                .map_err(|e| {
-                    crate::error::LensError::new_err(format!("instantiate failed: {e}"))
-                })?;
-            extend_field_transforms(
-                &mut stage_lens.compiled.field_transforms,
-                &stage.field_transforms,
-            );
-            RestrictPlan::compile_with_protocols(
-                &stage_lens.src_schema,
-                &stage_lens.tgt_schema,
-                &stage_lens.compiled,
-                BoundaryProtocols {
-                    src: &protocol.inner,
-                    tgt: &protocol.inner,
-                },
-            )
-            .map_err(|error| {
-                crate::error::LensError::new_err(format!("instantiate failed: {error}"))
-            })?;
-            let stage_path = LensPath::single(stage_lens);
-            lens_path = Some(match lens_path {
-                Some(accumulated) => accumulated.then(&stage_path).map_err(|e| {
-                    crate::error::LensError::new_err(format!("instantiate failed: {e}"))
-                })?,
-                None => stage_path,
-            });
-        }
-        let lens_obj = lens_path
-            .unwrap_or_else(|| LensPath::identity(&schema.inner))
-            .into_single()
+        let inner = self
+            .instantiate_at(&schema.inner, &protocol.inner)
             .map_err(|e| crate::error::LensError::new_err(format!("instantiate failed: {e}")))?;
-        Ok(PyLens {
-            inner: Arc::new(lens_obj),
-        })
+        Ok(PyLens { inner })
     }
 
     /// Compose with another chain (vertical composition).
@@ -916,7 +904,7 @@ pub fn rename_field(parent: &str, field: &str, old_name: &str, new_name: &str) -
     ))
 }
 
-/// Remove a field (drop sort with edge cascade).
+/// Remove a field with everything below it, which the complement keeps.
 #[pyfunction]
 pub fn remove_field(field: &str) -> PyProtolensChain {
     PyProtolensChain::from_chain(lens::combinators::remove_field(Name::from(field)))
@@ -1089,12 +1077,7 @@ mod tests {
         let chain = PyProtolensChain::from_dsl_json(COMPUTE_FIELD_JSON, "r:body")?;
         assert!(
             chain
-                .instantiate(
-                    &PySchema {
-                        inner: Arc::new(source)
-                    },
-                    &protocol
-                )
+                .instantiate(&PySchema::unbound(Arc::new(source)), &protocol)
                 .is_err()
         );
         let declared = panproto_core::schema::SchemaBuilder::new(&protocol.inner)
@@ -1107,12 +1090,7 @@ mod tests {
             .map_err(|error| crate::error::SchemaValidationError::new_err(error.to_string()))?;
         assert!(
             chain
-                .instantiate(
-                    &PySchema {
-                        inner: Arc::new(declared)
-                    },
-                    &protocol
-                )
+                .instantiate(&PySchema::unbound(Arc::new(declared)), &protocol)
                 .is_ok()
         );
         Ok(())

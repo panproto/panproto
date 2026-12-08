@@ -432,7 +432,10 @@ impl<'a> TableRun<'a> {
         let instance = self.instance;
         let survives = |row: RowId| self.view.table_of(row).is_some();
         let mut out_pairs: HashMap<RowId, Vec<RowId>> = HashMap::new();
-        for (_, pairs) in instance.foreign_keys() {
+        for (edge, pairs) in instance.foreign_keys() {
+            if self.plan.severs(edge) {
+                continue;
+            }
             for &(src, tgt) in pairs {
                 out_pairs.entry(src).or_default().push(tgt);
             }

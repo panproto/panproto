@@ -112,3 +112,86 @@ fn a_nickel_theory_with_imports_passes_the_theory_contract_and_resolves_its_name
     assert_eq!(root.output.to_string(), "Vertex");
     Ok(())
 }
+
+/// A monoid with associativity as an equation and the left unit law as a
+/// rewrite rule.
+fn th_monoid() -> Theory {
+    use panproto_gat::{DirectedEquation, Equation, Operation, Term};
+    let app = |op: &str, args: Vec<Term>| Term::App {
+        op: Arc::from(op),
+        args,
+    };
+    let var = |name: &str| Term::Var(Arc::from(name));
+    Theory::full(
+        "ThMonoid",
+        vec![],
+        vec![Sort::simple("M")],
+        vec![
+            Operation::new(
+                "mul",
+                vec![(Arc::from("a"), "M".into()), (Arc::from("b"), "M".into())],
+                "M",
+            ),
+            Operation::nullary("unit", "M"),
+        ],
+        vec![Equation::new(
+            "assoc",
+            app("mul", vec![app("mul", vec![var("x"), var("y")]), var("z")]),
+            app("mul", vec![var("x"), app("mul", vec![var("y"), var("z")])]),
+        )],
+        vec![DirectedEquation::new(
+            "unit_left",
+            app("mul", vec![app("unit", vec![]), var("x")]),
+            var("x"),
+            panproto_expr::Expr::Var("x".into()),
+        )],
+        vec![],
+    )
+}
+
+#[test]
+fn imports_keep_equations_and_directed_equations() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"{
+        "id": "dev.panproto.test.imports_laws",
+        "description": "Import a monoid under an alias; its laws come along, renamed.",
+        "theory": "ThGroup",
+        "imports": [{ "from": "ThMonoid", "alias": "G" }],
+        "ops": [{ "name": "inv", "inputs": [{ "name": "a", "sort": "G.M" }], "output": "G.M" }]
+    }"#;
+    let doc: TheoryDocument = serde_json::from_str(source)?;
+    let resolver = resolver_with(vec![("ThMonoid".to_owned(), th_monoid())]);
+    let compiled = compile(&doc, &resolver)?;
+    let group = compiled.theories.get("ThGroup").ok_or("ThGroup compiled")?;
+    assert_eq!(group.eqs.len(), 1);
+    let assoc = &group.eqs[0];
+    assert_eq!(&*assoc.name, "G_assoc");
+    assert_eq!(assoc.lhs.to_string(), "G_mul(G_mul(x, y), z)");
+    assert_eq!(assoc.rhs.to_string(), "G_mul(x, G_mul(y, z))");
+    assert_eq!(group.directed_eqs.len(), 1);
+    let unit_left = &group.directed_eqs[0];
+    assert_eq!(&*unit_left.name, "G_unit_left");
+    assert_eq!(unit_left.lhs.to_string(), "G_mul(G_unit(), x)");
+    assert_eq!(unit_left.rhs.to_string(), "x");
+    Ok(())
+}
+
+#[test]
+fn exposed_imports_keep_laws_over_the_exposed_names() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"{
+        "id": "dev.panproto.test.imports_laws_exposed",
+        "description": "Import a monoid exposing its names.",
+        "theory": "ThGroup",
+        "imports": [{ "from": "ThMonoid", "expose": ["M", "mul", "unit"] }],
+        "ops": [{ "name": "inv", "inputs": [{ "name": "a", "sort": "M" }], "output": "M" }]
+    }"#;
+    let doc: TheoryDocument = serde_json::from_str(source)?;
+    let resolver = resolver_with(vec![("ThMonoid".to_owned(), th_monoid())]);
+    let compiled = compile(&doc, &resolver)?;
+    let group = compiled.theories.get("ThGroup").ok_or("ThGroup compiled")?;
+    let names: Vec<&str> = group.eqs.iter().map(|e| &*e.name).collect();
+    assert_eq!(names, vec!["ThMonoid_assoc"]);
+    assert_eq!(group.eqs[0].lhs.to_string(), "mul(mul(x, y), z)");
+    assert_eq!(group.directed_eqs.len(), 1);
+    assert_eq!(group.directed_eqs[0].lhs.to_string(), "mul(unit(), x)");
+    Ok(())
+}

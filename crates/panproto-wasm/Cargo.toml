@@ -28,6 +28,9 @@ format-preserving = ["panproto-core/tree-sitter"]
 
 [dev-dependencies]
 divan = { workspace = true }
+# Corrupts the candidate sources put proposes, to check that the JSON put
+# entry point ends with put's gate.
+panproto-core = { workspace = true, features = ["fault-injection"] }
 
 [[bench]]
 name = "wasm_bench"

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::domain::{
-    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, part_column,
-    required_value_violations, structural_required_cell_violations, uniqueness_role,
+    PutDomainError, ViewRef, key_part_present, key_uniqueness_violations, moved_residue,
+    part_column, required_value_violations, structural_required_cell_violations, uniqueness_role,
 };
 use super::graph::{GraphLens, LensError};
 use crate::fan::{candidates as fan_candidates, violations_at};
@@ -404,6 +404,8 @@ struct NativeGetState<'a> {
     source: &'a Tree,
     source_graph: Graph,
     source_embedding: crate::encode::TreeEmbedding,
+    /// The graph that predicates and transforms read.
+    read: Graph,
     complement: Complement,
     view_graph: Graph,
     pending: Vec<(SynthKey, NativePending)>,
@@ -420,7 +422,7 @@ fn native_get_nodes(
         if survives && lens.m.conditional.contains(&node.anchor) {
             survives = lens
                 .vl
-                .survives(&state.source_graph, node)
+                .survives(&state.read, node)
                 .map_err(|error| native_at(0, *id, 0, EngineError::Predicate(error)))?;
         }
         if !survives {
@@ -434,7 +436,7 @@ fn native_get_nodes(
         if lens.m.transformed.contains(&node.anchor) {
             let (fields, value) = lens
                 .vl
-                .transform(&state.source_graph, node)
+                .transform(&state.read, node)
                 .map_err(|error| native_at(0, *id, 0, EngineError::Layer(error)))?;
             view_node.fields = fields;
             view_node.value = value;
@@ -915,6 +917,17 @@ fn native_finish_get(
 }
 
 fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
+    native_tree_get_within(lens, source, None)
+}
+
+/// Tree get of `source`, a part of the tree whose graph form is `whole` when
+/// given: predicates and transforms read the whole, and synthesized ids start
+/// above it.
+fn native_tree_get_within(
+    lens: &GraphLens<'_>,
+    source: &Tree,
+    whole: Option<&Graph>,
+) -> NativeTreeGet {
     if !native_tree_structure_is_valid(source) {
         return None;
     }
@@ -922,10 +935,11 @@ fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
         return Some(Err(RestrictError::Plan(error)));
     }
     let (source_graph, source_embedding) = native_source_carrier(source, lens.src)?;
+    let read = whole.unwrap_or(&source_graph).clone();
     let complement = Complement {
         floor: (
-            floor_of(source_graph.nodes.keys().copied()),
-            floor_of(source_graph.edges.keys().copied()),
+            floor_of(read.nodes.keys().copied()),
+            floor_of(read.edges.keys().copied()),
         ),
         ..Complement::default()
     };
@@ -933,6 +947,7 @@ fn native_tree_get(lens: &GraphLens<'_>, source: &Tree) -> NativeTreeGet {
         source,
         source_graph,
         source_embedding,
+        read,
         complement,
         view_graph: Graph::default(),
         pending: Vec::new(),
@@ -1047,6 +1062,107 @@ pub fn tree_get(
         return None;
     }
     native_tree_get(lens, t)
+}
+
+/// The part of `tree` that hangs from its root once the arcs `cut` selects
+/// are removed, each with the subtree below it.
+fn native_root_component(tree: &Tree, cut: &dyn Fn(u32, u32, &SEdge) -> bool) -> Tree {
+    let mut kept = BTreeSet::from([tree.root]);
+    let mut queue = VecDeque::from([tree.root]);
+    while let Some(node) = queue.pop_front() {
+        for (parent, child, label) in &tree.arcs {
+            if *parent == node && !cut(*parent, *child, label) && kept.insert(*child) {
+                queue.push_back(*child);
+            }
+        }
+    }
+    Tree {
+        nodes: tree
+            .nodes
+            .iter()
+            .filter(|(id, _)| kept.contains(id))
+            .map(|(id, node)| (*id, node.clone()))
+            .collect(),
+        arcs: tree
+            .arcs
+            .iter()
+            .filter(|(parent, child, label)| {
+                kept.contains(parent) && kept.contains(child) && !cut(*parent, *child, label)
+            })
+            .cloned()
+            .collect(),
+        fans: tree
+            .fans
+            .iter()
+            .filter_map(|fan| {
+                let children: BTreeMap<Name, u32> = fan
+                    .children
+                    .iter()
+                    .filter(|(_, child)| kept.contains(child))
+                    .map(|(label, child)| (label.clone(), *child))
+                    .collect();
+                (kept.contains(&fan.parent) && !children.is_empty()).then(|| Fan {
+                    parent: fan.parent,
+                    hyper_edge: fan.hyper_edge.clone(),
+                    children,
+                })
+            })
+            .collect(),
+        root: tree.root,
+    }
+}
+
+/// Definition: The view of tree get, on every plan.
+///
+/// The view of a tree is the view of its root component once the arcs of
+/// severed edges, and the arcs between surviving nodes whose edge has the fate
+/// `Drop`, are removed with the subtrees below them. Predicates and transforms
+/// read the whole tree. On a plan that drops no edge between surviving
+/// vertices nothing is removed, and this is the view of [`tree_get`].
+///
+/// `None` when the tree has no graph form, or has a fan: a fan below a removed
+/// arc would be read through its full shape, which the removal hides.
+///
+/// Book anchors: `L-restrict-and-contraction-15`.
+#[must_use]
+pub fn tree_component_view(
+    lens: &GraphLens<'_>,
+    tree: &Tree,
+) -> Option<Result<Tree, RestrictError>> {
+    if !native_tree_structure_is_valid(tree) || !tree.fans.is_empty() {
+        return None;
+    }
+    if let Err(error) = lens.plan.validate_for(lens.src, lens.tgt, lens.m) {
+        return Some(Err(RestrictError::Plan(error)));
+    }
+    let (whole, _) = native_source_carrier(tree, lens.src)?;
+    // The nodes that survive, read off the whole tree.
+    let mut surviving = BTreeSet::new();
+    for (id, node) in &tree.nodes {
+        let mut alive = lens.m.survives(&node.anchor);
+        if alive && lens.m.conditional.contains(&node.anchor) {
+            alive = match lens.vl.survives(&whole, node) {
+                Ok(alive) => alive,
+                Err(error) => {
+                    return Some(Err(native_at(0, *id, 0, EngineError::Predicate(error))));
+                }
+            };
+        }
+        if alive {
+            surviving.insert(*id);
+        }
+    }
+    if !surviving.contains(&tree.root) {
+        return Some(Err(RestrictError::RootPruned { root: tree.root }));
+    }
+    let pruned = native_root_component(tree, &|parent, child, label| {
+        lens.m.severed.contains(label)
+            || (surviving.contains(&parent)
+                && surviving.contains(&child)
+                && lens.plan.fates.get(label) == Some(&EdgeFate::Drop))
+    });
+    native_tree_get_within(lens, &pruned, Some(&whole))
+        .map(|result| result.map(|(view, _, _)| view))
 }
 
 enum NativeExpected {
@@ -1544,11 +1660,16 @@ fn native_synth_order_violation(
 
 /// The clauses read on the restored source: get of it, the replay of its
 /// transforms, its schema's declarations and the fan domain.
+///
+/// `moved` says whether the restored source holds a dropped arc at a moved
+/// endpoint, which clause (5) reads as [`GraphLens::next_get_violations`]
+/// does.
 fn native_source_violations(
     lens: &GraphLens<'_>,
     state: &NativeRestoreState,
+    moved: bool,
 ) -> Vec<NativeDomainError> {
-    let mut errors = native_next_get_violations(lens, state);
+    let mut errors = native_next_get_violations(lens, state, moved);
     errors.extend(
         lens.replay_violations(&state.presented, &state.restored, &state.refusals)
             .into_iter()
@@ -1563,9 +1684,10 @@ fn native_source_violations(
 fn native_next_get_violations(
     lens: &GraphLens<'_>,
     state: &NativeRestoreState,
+    moved: bool,
 ) -> Vec<NativeDomainError> {
     let restored: BTreeSet<u32> = state.refusals.keys().copied().collect();
-    let graph = lens.next_get_violations(&restored, &state.restored);
+    let graph = lens.next_get_violations(&restored, &state.restored, moved);
     let refused_by_tree = if graph.is_empty() {
         lens.get(&state.restored)
             .ok()
@@ -1678,6 +1800,64 @@ fn native_declaration_violations(
             .map(move |reason| PutDomainError::MalformedFan { node, reason })
     }));
     errors
+}
+
+/// The clause on restored residue, read on what put can still restore: without
+/// each node with no single source anchor and, in tree coordinates, without each
+/// node under an arc with no single source edge, and all that lies below.
+fn native_moved_residue(
+    lens: &GraphLens<'_>,
+    view: &Tree,
+    complement: &Complement,
+    state: &NativeRestoreState,
+    projection: NativeDomainProjection,
+) -> Vec<NativeDomainError> {
+    let mut out: BTreeSet<u32> = BTreeSet::new();
+    for error in &state.errors {
+        match (&error.tree, projection) {
+            (
+                PutDomainError::AmbiguousReverseAnchor {
+                    elem: ViewRef::Node(node),
+                    ..
+                },
+                _,
+            ) => {
+                out.insert(*node);
+            }
+            (
+                PutDomainError::UnrepresentableViewEdge {
+                    elem: ViewRef::Arc { child, .. },
+                }
+                | PutDomainError::ContractedEdgeInserted {
+                    elem: ViewRef::Arc { child, .. },
+                },
+                NativeDomainProjection::Tree,
+            ) => {
+                out.insert(*child);
+            }
+            _ => {}
+        }
+    }
+    if matches!(projection, NativeDomainProjection::Tree) {
+        loop {
+            let below: Vec<u32> = view
+                .arcs
+                .iter()
+                .filter(|(parent, child, _)| out.contains(parent) && !out.contains(child))
+                .map(|(_, child, _)| *child)
+                .collect();
+            if below.is_empty() {
+                break;
+            }
+            out.extend(below);
+        }
+    }
+    let mut restored = state.restored.clone();
+    restored.nodes.retain(|id, _| !out.contains(id));
+    moved_residue(lens.src, &state.presented, complement, &restored)
+        .into_iter()
+        .map(NativeDomainError::same)
+        .collect()
 }
 
 fn native_is_fan(graph: &Graph, node: u32) -> bool {
@@ -2209,8 +2389,10 @@ fn native_restore(
         let visible: BTreeSet<u32> = state.restored.nodes.keys().copied().collect();
         native_restore_residue(restore_complement, &mut state);
         native_restore_payloads(lens, restore_complement, &visible, &mut state);
-        let violations = native_source_violations(lens, &state);
+        let moved = native_moved_residue(lens, view, complement, &state, projection);
+        let violations = native_source_violations(lens, &state, !moved.is_empty());
         state.errors.extend(violations);
+        state.errors.extend(moved);
     }
     let errors = native_domain_report(state.errors, projection);
     if !errors.is_empty() {

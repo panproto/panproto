@@ -18,10 +18,10 @@
 use std::collections::HashMap;
 
 use panproto_gat::Name;
-use panproto_inst::{BoundaryProtocols, FieldTransform, RestrictPlan};
+use panproto_inst::FieldTransform;
 use panproto_lens::{
-    AutoLensConfig, DiffSpec, KindChange, LensPath, ProtolensChain, Stringency, auto_generate,
-    auto_generate_with_hints, combinators, diff_to_protolens,
+    AutoLensConfig, DiffSpec, KindChange, Lens, LensError, LensPath, ProtolensChain, StagedLens,
+    Stringency, auto_generate, auto_generate_with_hints, combinators, diff_to_protolens,
 };
 use panproto_schema::{Edge, Protocol, Schema, primary_entry};
 
@@ -200,6 +200,19 @@ struct BodyOutput {
 }
 
 impl CompiledLens {
+    /// Instantiate the document as one lens, of as many stages as it takes.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`instantiate_stages`].
+    pub fn instantiate_staged(
+        &self,
+        schema: &Schema,
+        protocol: &Protocol,
+    ) -> Result<StagedLens, LensError> {
+        instantiate_staged(&self.stages, schema, protocol)
+    }
+
     /// Instantiate the ordered structural and value-level stages.
     ///
     /// # Errors
@@ -207,42 +220,72 @@ impl CompiledLens {
     /// Returns a lens error when a stage cannot be instantiated, a value
     /// transform writes an undeclared target attribute, or adjacent concrete
     /// lenses cannot be composed.
-    pub fn instantiate(
-        &self,
-        schema: &Schema,
-        protocol: &Protocol,
-    ) -> Result<LensPath, panproto_lens::LensError> {
-        let mut composed: Option<LensPath> = None;
-        for stage in &self.stages {
-            let running_schema = composed
-                .as_ref()
-                .map_or(schema, panproto_lens::LensPath::tgt_schema);
-            let mut stage_lens = stage.chain.instantiate(running_schema, protocol)?;
-            for (anchor, transforms) in &stage.field_transforms {
-                stage_lens
-                    .compiled
-                    .field_transforms
-                    .entry(anchor.clone())
-                    .or_default()
-                    .extend(transforms.iter().cloned());
-            }
-            RestrictPlan::compile_with_protocols(
-                &stage_lens.src_schema,
-                &stage_lens.tgt_schema,
-                &stage_lens.compiled,
-                BoundaryProtocols {
-                    src: protocol,
-                    tgt: protocol,
-                },
-            )?;
-            let stage_path = LensPath::single(stage_lens);
-            composed = Some(match composed {
-                Some(accumulated) => accumulated.then(&stage_path)?,
-                None => stage_path,
-            });
-        }
-        Ok(composed.unwrap_or_else(|| LensPath::identity(schema)))
+    pub fn instantiate(&self, schema: &Schema, protocol: &Protocol) -> Result<LensPath, LensError> {
+        path_of(instantiate_stages(&self.stages, schema, protocol)?, schema)
     }
+}
+
+fn path_of(lenses: Vec<Lens>, schema: &Schema) -> Result<LensPath, LensError> {
+    let mut path: Option<LensPath> = None;
+    for lens in lenses {
+        let stage = LensPath::single(lens);
+        path = Some(match path {
+            Some(path) => path.then(&stage)?,
+            None => stage,
+        });
+    }
+    Ok(path.unwrap_or_else(|| LensPath::identity(schema)))
+}
+
+/// The lens of ordered stages at `schema`: of one stage where one migration
+/// composes the stages that [`instantiate_stages`] gives, and otherwise of
+/// those stages.
+///
+/// # Errors
+///
+/// The errors of [`instantiate_stages`].
+pub fn instantiate_staged(
+    stages: &[crate::steps::CompiledStage],
+    schema: &Schema,
+    protocol: &Protocol,
+) -> Result<StagedLens, LensError> {
+    let path = path_of(instantiate_stages(stages, schema, protocol)?, schema)?;
+    match path.into_single() {
+        Err(LensError::NotSingleStage { .. }) => {}
+        lens => return lens.map(Into::into),
+    }
+    let mut lenses = instantiate_stages(stages, schema, protocol)?.into_iter();
+    let first = match lenses.next() {
+        Some(first) => first,
+        None => ProtolensChain::new(Vec::new()).instantiate(schema, protocol)?,
+    };
+    StagedLens::new(first, lenses.collect())
+}
+
+/// The lenses of ordered stages at `schema`, each at the target schema of the
+/// one before.
+///
+/// Consecutive stages without value transforms are one chain, and become one
+/// lens, or one lens per step where no one lens is the composite of the steps.
+/// A stage with value transforms is a lens of its own. There is at least
+/// one lens, that of the empty chain where there is no stage.
+///
+/// # Errors
+///
+/// Returns a lens error when a stage cannot be instantiated, or a value
+/// transform writes an undeclared target attribute.
+pub fn instantiate_stages(
+    stages: &[crate::steps::CompiledStage],
+    schema: &Schema,
+    protocol: &Protocol,
+) -> Result<Vec<Lens>, LensError> {
+    panproto_lens::protolens::instantiate_stages(
+        stages
+            .iter()
+            .map(|stage| (&stage.chain, &stage.field_transforms)),
+        schema,
+        protocol,
+    )
 }
 
 /// Validate that exactly one body variant is present, returning its name.

@@ -21,7 +21,7 @@
 //! Complement policies (from the schema's policy sorts) determine how
 //! the complement reacts to view edits.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use panproto_gat::{CoercionClass, DirectedEquation, Name, Theory};
@@ -224,6 +224,62 @@ fn preserve_input_replacements(
         .map_err(|error| EditLensError::TranslationFailed(error.to_string()))
 }
 
+/// `word` with each node it inserts holding the value and fields `target`
+/// gives it, where no later step of the word sets or removes one of its
+/// fields and `target` holds it under the same anchor.
+fn with_payloads_of(word: TreeEdit, target: &WInstance) -> TreeEdit {
+    fn edited_later(steps: &[TreeEdit], id: u32) -> bool {
+        steps.iter().any(|step| match step {
+            TreeEdit::SetField { node_id, .. } | TreeEdit::RemoveField { node_id, .. } => {
+                *node_id == id
+            }
+            TreeEdit::Sequence(inner) => edited_later(inner, id),
+            TreeEdit::Identity
+            | TreeEdit::InsertNode { .. }
+            | TreeEdit::DeleteNode { .. }
+            | TreeEdit::ContractNode { .. }
+            | TreeEdit::RelabelNode { .. }
+            | TreeEdit::MoveSubtree { .. }
+            | TreeEdit::InsertFan { .. }
+            | TreeEdit::DeleteFan { .. }
+            | TreeEdit::JoinFeatures { .. } => false,
+        })
+    }
+    fn walk(step: TreeEdit, later: &[TreeEdit], target: &WInstance) -> TreeEdit {
+        match step {
+            TreeEdit::InsertNode {
+                parent,
+                child_id,
+                mut node,
+                edge,
+            } => {
+                if let Some(held) = target.nodes.get(&child_id)
+                    && held.anchor == node.anchor
+                    && !edited_later(later, child_id)
+                {
+                    node.value.clone_from(&held.value);
+                    node.extra_fields.clone_from(&held.extra_fields);
+                }
+                TreeEdit::InsertNode {
+                    parent,
+                    child_id,
+                    node,
+                    edge,
+                }
+            }
+            TreeEdit::Sequence(steps) => {
+                let mut out = Vec::with_capacity(steps.len());
+                for (at, step) in steps.iter().enumerate() {
+                    out.push(walk(step.clone(), &steps[at + 1..], target));
+                }
+                TreeEdit::Sequence(out)
+            }
+            other => other,
+        }
+    }
+    walk(word, &[], target)
+}
+
 pub(crate) fn whole_state_error(error: crate::LensError) -> EditLensError {
     match error {
         crate::LensError::Restrict(error) => EditLensError::Restrict(error),
@@ -388,8 +444,8 @@ impl EditLens {
     /// The classification follows from the data-preservation properties
     /// of the compiled migration:
     ///
-    /// - **Iso**: all source vertices and edges survive (bijection) *and*
-    ///   every value transform is invertible.
+    /// - **Iso**: all source vertices and edges survive, none severed
+    ///   (bijection), *and* every value transform is invertible.
     /// - **Lens**: some vertices or edges are dropped but none added
     ///   (projection), or the structure is a bijection but a value
     ///   transform loses information.
@@ -414,11 +470,11 @@ impl EditLens {
             .vertices
             .keys()
             .all(|v| self.compiled.surviving_verts.contains(v));
-        let all_src_edges_survive = self
-            .src_schema
-            .edges
-            .keys()
-            .all(|e| self.compiled.surviving_edges.contains(e));
+        // A severed edge is in the target, but get removes what lies below
+        // it, so it is not kept.
+        let all_src_edges_survive = self.src_schema.edges.keys().all(|e| {
+            self.compiled.surviving_edges.contains(e) && !self.compiled.severed.contains(e)
+        });
         let values_are_invertible = self.compiled.coercion_class() == CoercionClass::Iso;
 
         if all_src_verts_survive && all_src_edges_survive {
@@ -760,8 +816,11 @@ impl EditLens {
         let (mut actual_view, _) = crate::get(&lens, &source).map_err(whole_state_error)?;
         let mut staged = self.staged();
         let translated = staged.get_edit_inner(edit)?;
-        translated.apply(&mut actual_view)?;
         let (expected_view, complement) = crate::get(&lens, &after).map_err(whole_state_error)?;
+        // A node inserted under a parent whose rewrites write its value
+        // shows the value they write, which the node alone does not give.
+        let translated = with_payloads_of(translated, &expected_view);
+        translated.apply(&mut actual_view)?;
         if !crate::laws::tree_identical(&actual_view, &expected_view) {
             return Err(EditLensError::TranslationFailed(
                 "the translated tree edit does not produce the whole-state get view".to_owned(),
@@ -888,13 +947,17 @@ impl EditLens {
                 panproto_inst::complement::tree_id_floor(pipeline.source()).unwrap_or(u32::MAX),
             );
         }
-        // Step 1: anchor survival.
+        // Step 1: anchor survival. A node inserted along a severed edge, or
+        // below one, is dropped whatever its anchor.
         let target_anchor = self
             .compiled
             .vertex_remap
             .get(&node.anchor)
             .unwrap_or(&node.anchor);
-        if !self.compiled.surviving_verts.contains(target_anchor) {
+        if self.compiled.severed.contains(&edge)
+            || self.below_severed_arc(parent)
+            || !self.compiled.surviving_verts.contains(target_anchor)
+        {
             self.complement.dropped_nodes.insert(child_id, node);
             self.complement.dropped_arcs.push((parent, child_id, edge));
             return Ok(TreeEdit::Identity);
@@ -946,6 +1009,30 @@ impl EditLens {
             node: remapped_node,
             edge: remapped_edge,
         })
+    }
+
+    /// Whether the path from `id` up to its nearest ancestor in the view
+    /// crosses an arc of a severed edge, so that nothing below `id` is in the
+    /// view.
+    fn below_severed_arc(&self, id: u32) -> bool {
+        if self.compiled.severed.is_empty() {
+            return false;
+        }
+        let Some(pipeline) = self.pipeline.as_ref() else {
+            return false;
+        };
+        let mut current = id;
+        let mut seen = HashSet::new();
+        while self.complement.dropped_nodes.contains_key(&current) && seen.insert(current) {
+            let Some((_, Some((parent, edge)))) = pipeline.node_snapshot(current) else {
+                return false;
+            };
+            if self.compiled.severed.contains(&edge) {
+                return true;
+            }
+            current = parent;
+        }
+        false
     }
 
     /// The source parent of `id` in the source as the edits seen so far
@@ -1428,7 +1515,9 @@ impl EditLens {
         let expected_source =
             crate::put(&lens, &edited_view, &self.complement).map_err(whole_state_error)?;
         let mut staged = self.staged();
-        let translated = staged.put_edit_work(edit)?;
+        // A node inserted under a parent whose rewrites write its value holds
+        // the value put carries back through them.
+        let translated = with_payloads_of(staged.put_edit_work(edit)?, &expected_source);
         let mut actual_source = source;
         translated.apply(&mut actual_source)?;
         if !crate::laws::tree_identical(&actual_source, &expected_source) {

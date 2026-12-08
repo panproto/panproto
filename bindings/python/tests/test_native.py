@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import warnings
 from typing import TYPE_CHECKING, ClassVar
 
@@ -726,6 +728,33 @@ class TestProtolensChain:
         restored = panproto.ProtolensChain.from_json(encoded)
         self._assert_compute_transform(restored)
 
+    @pytest.mark.parametrize(
+        "step",
+        [
+            {"expr": "count + 1", "coercion": "projection"},
+            {"expr": "count + 1", "coercion": "opaque"},
+            {"expr": "count + 1"},
+            {"expr": "count + 1", "inverse": "count - 1", "coercion": "iso"},
+        ],
+    )
+    def test_put_restores_a_rewritten_field(self, step: dict[str, str]) -> None:
+        proto, schema, instance = self._value_transform_context()
+        document = {
+            "id": "rewrite",
+            "source": "s",
+            "target": "t",
+            "steps": [{"apply_expr": {"field": "count", **step}}],
+        }
+        chain = panproto.ProtolensChain.from_dsl_json(json.dumps(document), "r:body")
+        lens = chain.instantiate(schema, proto)
+
+        view, complement = lens.get(instance)
+        assert view.to_json() != instance.to_json()
+        restored = lens.put(view, complement)
+
+        assert json.loads(restored.to_json()) == json.loads(instance.to_json())
+        lens.check_get_put(instance)
+
     def test_from_dsl_yaml_retains_compute_field(self) -> None:
         source = """
         id: test-compute
@@ -796,9 +825,8 @@ class TestProtolensChain:
     def _assert_rename_then_compute(cls, chain: panproto.ProtolensChain) -> None:
         """The rename is one stage and the compute, which reads the renamed
         field, is the next, so the compute is never moved ahead of the
-        rename. The two stages are two normal-form groups, which one
-        ``Lens`` cannot hold: ``instantiate`` refuses the path rather than
-        fusing it."""
+        rename. No one migration composes the two, so the lens has two
+        stages."""
         stages = [obj(stage) for stage in arr(obj(json.loads(chain.to_json()))["stages"])]
         layout = [
             (
@@ -808,11 +836,21 @@ class TestProtolensChain:
             for stage in stages
         ]
         assert layout == [(["rename_edge_count_amount"], []), ([], ["r:body"])]
-        proto, schema, _instance = cls._value_transform_context()
-        with pytest.raises(
-            panproto.LensError, match="lens path has 2 normal-form groups; one is required"
-        ):
-            chain.instantiate(schema, proto)
+        proto, schema, instance = cls._value_transform_context()
+        lens = chain.instantiate(schema, proto)
+        assert lens.stage_count == 2
+        view, complement = lens.get(instance)
+        shown = obj(json.loads(view.to_json()))
+        assert (shown["amount"], shown["derived"]) == (5, 6)
+        assert len(arr(complement.to_dict()["stages"])) == 2
+        assert lens.put(view, complement).to_json() == instance.to_json()
+        restored = json.loads(lens.put_json(view.to_json(), complement))
+        assert restored == json.loads(instance.to_json())
+        lens.check_laws(instance)
+        renamed = cls._rename_then_compute_sources()[0]
+        other = panproto.ProtolensChain.from_dsl_json(renamed, "r:body").instantiate(schema, proto)
+        with pytest.raises(panproto.LensError, match="path complement has 2 entries"):
+            other.put(view, complement)
 
     def test_mixed_dsl_preserves_transform_order(self) -> None:
         _rename, _compute, mixed = self._rename_then_compute_sources()
@@ -888,17 +926,180 @@ class TestMigration:
         assert compiled is not None
 
     def test_compose_migrations(self) -> None:
-        mb1 = panproto.MigrationBuilder()
-        mb1.map_vertex("a", "b")
-        m1 = mb1.build()
+        proto = panproto.get_builtin_protocol("atproto")
 
-        mb2 = panproto.MigrationBuilder()
-        mb2.map_vertex("b", "c")
-        m2 = mb2.build()
+        def single(vertex: str) -> panproto.Schema:
+            builder = proto.schema()
+            builder.vertex(vertex, "object")
+            return builder.build()
 
-        composed = panproto.compose_migrations(m1, m2)
-        d = composed.to_dict()
-        assert obj(d["vertex_map"]).get("a") == "c"
+        def to(src: str, tgt: str) -> panproto.Migration:
+            builder = panproto.MigrationBuilder()
+            builder.map_vertex(src, tgt)
+            return builder.build()
+
+        composed = panproto.compose_migrations(
+            to("a", "b"), to("b", "c"), single("a"), single("b"), single("c")
+        )
+        assert obj(composed.to_dict()["vertex_map"]).get("a") == "c"
+
+        # The first migration drops a vertex that has the name the second
+        # gives to a vertex that stays: no one migration does both.
+        two = proto.schema()
+        two.vertex("a", "object")
+        two.vertex("c", "object")
+        with pytest.raises(panproto.MigrationError, match="not one migration"):
+            panproto.compose_migrations(
+                to("a", "b"), to("b", "c"), two.build(), single("b"), single("c")
+            )
+
+
+class TestChains:
+    """Chains of several steps, whose get is that of their steps in sequence."""
+
+    ROOT = "com.example.note:body"
+
+    def lexicon(self) -> panproto.Schema:
+        fields: dict[str, JsonValue] = {name: {"type": "string"} for name in ("a", "b", "c")}
+        record: dict[str, JsonValue] = {"type": "object", "properties": fields}
+        main: dict[str, JsonValue] = {"type": "record", "key": "any", "record": record}
+        return panproto.parse_schema_bundle(
+            "atproto", [{"lexicon": 1, "id": "com.example.note", "defs": {"main": main}}]
+        )
+
+    def view(self, chain: panproto.ProtolensChain) -> object:
+        schema, proto = self.lexicon(), panproto.get_builtin_protocol("atproto")
+        lens = chain.instantiate(schema, proto)
+        record = {"a": "A", "b": "B", "c": "C"}
+        source = panproto.Instance.from_json(schema, self.ROOT, json.dumps(record))
+        view, complement = lens.get(source)
+        assert json.loads(lens.put(view, complement).to_json()) == record
+        lens.check_laws(source)
+        return json.loads(view.to_json())
+
+    def test_two_removals(self) -> None:
+        chain = panproto.pipeline(
+            [panproto.remove_field(f"{self.ROOT}.a"), panproto.remove_field(f"{self.ROOT}.b")]
+        )
+        assert self.view(chain) == {"c": "C"}
+
+    def test_a_rename_and_a_removal(self) -> None:
+        chain = panproto.pipeline(
+            [
+                panproto.rename_field(self.ROOT, f"{self.ROOT}.a", "a", "z"),
+                panproto.remove_field(f"{self.ROOT}.b"),
+            ]
+        )
+        assert self.view(chain) == {"z": "A", "c": "C"}
+
+    def test_a_document_with_two_steps(self) -> None:
+        document = {
+            "id": "x",
+            "description": "x",
+            "source": "a",
+            "target": "b",
+            "steps": [{"rename_field": {"old": "a", "new": "z"}}, {"remove_field": "b"}],
+        }
+        chain = panproto.ProtolensChain.from_dsl_json(json.dumps(document), self.ROOT)
+        assert self.view(chain) == {"z": "A", "c": "C"}
+
+    def test_a_removed_value_does_not_appear_in_an_added_field(self) -> None:
+        chain = panproto.pipeline(
+            [
+                panproto.remove_field(f"{self.ROOT}.a"),
+                panproto.add_field(self.ROOT, "fresh", "string"),
+            ]
+        )
+        view = self.view(chain)
+        assert isinstance(view, dict)
+        assert "A" not in view.values()
+
+
+class TestSeveredEdges:
+    """A field whose subtree reaches a vertex that another field also uses."""
+
+    BODY = "com.example.note:body"
+
+    def lexicon(self, tags: bool) -> panproto.Schema:
+        props: dict[str, JsonValue] = {
+            "text": {"type": "string"},
+            "author": {"type": "ref", "ref": "#label"},
+        }
+        if tags:
+            props["tags"] = {"type": "array", "items": {"type": "ref", "ref": "#label"}}
+        label: dict[str, JsonValue] = {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        }
+        record: dict[str, JsonValue] = {
+            "type": "object",
+            "required": ["text"],
+            "properties": props,
+        }
+        document: dict[str, JsonValue] = {
+            "lexicon": 1,
+            "id": "com.example.note",
+            "defs": {
+                "main": {"type": "record", "key": "any", "record": record},
+                "label": label,
+            },
+        }
+        return panproto.parse_schema_bundle("atproto", [document])
+
+    def migration(self, sever: bool) -> panproto.CompiledMigration:
+        new, old = self.lexicon(True), self.lexicon(False)
+
+        def key(edge: panproto.Edge) -> dict[str, JsonValue]:
+            return {"src": edge.src, "tgt": edge.tgt, "kind": edge.kind, "name": edge.name}
+
+        kept = {vertex.id for vertex in old.vertices}
+        old_edges = [key(edge) for edge in old.edges]
+        document: dict[str, JsonValue] = {
+            "vertex_map": {v.id: v.id for v in new.vertices if v.id in kept},
+            "edge_map": [[key(edge), key(edge)] for edge in new.edges if key(edge) in old_edges],
+            "hyper_edge_map": {},
+            "label_map": [],
+            "resolver": [],
+            "hyper_resolver": [],
+            "expr_resolvers": [],
+            "domain": None,
+            "codomain": None,
+        }
+        if sever:
+            document["severed"] = [
+                key(edge)
+                for edge in new.edges
+                if (edge.src, edge.tgt) == (self.BODY, f"{self.BODY}.tags")
+            ]
+        return panproto.compile_migration(panproto.Migration.from_dict(document), new, old)
+
+    RECORDS = (
+        {"text": "hi", "author": {"name": "a"}, "tags": []},
+        {"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}]},
+        {"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}, {"name": "u"}]},
+        {"text": "hi", "tags": [{"name": "t"}]},
+    )
+
+    def test_both_routes_project_and_restore_a_populated_field(self) -> None:
+        new = self.lexicon(True)
+        proto = panproto.get_builtin_protocol("atproto")
+        removal = panproto.remove_field(f"{self.BODY}.tags").instantiate(new, proto)
+        for lens in (self.migration(sever=True), removal):
+            for record in self.RECORDS:
+                source = panproto.Instance.from_json(new, self.BODY, json.dumps(record))
+                view, complement = lens.get(source)
+                expected = {k: v for k, v in record.items() if k != "tags"}
+                assert json.loads(view.to_json()) == expected
+                restored = lens.put(view, complement)
+                assert json.loads(restored.to_json()) == record
+
+    def test_an_omitted_vertex_contracts_and_the_refusal_names_severing(self) -> None:
+        new = self.lexicon(True)
+        record = json.dumps(self.RECORDS[1])
+        source = panproto.Instance.from_json(new, self.BODY, record)
+        with pytest.raises(panproto.PanprotoError, match="sever"):
+            self.migration(sever=False).get(source)
 
 
 # ---------------------------------------------------------------------------
@@ -2521,6 +2722,237 @@ class TestRepositoryDataAccess:
             repo.add_data(str(data), schema_id=head)
 
         assert repo.index()["staged_data"] == []
+
+
+class TestRepositoryCustomProtocols:
+    """A repository stages the protocol a schema was built with."""
+
+    @staticmethod
+    def _protocol(
+        name: str,
+        constraint_sorts: list[str] | None = None,
+        constraint_semantics: dict[str, JsonValue] | None = None,
+    ) -> panproto.Protocol:
+        theory = panproto.create_theory(
+            {
+                "name": f"{name}Theory",
+                "extends": [],
+                "sorts": [],
+                "ops": [],
+                "eqs": [],
+                "directed_eqs": [],
+                "policies": [],
+            }
+        )
+        return panproto.Protocol.from_theories(
+            name,
+            theory,
+            obj_kinds=["object", "field"],
+            edge_rules=[{"edge_kind": "prop", "src_kinds": ["object"], "tgt_kinds": ["field"]}],
+            constraint_sorts=constraint_sorts,
+            constraint_semantics=constraint_semantics,
+        )
+
+    @staticmethod
+    def _schema(
+        protocol: panproto.Protocol, constraints: dict[str, str] | None = None
+    ) -> panproto.Schema:
+        builder = protocol.schema()
+        builder.vertex("r", "object")
+        builder.vertex("r.a", "field")
+        builder.edge("r", "r.a", "prop", "a")
+        for sort, value in (constraints or {}).items():
+            builder.constraint("r.a", sort, value)
+        return builder.build()
+
+    @staticmethod
+    def _record(tmp_path: Path, text: str = '{"a": "abc"}') -> str:
+        path = tmp_path / "record.json"
+        path.write_text(text)
+        return str(path)
+
+    @staticmethod
+    def _fresh_process(code: str, *args: str) -> str:
+        done = subprocess.run(
+            [sys.executable, "-c", f"import sys, panproto\n{code}", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def test_add_stages_the_protocol_the_schema_was_built_with(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        index = repo.add(self._schema(self._protocol("PyCustomAdd")))
+        assert list(obj(index["staged_protocols"])) == ["PyCustomAdd"]
+        repo.add_data(self._record(tmp_path), "k")
+        repo.commit("data", "a")
+        assert repo.decoded_data_at("HEAD")[0]["records"] == [{"a": "abc"}]
+        assert (
+            repo.data_at("HEAD")[0]["protocol_id"] == obj(index["staged_protocols"])["PyCustomAdd"]
+        )
+
+    def test_a_protocol_its_name_already_means_is_not_staged(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        builder = panproto.get_builtin_protocol("json-schema").schema()
+        builder.vertex("r", "object")
+        assert repo.add(builder.build())["staged_protocols"] == {}
+        repo.clear_index()
+        protocol = self._protocol("PyCustomOnce")
+        repo.add(self._schema(protocol))
+        repo.commit("schema", "a")
+        assert repo.add(self._schema(protocol, {"note": "x"}))["staged_protocols"] == {}
+
+    def test_an_unchanged_schema_still_stages_its_protocol(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        repo.add(self._schema(self._protocol("PyCustomChange")))
+        repo.commit("schema", "a")
+        changed = self._protocol("PyCustomChange", constraint_sorts=["note"])
+        with pytest.raises(panproto.VcsError, match="no changes detected"):
+            repo.add(self._schema(changed))
+        assert list(obj(repo.index()["staged_protocols"])) == ["PyCustomChange"]
+
+    def test_two_protocols_of_one_name_are_told_apart(self, tmp_path: Path) -> None:
+        # The schema stages the protocol it was built under, not the latest
+        # one of that name in the process.
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        first = self._schema(
+            self._protocol("PyCustomTwin", ["note"], {"note": "annotation"}), {"note": "x"}
+        )
+        self._schema(self._protocol("PyCustomTwin", ["note"]), {"note": "x"})
+        repo.add(first)
+        repo.add_data(self._record(tmp_path), "k")
+
+    def test_a_second_handle_stages_and_reads(self, tmp_path: Path) -> None:
+        path = str(tmp_path / "repo")
+        repo = panproto.Repository.init(path)
+        other = panproto.Repository.open(path)
+        repo.add(self._schema(self._protocol("PyCustomHandle")))
+        other.add_data(self._record(tmp_path), "k")
+        other.commit("data", "a")
+        assert repo.decoded_data_at("HEAD")[0]["records"] == [{"a": "abc"}]
+
+    def test_a_fresh_process_stages_and_reads(self, tmp_path: Path) -> None:
+        path = str(tmp_path / "repo")
+        repo = panproto.Repository.init(path)
+        repo.add(self._schema(self._protocol("PyCustomFresh")))
+        record = self._record(tmp_path)
+        repo.add_data(record, "first")
+        repo.commit("first", "a")
+        out = self._fresh_process(
+            "r = panproto.Repository.open(sys.argv[1])\n"
+            "r.add_data(sys.argv[2], 'second')\n"
+            "r.commit('second', 'a')\n"
+            "r.add_data(sys.argv[2], 'third')\n"
+            "r.commit('third', 'a')\n"
+            "print(r.decoded_data_at('HEAD')[0]['records'])",
+            path,
+            record,
+        )
+        assert out == "[{'a': 'abc'}]"
+
+    def test_a_fresh_process_reads_data_of_several_protocols(self, tmp_path: Path) -> None:
+        path = str(tmp_path / "repo")
+        repo = panproto.Repository.init(path)
+        record = self._record(tmp_path)
+        for name in ("PyCustomOne", "PyCustomTwo"):
+            repo.add(self._schema(self._protocol(name), {}))
+            repo.add_data(record, name)
+        repo.commit("both", "a")
+        out = self._fresh_process(
+            "r = panproto.Repository.open(sys.argv[1])\n"
+            "print([d['records'] for d in r.decoded_data_at('HEAD')])",
+            path,
+        )
+        assert out == "[[{'a': 'abc'}], [{'a': 'abc'}]]"
+
+    def test_a_fresh_process_stages_under_each_protocol_of_a_commit(self, tmp_path: Path) -> None:
+        path = str(tmp_path / "repo")
+        repo = panproto.Repository.init(path)
+        record = self._record(tmp_path)
+        schema_ids: list[str] = []
+        for name in ("PyCustomFirst", "PyCustomSecond"):
+            index = repo.add(self._schema(self._protocol(name)))
+            schema_ids.append(str(obj(index["staged"])["schema_id"]))
+            repo.add_data(record, name)
+        repo.commit("both", "a")
+        self._fresh_process(
+            "r = panproto.Repository.open(sys.argv[1])\n"
+            "[r.add_data(sys.argv[2], i, schema_id=i) for i in sys.argv[3:]]",
+            path,
+            record,
+            *schema_ids,
+        )
+
+    def test_an_array_with_no_item_edge_is_kept(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        repo.add(self._schema(self._protocol("PyCustomArray")))
+        repo.add_data(self._record(tmp_path, '{"a": ["one", {"b": [2]}]}'), "k")
+        repo.commit("data", "a")
+        assert repo.decoded_data_at("HEAD")[0]["records"] == [{"a": ["one", {"b": [2]}]}]
+
+    def test_amend_records_staged_data(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        repo.add(self._schema(self._protocol("PyCustomAmend")))
+        repo.commit("schema", "a")
+        repo.add_data(self._record(tmp_path), "k")
+        repo.amend("schema and data", "a")
+        assert [d["key"] for d in repo.decoded_data_at("HEAD")] == ["k"]
+
+    def test_redefining_a_protocol_changes_no_committed_data(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        lenient = self._protocol("PyCustomRedefined", ["note"], {"note": "annotation"})
+        repo.add(self._schema(lenient, {"note": "x"}))
+        record = self._record(tmp_path)
+        repo.add_data(record, "k")
+        first = repo.commit("data", "a")
+        repo.add_protocol(self._protocol("PyCustomRedefined", ["note"]))
+        repo.commit("redefined", "a")
+        with pytest.raises(panproto.VcsError, match="no supported meaning"):
+            repo.add_data(record, "k")
+        assert repo.decoded_data_at(first)[0]["records"] == [{"a": "abc"}]
+
+    def test_a_schema_without_its_protocol_needs_one_staged(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        protocol = self._protocol("PyCustomBare")
+        repo.add(panproto.Schema.from_json(self._schema(protocol).to_json()))
+        record = self._record(tmp_path)
+        with pytest.raises(panproto.VcsError, match=r"unknown protocol.*PyCustomBare"):
+            repo.add_data(record, "k")
+        repo.add_protocol(protocol)
+        repo.add_data(record, "k")
+
+    def test_add_protocol_is_recorded(self, tmp_path: Path) -> None:
+        path = str(tmp_path / "repo")
+        repo = panproto.Repository.init(path)
+        document = json.loads(self._schema(self._protocol("PyCustomSource")).to_json())
+        document["protocol"] = "PyCustomStage"
+        repo.add(panproto.Schema.from_json(json.dumps(document)))
+        index = repo.add_protocol(self._protocol("PyCustomStage"))
+        assert list(obj(index["staged_protocols"])) == ["PyCustomStage"]
+        repo.commit("schema", "a")
+        self._fresh_process(
+            "panproto.Repository.open(sys.argv[1]).add_data(sys.argv[2], 'k')",
+            path,
+            self._record(tmp_path),
+        )
+
+    def test_constraint_semantics_reach_validation(self, tmp_path: Path) -> None:
+        repo = panproto.Repository.init(str(tmp_path / "repo"))
+        record = self._record(tmp_path)
+        unread = self._protocol("PyCustomUnread", constraint_sorts=["note"])
+        repo.add(self._schema(unread, {"note": "x"}))
+        with pytest.raises(panproto.VcsError, match="no supported meaning"):
+            repo.add_data(record, "k")
+        repo.clear_index()
+        read = self._protocol(
+            "PyCustomRead",
+            constraint_sorts=["note"],
+            constraint_semantics={"note": "annotation"},
+        )
+        repo.add(self._schema(read, {"note": "x"}))
+        repo.add_data(record, "k")
 
 
 # ---------------------------------------------------------------------------

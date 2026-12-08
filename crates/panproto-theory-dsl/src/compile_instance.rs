@@ -9,10 +9,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use panproto_gat::{Theory, TheoryMorphism};
+use panproto_gat::{OpAssignment, Theory, TheoryMorphism};
 
-use crate::compile_morphism::refused_entry;
-use crate::document::{InstanceSpec, MorphismSpec};
+use crate::compile_morphism::{op_assignment, refused_entry};
+use crate::document::{ImageSpec, InstanceSpec, MorphismSpec};
 use crate::error::TheoryDslError;
 use crate::path::{DocumentPath, PathSegment};
 
@@ -26,11 +26,14 @@ use crate::path::{DocumentPath, PathSegment};
 ///
 /// # Errors
 ///
-/// [`TheoryDslError::TheoryNotFound`] at `class` or `target`,
+/// [`TheoryDslError::TheoryNotFound`] at `class` or `target`;
 /// [`TheoryDslError::InstanceBinding`] at the least binding key naming no
-/// class symbol, and [`TheoryDslError::MorphismCheck`] at the binding it
-/// concerns (at `bindings` for a class symbol left unbound, at the instance
-/// for an equation the morphism does not preserve).
+/// class symbol; [`TheoryDslError::InstanceSortBinding`] at a sort bound to
+/// a term and [`TheoryDslError::TermParse`] at a derived term that does
+/// not parse, the least such key first; and
+/// [`TheoryDslError::MorphismCheck`] at the binding it concerns (at
+/// `bindings` for a class symbol left unbound, at the instance for an
+/// equation the morphism does not preserve).
 pub fn compile_instance(
     spec: &InstanceSpec,
     resolver: &dyn Fn(&str) -> Option<Theory>,
@@ -53,13 +56,21 @@ pub fn compile_instance(
     })?;
 
     let mut sort_map: HashMap<String, String> = HashMap::new();
-    let mut op_map: HashMap<String, String> = HashMap::new();
+    let mut op_map: HashMap<String, ImageSpec> = HashMap::new();
     let mut keys: Vec<&String> = spec.bindings.keys().collect();
     keys.sort();
     for key in keys {
         let value = spec.bindings[key].clone();
         if class.find_sort(key).is_some() {
-            sort_map.insert(key.clone(), value);
+            let ImageSpec::Name(name) = value else {
+                return Err(TheoryDslError::InstanceSortBinding {
+                    instance: spec.instance.clone(),
+                    class: spec.class.clone(),
+                    sort: key.clone(),
+                }
+                .within(&root.key("bindings").key(key)));
+            };
+            sort_map.insert(key.clone(), name);
         } else if class.find_op(key).is_some() {
             op_map.insert(key.clone(), value);
         } else {
@@ -72,17 +83,26 @@ pub fn compile_instance(
         }
     }
 
-    let arcs = |map: &HashMap<String, String>| -> HashMap<Arc<str>, Arc<str>> {
-        map.iter()
-            .map(|(k, v)| (Arc::from(k.as_str()), Arc::from(v.as_str())))
-            .collect()
-    };
+    let mut op_keys: Vec<&String> = op_map.keys().collect();
+    op_keys.sort();
+    let mut assignments: HashMap<Arc<str>, OpAssignment> = HashMap::new();
+    for key in op_keys {
+        let assignment = op_assignment(
+            &op_map[key],
+            &format!("instance '{}' binding of '{key}'", spec.instance),
+        )
+        .map_err(|e| e.within(&root.key("bindings").key(key)))?;
+        assignments.insert(Arc::from(key.as_str()), assignment);
+    }
     let morphism = TheoryMorphism::new(
         spec.instance.as_str(),
         spec.class.as_str(),
         spec.target.as_str(),
-        arcs(&sort_map),
-        arcs(&op_map),
+        sort_map
+            .iter()
+            .map(|(k, v)| (Arc::from(k.as_str()), Arc::from(v.as_str())))
+            .collect(),
+        assignments,
     );
 
     panproto_gat::check_morphism(&morphism, &class, &target).map_err(|e| {

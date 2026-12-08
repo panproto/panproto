@@ -1112,6 +1112,31 @@ pub mod theory {
     /// Infer the sorts of an equation's free variables from operation-input
     /// positions, then require both sides to be fully well typed at one sort.
     fn equation_well_typed(t: &Theory, lhs: &Term, rhs: &Term) -> Result<(), String> {
+        equation_context(t, lhs, rhs).map(|_| ())
+    }
+
+    /// The sorts [`equation_well_typed`] infers for an equation's free
+    /// variables, once both sides are shown well typed at one sort. An
+    /// implicit input of an operation applied in the equation, unsolved by
+    /// the unification, stays a variable named `?op_input_scope_index`
+    /// inside these sorts.
+    fn equation_context(
+        t: &Theory,
+        lhs: &Term,
+        rhs: &Term,
+    ) -> Result<Vec<(Name, SortExpr)>, String> {
+        let ctx: Vec<(Name, SortExpr)> = inferred_sorts(t, lhs, rhs)?.into_iter().collect();
+        sides_agree(t, &ctx, lhs, rhs)?;
+        Ok(ctx)
+    }
+
+    /// The sorts the operation-input positions of an equation's free
+    /// variables give them, unified.
+    fn inferred_sorts(
+        t: &Theory,
+        lhs: &Term,
+        rhs: &Term,
+    ) -> Result<BTreeMap<Name, SortExpr>, String> {
         let mut inferred = BTreeMap::new();
         let mut constraints = Constraints::default();
         let mut next_implicit_scope = 0;
@@ -1146,17 +1171,27 @@ pub mod theory {
         for sort in inferred.values_mut() {
             *sort = substitute_sort_map(sort, &unifier);
         }
-        let ctx: Vec<(Name, SortExpr)> = inferred.into_iter().collect();
+        Ok(inferred)
+    }
+
+    /// Both sides well typed under `ctx`, at one sort; a `case` side is
+    /// checked against the other side's sort.
+    fn sides_agree(
+        t: &Theory,
+        ctx: &[(Name, SortExpr)],
+        lhs: &Term,
+        rhs: &Term,
+    ) -> Result<(), String> {
         let (left, right) = if matches!(lhs, Term::Case(..)) && !matches!(rhs, Term::Case(..)) {
-            let right = infer_term(t, &ctx, rhs)
+            let right = infer_term(t, ctx, rhs)
                 .map_err(|error| format!("the right side is not well typed: {error}"))?;
-            let left = infer_term_with_expected(t, &ctx, lhs, Some(&right))
+            let left = infer_term_with_expected(t, ctx, lhs, Some(&right))
                 .map_err(|error| format!("the left side is not well typed: {error}"))?;
             (left, right)
         } else {
-            let left = infer_term(t, &ctx, lhs)
+            let left = infer_term(t, ctx, lhs)
                 .map_err(|error| format!("the left side is not well typed: {error}"))?;
-            let right = infer_term_with_expected(t, &ctx, rhs, Some(&left))
+            let right = infer_term_with_expected(t, ctx, rhs, Some(&left))
                 .map_err(|error| format!("the right side is not well typed: {error}"))?;
             (left, right)
         };
@@ -1167,6 +1202,26 @@ pub mod theory {
                 "the equation relates terms of different sorts: {left:?} and {right:?}"
             ))
         }
+    }
+
+    /// The sorts of a law's or goal's variables for entailment: the
+    /// inferred ones, and a variable side's taken from the other side.
+    fn entailment_sorts(t: &Theory, lhs: &Term, rhs: &Term) -> Option<BTreeMap<Name, SortExpr>> {
+        let mut sorts = inferred_sorts(t, lhs, rhs).ok()?;
+        for (side, other) in [(lhs, rhs), (rhs, lhs)] {
+            if let Term::Var(x) = side
+                && !sorts.contains_key(x)
+            {
+                let ctx: Vec<(Name, SortExpr)> =
+                    sorts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let sort = infer_term(t, &ctx, other).ok()?;
+                sorts.insert(x.clone(), sort);
+            }
+        }
+        let ctx: Vec<(Name, SortExpr)> =
+            sorts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        sides_agree(t, &ctx, lhs, rhs).ok()?;
+        Some(sorts)
     }
 
     fn sort_mentions_var(sort: &SortExpr, name: &str) -> bool {
@@ -2502,221 +2557,1236 @@ pub mod theory {
         }
     }
 
-    fn match_rule(pattern: &Term, value: &Term, substitution: &mut BTreeMap<Name, Term>) -> bool {
-        match_rule_under(pattern, value, substitution, &BTreeMap::new())
+    // ─── entailment within a budget: L-theories-7 clause 3 ─────────────
+
+    /// A vertex of the saturation graph: an operation applied to vertices,
+    /// or a constant (each constant its own vertex).
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Vertex {
+        Apply(Name, Vec<usize>),
+        Constant,
     }
 
-    fn match_rule_under(
-        pattern: &Term,
-        value: &Term,
-        substitution: &mut BTreeMap<Name, Term>,
-        bound: &BTreeMap<Name, Name>,
-    ) -> bool {
-        match (pattern, value) {
-            (Term::Var(name), Term::Var(value_name)) if bound.contains_key(name) => {
-                bound.get(name) == Some(value_name)
-            }
-            (Term::Var(name), value) => match substitution.entry(name.clone()) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.get() == value,
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(value.clone());
-                    true
-                }
-            },
-            (Term::App(left, left_args), Term::App(right, right_args)) => {
-                left == right
-                    && left_args.len() == right_args.len()
-                    && left_args
-                        .iter()
-                        .zip(right_args)
-                        .all(|(left, right)| match_rule_under(left, right, substitution, bound))
-            }
-            (Term::Hole(left), Term::Hole(right)) => left == right,
-            (
-                Term::Let(left_name, left_bound, left_body),
-                Term::Let(right_name, right_bound, right_body),
-            ) => {
-                if !match_rule_under(left_bound, right_bound, substitution, bound) {
-                    return false;
-                }
-                let mut nested = bound.clone();
-                nested.insert(left_name.clone(), right_name.clone());
-                match_rule_under(left_body, right_body, substitution, &nested)
-            }
-            (
-                Term::Case(left_scrutinee, left_branches),
-                Term::Case(right_scrutinee, right_branches),
-            ) => {
-                match_rule_under(left_scrutinee, right_scrutinee, substitution, bound)
-                    && left_branches.len() == right_branches.len()
-                    && left_branches
-                        .iter()
-                        .zip(right_branches)
-                        .all(|(left, right)| {
-                            if left.constructor != right.constructor
-                                || left.binders.len() != right.binders.len()
-                            {
-                                return false;
-                            }
-                            let mut nested = bound.clone();
-                            for (left, right) in left.binders.iter().zip(&right.binders) {
-                                nested.insert(left.clone(), right.clone());
-                            }
-                            match_rule_under(&left.body, &right.body, substitution, &nested)
-                        })
-            }
-            _ => false,
-        }
+    /// A sort read up to the partition: a sort name applied to vertices.
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct GraphSort {
+        name: Name,
+        arguments: Vec<usize>,
     }
 
-    fn instantiate_rule(template: &Term, substitution: &BTreeMap<Name, Term>) -> Term {
-        let binders: Vec<(Name, SortExpr)> = substitution
-            .keys()
-            .cloned()
-            .map(|name| (name, SortExpr::Name(String::new())))
-            .collect();
-        let arguments: Vec<Term> = binders
-            .iter()
-            .filter_map(|(name, _)| substitution.get(name).cloned())
-            .collect();
-        subst_term(template, &binders, &arguments)
+    /// A usable law: two first-order sides, the sorts of their variables,
+    /// and whether it is a directed equation (matched by its left side in
+    /// a directed round).
+    struct UsableLaw {
+        left: Term,
+        right: Term,
+        sorts: BTreeMap<Name, SortExpr>,
+        directed: bool,
     }
 
-    fn rewrite_root(term: &Term, rules: &[(Term, Term)]) -> Option<Term> {
-        for (lhs, rhs) in rules {
-            let mut substitution = BTreeMap::new();
-            if match_rule(lhs, term, &mut substitution) {
-                return Some(instantiate_rule(rhs, &substitution));
-            }
-        }
-        None
+    /// A saturation step that leaves the question undecided.
+    struct Undecided;
+
+    /// Instances of laws: a law's position and the block of each of its
+    /// variables.
+    type Instances = BTreeSet<(usize, Vec<(Name, usize)>)>;
+
+    /// The saturation graph of one entailment question.
+    struct Graph<'t> {
+        theory: &'t Theory,
+        /// The terms of the goal plus the budget: the most terms the graph
+        /// may hold and the most entries any list of the search may hold.
+        capacity: usize,
+        vertices: Vec<Vertex>,
+        sorts: Vec<Option<GraphSort>>,
+        /// The least vertex of each vertex's block.
+        block: Vec<usize>,
+        /// Each operation vertex by its operation and argument blocks.
+        table: BTreeMap<(Name, Vec<usize>), usize>,
+        constants: usize,
+        opaque: Vec<(Term, usize)>,
+        /// An unusable law, a term without a sort, or an opaque constant.
+        escaped: bool,
+        /// An instance with a variable its matched side lacks.
+        unbound: bool,
+        /// Each block's sort, as of the last closure.
+        block_sorts: BTreeMap<usize, Option<GraphSort>>,
+        /// Each block's distinct (operation, argument blocks), as of the last
+        /// closure.
+        shapes: BTreeMap<usize, BTreeSet<(Name, Vec<usize>)>>,
     }
 
-    fn term_depth(term: &Term) -> usize {
+    fn first_order(term: &Term) -> bool {
         match term {
-            Term::Var(_) | Term::Hole(_) => 1,
-            Term::App(_, arguments) => 1 + arguments.iter().map(term_depth).max().unwrap_or(0),
-            Term::Let(_, bound, body) => 1 + term_depth(bound).max(term_depth(body)),
+            Term::Var(_) => true,
+            Term::App(_, arguments) => arguments.iter().all(first_order),
+            Term::Case(..) | Term::Let(..) | Term::Hole(_) => false,
+        }
+    }
+
+    fn variables_of(term: &Term) -> BTreeSet<Name> {
+        let mut out = BTreeSet::new();
+        free_vars(term, &mut out);
+        out
+    }
+
+    /// Every `let` replaced by its body under its binding, and every `case`
+    /// on an application of one of its branches' constructors (with as many
+    /// arguments as binders) replaced by that branch.
+    fn contract(term: &Term) -> Term {
+        match term {
+            Term::Var(_) | Term::Hole(_) => term.clone(),
+            Term::App(operation, arguments) => {
+                Term::App(operation.clone(), arguments.iter().map(contract).collect())
+            }
+            Term::Let(name, bound, body) => contract(&subst_term(
+                body,
+                &[(name.clone(), SortExpr::Name(String::new()))],
+                &[contract(bound)],
+            )),
             Term::Case(scrutinee, branches) => {
-                1 + branches
-                    .iter()
-                    .map(|branch| term_depth(&branch.body))
-                    .fold(term_depth(scrutinee), usize::max)
+                let scrutinee = contract(scrutinee);
+                if let Term::App(operation, arguments) = &scrutinee
+                    && let Some(branch) = branches.iter().find(|branch| {
+                        branch.constructor == *operation && branch.binders.len() == arguments.len()
+                    })
+                {
+                    let binders: Vec<(Name, SortExpr)> = branch
+                        .binders
+                        .iter()
+                        .map(|b| (b.clone(), SortExpr::Name(String::new())))
+                        .collect();
+                    return contract(&subst_term(&branch.body, &binders, arguments));
+                }
+                Term::Case(
+                    Box::new(scrutinee),
+                    branches
+                        .iter()
+                        .map(|branch| CaseBranch {
+                            constructor: branch.constructor.clone(),
+                            binders: branch.binders.clone(),
+                            body: contract(&branch.body),
+                        })
+                        .collect(),
+                )
             }
         }
     }
 
-    fn normalize_bounded(term: &Term, rules: &[(Term, Term)], budget: u32) -> Result<Term, u32> {
-        fn inner(
-            term: &Term,
-            rules: &[(Term, Term)],
-            steps: &mut u32,
-            budget: u32,
-            depth_limit: usize,
-        ) -> Result<Term, u32> {
-            let mut current = term.clone();
-            loop {
-                if *steps >= budget || term_depth(&current) > depth_limit {
-                    return Err(*steps);
+    impl Graph<'_> {
+        fn block_of(&self, vertex: usize) -> usize {
+            self.block[vertex]
+        }
+
+        fn count(&self) -> usize {
+            self.table.len() + self.constants
+        }
+
+        fn blocks(&self) -> BTreeSet<usize> {
+            self.block.iter().copied().collect()
+        }
+
+        fn constant(&mut self) -> usize {
+            let vertex = self.vertices.len();
+            self.vertices.push(Vertex::Constant);
+            self.constants += 1;
+            self.sorts.push(None);
+            self.block.push(vertex);
+            vertex
+        }
+
+        /// The block of `term` with its variables read through `names`,
+        /// adding what is missing. A variable `names` lacks, a `case`, a
+        /// `let` or a hole is an opaque constant, one per class of terms
+        /// that agree in one context.
+        fn insert(&mut self, term: &Term, names: &BTreeMap<Name, usize>, level: usize) -> usize {
+            match term {
+                Term::Var(x) if names.contains_key(x) => self.block_of(names[x]),
+                Term::App(operation, arguments) => {
+                    let mut blocks = Vec::new();
+                    for argument in arguments {
+                        blocks.push(self.insert(argument, names, level));
+                    }
+                    self.apply(operation, &blocks, level)
                 }
-                let normalized = match current {
-                    Term::Var(_) | Term::Hole(_) => current,
-                    Term::App(operation, arguments) => Term::App(
-                        operation,
-                        arguments
-                            .iter()
-                            .map(|argument| inner(argument, rules, steps, budget, depth_limit))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    ),
-                    Term::Let(name, bound, body) => {
-                        let bound = inner(&bound, rules, steps, budget, depth_limit)?;
-                        current =
-                            subst_term(&body, &[(name, SortExpr::Name(String::new()))], &[bound]);
+                _ => {
+                    for (seen, vertex) in &self.opaque {
+                        let pair = alpha(seen, term);
+                        if pair.0 == pair.1 {
+                            return self.block_of(*vertex);
+                        }
+                    }
+                    let vertex = self.constant();
+                    self.opaque.push((term.clone(), vertex));
+                    self.escaped = true;
+                    vertex
+                }
+            }
+        }
+
+        /// The block of `operation(arguments)`, the vertex created (after its
+        /// sort is worked out) when no vertex has that operation and those
+        /// argument blocks.
+        fn apply(&mut self, operation: &str, arguments: &[usize], level: usize) -> usize {
+            let arguments: Vec<usize> = arguments.iter().map(|&a| self.block_of(a)).collect();
+            let key = (operation.to_owned(), arguments.clone());
+            if let Some(&vertex) = self.table.get(&key) {
+                return self.block_of(vertex);
+            }
+            let sort = if level > self.theory.ops.len() {
+                None
+            } else {
+                self.sort_of_application(operation, &arguments, level + 1)
+            };
+            if let Some(&vertex) = self.table.get(&key) {
+                return self.block_of(vertex);
+            }
+            if sort.is_none() {
+                self.escaped = true;
+            }
+            let vertex = self.vertices.len();
+            self.vertices.push(Vertex::Apply(key.0.clone(), arguments));
+            self.sorts.push(sort);
+            self.block.push(vertex);
+            self.table.insert(key, vertex);
+            vertex
+        }
+
+        /// A block's sort: as of the last closure, or a vertex's own when it
+        /// came after.
+        fn sort_of_block(&self, block: usize) -> Option<GraphSort> {
+            let block = self.block_of(block);
+            self.block_sorts
+                .get(&block)
+                .cloned()
+                .unwrap_or_else(|| self.sorts[block].clone())
+        }
+
+        /// The output sort of `operation` applied to `arguments`, the explicit
+        /// inputs read from the arguments and each implicit input from the
+        /// first explicit input sort that has it as a whole argument.
+        fn sort_of_application(
+            &mut self,
+            operation: &str,
+            arguments: &[usize],
+            level: usize,
+        ) -> Option<GraphSort> {
+            let declaration = find_op(self.theory, operation)?.clone();
+            if declaration.explicit_arity() != arguments.len() {
+                return None;
+            }
+            let mut inputs: BTreeMap<Name, usize> = BTreeMap::new();
+            let mut next = 0;
+            for (name, declared, implicit) in &declaration.inputs {
+                if *implicit == Implicit::Yes {
+                    continue;
+                }
+                let argument = arguments[next];
+                next += 1;
+                let found = self.sort_of_block(argument)?;
+                if declared.head() != found.name
+                    || sort_arguments(declared).len() != found.arguments.len()
+                {
+                    return None;
+                }
+                for (pattern, &block) in sort_arguments(declared).iter().zip(&found.arguments) {
+                    if let Term::Var(x) = pattern
+                        && !inputs.contains_key(x)
+                    {
+                        inputs.insert(x.clone(), block);
                         continue;
                     }
-                    Term::Case(scrutinee, branches) => {
-                        let scrutinee = inner(&scrutinee, rules, steps, budget, depth_limit)?;
-                        if let Term::App(operation, arguments) = &scrutinee
-                            && let Some(branch) = branches.iter().find(|branch| {
-                                branch.constructor == *operation
-                                    && branch.binders.len() == arguments.len()
-                            })
-                        {
-                            let binders = branch
-                                .binders
-                                .iter()
-                                .cloned()
-                                .map(|name| (name, SortExpr::Name(String::new())))
-                                .collect::<Vec<_>>();
-                            current = subst_term(&branch.body, &binders, arguments);
-                            continue;
-                        }
-                        Term::Case(
-                            Box::new(scrutinee),
-                            branches
-                                .iter()
-                                .map(|branch| {
-                                    Ok(CaseBranch {
-                                        constructor: branch.constructor.clone(),
-                                        binders: branch.binders.clone(),
-                                        body: inner(
-                                            &branch.body,
-                                            rules,
-                                            steps,
-                                            budget,
-                                            depth_limit,
-                                        )?,
-                                    })
-                                })
-                                .collect::<Result<Vec<_>, u32>>()?,
-                        )
+                    if !first_order(pattern)
+                        || !variables_of(pattern).iter().all(|x| inputs.contains_key(x))
+                    {
+                        return None;
                     }
-                };
-                if *steps >= budget {
-                    return Err(*steps);
+                    let inserted = self.insert(pattern, &inputs, level);
+                    if self.block_of(inserted) != self.block_of(block) {
+                        return None;
+                    }
                 }
-                let Some(next) = rewrite_root(&normalized, rules) else {
-                    return Ok(normalized);
-                };
-                *steps += 1;
-                current = next;
+                inputs.insert(name.clone(), argument);
+            }
+            let mut output = Vec::new();
+            for argument in sort_arguments(&declaration.output) {
+                if !first_order(argument)
+                    || !variables_of(argument)
+                        .iter()
+                        .all(|x| inputs.contains_key(x))
+                {
+                    return None;
+                }
+                output.push(self.insert(argument, &inputs, level));
+            }
+            Some(GraphSort {
+                name: declaration.output.head().to_owned(),
+                arguments: output,
+            })
+        }
+
+        fn merge(&mut self, a: usize, b: usize) -> bool {
+            let (a, b) = (self.block_of(a), self.block_of(b));
+            if a == b {
+                return false;
+            }
+            let (keep, drop) = (a.min(b), a.max(b));
+            for block in &mut self.block {
+                if *block == drop {
+                    *block = keep;
+                }
+            }
+            true
+        }
+
+        /// Merge blocks until equal operations on equal blocks share a
+        /// block, then record each block's sort and shapes. Two different
+        /// sorts in one block are undecided.
+        fn close(&mut self) -> Result<(), Undecided> {
+            loop {
+                let mut table: BTreeMap<(Name, Vec<usize>), usize> = BTreeMap::new();
+                let mut merged = false;
+                for vertex in 0..self.vertices.len() {
+                    let Vertex::Apply(operation, arguments) = self.vertices[vertex].clone() else {
+                        continue;
+                    };
+                    let key = (
+                        operation,
+                        arguments.iter().map(|&a| self.block_of(a)).collect(),
+                    );
+                    if let Some(&other) = table.get(&key) {
+                        merged |= self.merge(other, vertex);
+                    } else {
+                        table.insert(key, vertex);
+                    }
+                }
+                if !merged {
+                    self.table = table;
+                    break;
+                }
+            }
+            let mut block_sorts: BTreeMap<usize, Option<GraphSort>> = BTreeMap::new();
+            for vertex in 0..self.vertices.len() {
+                let block = self.block_of(vertex);
+                let sort = self.sorts[vertex].as_ref().map(|sort| GraphSort {
+                    name: sort.name.clone(),
+                    arguments: sort.arguments.iter().map(|&a| self.block_of(a)).collect(),
+                });
+                let slot = block_sorts.entry(block).or_insert(None);
+                if let Some(sort) = sort {
+                    if slot.as_ref().is_some_and(|existing| *existing != sort) {
+                        return Err(Undecided);
+                    }
+                    *slot = Some(sort);
+                }
+            }
+            self.block_sorts = block_sorts;
+            self.shapes = self
+                .blocks()
+                .into_iter()
+                .map(|b| (b, BTreeSet::new()))
+                .collect();
+            for (key, &vertex) in &self.table {
+                let block = self.block_of(vertex);
+                if let Some(shapes) = self.shapes.get_mut(&block) {
+                    shapes.insert(key.clone());
+                }
+            }
+            Ok(())
+        }
+
+        /// Undecided when a list of `length` entries exceeds the capacity.
+        const fn bounded(&self, length: usize) -> Result<(), Undecided> {
+            if length > self.capacity {
+                Err(Undecided)
+            } else {
+                Ok(())
             }
         }
 
-        let depth_limit = rules
-            .iter()
-            .map(|(lhs, rhs)| term_depth(lhs).max(term_depth(rhs)))
-            .fold(term_depth(term), usize::max)
-            + 64;
-        let mut steps = 0;
-        inner(term, rules, &mut steps, budget, depth_limit)
+        /// Every assignment extending `assignment` under which `pattern`
+        /// names a term of `block`, each variable's block having the
+        /// variable's sort; undecided when these, or the partial ones
+        /// after an argument, outnumber the capacity.
+        fn assignments(
+            &self,
+            pattern: &Term,
+            block: usize,
+            assignment: &BTreeMap<Name, usize>,
+            law: &UsableLaw,
+        ) -> Result<Vec<BTreeMap<Name, usize>>, Undecided> {
+            match pattern {
+                Term::Var(x) => self.assign(x, block, assignment, law),
+                Term::App(operation, arguments) => {
+                    let mut out = Vec::new();
+                    for (shape, children) in self.shapes.get(&block).into_iter().flatten() {
+                        if shape != operation || children.len() != arguments.len() {
+                            continue;
+                        }
+                        let mut partial = vec![assignment.clone()];
+                        for (argument, &child) in arguments.iter().zip(children) {
+                            let mut grown = Vec::new();
+                            for a in &partial {
+                                grown.extend(self.assignments(argument, child, a, law)?);
+                                self.bounded(grown.len())?;
+                            }
+                            partial = grown;
+                        }
+                        out.extend(partial);
+                        self.bounded(out.len())?;
+                    }
+                    Ok(out)
+                }
+                Term::Case(..) | Term::Let(..) | Term::Hole(_) => Ok(Vec::new()),
+            }
+        }
+
+        /// `assignment` with `x` sent to `block`, checked against `x`'s
+        /// sort when it has one (an implicit variable has none).
+        fn assign(
+            &self,
+            x: &str,
+            block: usize,
+            assignment: &BTreeMap<Name, usize>,
+            law: &UsableLaw,
+        ) -> Result<Vec<BTreeMap<Name, usize>>, Undecided> {
+            if let Some(&bound) = assignment.get(x) {
+                return Ok(if bound == block {
+                    vec![assignment.clone()]
+                } else {
+                    Vec::new()
+                });
+            }
+            let mut assignment = assignment.clone();
+            assignment.insert(x.to_owned(), block);
+            let Some(expected) = law.sorts.get(x) else {
+                return Ok(vec![assignment]);
+            };
+            let Some(Some(found)) = self.block_sorts.get(&block) else {
+                return Ok(Vec::new());
+            };
+            if expected.head() != found.name
+                || sort_arguments(expected).len() != found.arguments.len()
+            {
+                return Ok(Vec::new());
+            }
+            let mut partial = vec![assignment];
+            for (argument, &child) in sort_arguments(expected).iter().zip(&found.arguments) {
+                let mut grown = Vec::new();
+                for a in &partial {
+                    grown.extend(self.assignments(argument, child, a, law)?);
+                    self.bounded(grown.len())?;
+                }
+                partial = grown;
+            }
+            Ok(partial)
+        }
+
+        /// Insert every application the graph lacks: each operation (by
+        /// name, its last declaration) on each tuple of blocks whose sorts
+        /// are its explicit input sorts under the inputs read so far.
+        /// `Ok(false)` when none is missing. An input sort with an argument
+        /// other than a variable, or more partial tuples or missing
+        /// applications than the capacity, is undecided.
+        fn completion(&mut self) -> Result<bool, Undecided> {
+            let blocks: Vec<usize> = self.blocks().into_iter().collect();
+            let names: BTreeSet<Name> = self.theory.ops.iter().map(|o| o.name.clone()).collect();
+            let mut missing: Vec<(Name, Vec<usize>)> = Vec::new();
+            for name in names {
+                let Some(declaration) = find_op(self.theory, &name) else {
+                    continue;
+                };
+                if declaration.inputs.iter().any(|(_, sort, _)| {
+                    sort_arguments(sort)
+                        .iter()
+                        .any(|a| !matches!(a, Term::Var(_)))
+                }) {
+                    return Err(Undecided);
+                }
+                let mut partial: Vec<(Vec<usize>, BTreeMap<Name, usize>)> =
+                    vec![(Vec::new(), BTreeMap::new())];
+                for (input, declared, implicit) in &declaration.inputs {
+                    if *implicit == Implicit::Yes {
+                        continue;
+                    }
+                    let mut grown = Vec::new();
+                    for (tuple, read) in &partial {
+                        for &block in &blocks {
+                            let Some(Some(found)) = self.block_sorts.get(&block) else {
+                                continue;
+                            };
+                            if declared.head() != found.name
+                                || sort_arguments(declared).len() != found.arguments.len()
+                            {
+                                continue;
+                            }
+                            let mut read = read.clone();
+                            let agrees = sort_arguments(declared).iter().zip(&found.arguments).all(
+                                |(argument, &at)| {
+                                    let Term::Var(x) = argument else {
+                                        return false;
+                                    };
+                                    *read.entry(x.clone()).or_insert(at) == at
+                                },
+                            );
+                            if agrees {
+                                read.insert(input.clone(), block);
+                                let mut tuple = tuple.clone();
+                                tuple.push(block);
+                                grown.push((tuple, read));
+                                self.bounded(grown.len())?;
+                            }
+                        }
+                    }
+                    partial = grown;
+                }
+                for (tuple, _) in partial {
+                    if !self.table.contains_key(&(name.clone(), tuple.clone())) {
+                        missing.push((name.clone(), tuple));
+                        self.bounded(missing.len())?;
+                    }
+                }
+            }
+            if missing.is_empty() {
+                return Ok(false);
+            }
+            for (operation, tuple) in missing {
+                self.apply(&operation, &tuple, 0);
+            }
+            Ok(true)
+        }
+
+        /// Every instance against the graph as of the last closure: of the
+        /// left sides of directed equations only when `directed`, of either
+        /// side of every law otherwise.
+        fn instances(
+            &mut self,
+            laws: &[UsableLaw],
+            directed: bool,
+        ) -> Result<Instances, Undecided> {
+            let mut found = BTreeSet::new();
+            let blocks: Vec<usize> = self.blocks().into_iter().collect();
+            for (index, law) in laws.iter().enumerate() {
+                let sides: Vec<(&Term, &Term)> = if !directed {
+                    vec![(&law.left, &law.right), (&law.right, &law.left)]
+                } else if law.directed
+                    && variables_of(&law.right).is_subset(&variables_of(&law.left))
+                {
+                    vec![(&law.left, &law.right)]
+                } else {
+                    Vec::new()
+                };
+                for (side, other) in sides {
+                    let matched = variables_of(side);
+                    let free: Vec<Name> = variables_of(other)
+                        .into_iter()
+                        .filter(|x| !matched.contains(x))
+                        .collect();
+                    for &block in &blocks {
+                        for assignment in self.assignments(side, block, &BTreeMap::new(), law)? {
+                            if !free.is_empty() {
+                                self.unbound = true;
+                            }
+                            let mut complete = vec![assignment];
+                            for x in &free {
+                                let mut grown = Vec::new();
+                                for a in &complete {
+                                    for &b in &blocks {
+                                        grown.extend(self.assign(x, b, a, law)?);
+                                        self.bounded(grown.len())?;
+                                    }
+                                }
+                                complete = grown;
+                            }
+                            for a in complete {
+                                let key: Vec<(Name, usize)> = law
+                                    .sorts
+                                    .keys()
+                                    .filter_map(|x| a.get(x).map(|&b| (x.clone(), b)))
+                                    .collect();
+                                found.insert((index, key));
+                                self.bounded(found.len())?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(found)
+        }
     }
 
+    /// The law `lhs = rhs` of `theory` with the sorts of its variables, when
+    /// both sides are first order and the equation is well typed;
+    /// `directed` when it is a directed equation.
+    fn usable_law(theory: &Theory, lhs: &Term, rhs: &Term, directed: bool) -> Option<UsableLaw> {
+        if !first_order(lhs) || !first_order(rhs) {
+            return None;
+        }
+        Some(UsableLaw {
+            left: lhs.clone(),
+            right: rhs.clone(),
+            sorts: entailment_sorts(theory, lhs, rhs)?,
+            directed,
+        })
+    }
+
+    /// Whether `target` entails `x = y` for two distinct variables of an
+    /// unfixed sort: only a law with a variable for a side rewrites a whole
+    /// variable, so with every law usable and none such, it does not.
+    fn distinct_variables_within(target: &Theory, budget: u32) -> Result<bool, u32> {
+        let stated = target
+            .eqs
+            .iter()
+            .map(|e| (&e.lhs, &e.rhs))
+            .chain(target.directed_eqs.iter().map(|e| (&e.lhs, &e.rhs)));
+        for (left, right) in stated {
+            if usable_law(target, left, right, false).is_none()
+                || matches!(left, Term::Var(_))
+                || matches!(right, Term::Var(_))
+            {
+                return Err(budget);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A constant for each free variable of the goal and each implicit
+    /// variable their sorts mention, each given its sort once the sorts its
+    /// arguments mention are given; a constant left without one escapes.
+    fn goal_constants(
+        graph: &mut Graph<'_>,
+        target: &Theory,
+        context: &BTreeMap<Name, SortExpr>,
+        lhs: &Term,
+        rhs: &Term,
+    ) -> BTreeMap<Name, usize> {
+        let mut free = variables_of(lhs);
+        free.extend(variables_of(rhs));
+        let free: Vec<Name> = free
+            .into_iter()
+            .filter(|x| context.contains_key(x))
+            .collect();
+        let mut implicit: BTreeSet<Name> = BTreeSet::new();
+        for x in &free {
+            for argument in sort_arguments(&context[x]) {
+                implicit.extend(
+                    variables_of(argument)
+                        .into_iter()
+                        .filter(|y| !context.contains_key(y)),
+                );
+            }
+        }
+        let mut names: BTreeMap<Name, usize> = BTreeMap::new();
+        for x in free.iter().chain(&implicit) {
+            let vertex = graph.constant();
+            names.insert(x.clone(), vertex);
+        }
+        let mut waiting: BTreeMap<Name, SortExpr> = BTreeMap::new();
+        for x in &free {
+            waiting.insert(x.clone(), context[x].clone());
+        }
+        for y in &implicit {
+            // The first free variable, then the first position, holding `y`
+            // as a whole argument names its parameter sort.
+            let owner = free.iter().find_map(|x| {
+                sort_arguments(&context[x])
+                    .iter()
+                    .position(|a| *a == Term::Var(y.clone()))
+                    .map(|j| (x, j))
+            });
+            let sort = owner.and_then(|(x, j)| {
+                let declared = find_sort(target, context[x].head())?;
+                let (_, parameter) = declared.params.get(j)?;
+                let earlier: BTreeMap<Name, Term> = declared
+                    .params
+                    .iter()
+                    .zip(sort_arguments(&context[x]))
+                    .take(j)
+                    .map(|((p, _), a)| (p.clone(), a.clone()))
+                    .collect();
+                Some(substitute_sort_map(parameter, &earlier))
+            });
+            match sort {
+                Some(sort) => {
+                    waiting.insert(y.clone(), sort);
+                }
+                None => graph.escaped = true,
+            }
+        }
+        let mut given: BTreeSet<Name> = BTreeSet::new();
+        while let Some(x) = waiting
+            .iter()
+            .find(|(_, sort)| {
+                sort_arguments(sort)
+                    .iter()
+                    .all(|a| variables_of(a).iter().all(|y| given.contains(y)))
+            })
+            .map(|(x, _)| x.clone())
+        {
+            let Some(sort) = waiting.remove(&x) else {
+                break;
+            };
+            let arguments = sort_arguments(&sort)
+                .iter()
+                .map(|a| graph.insert(a, &names, 0))
+                .collect();
+            graph.sorts[names[&x]] = Some(GraphSort {
+                name: sort.head().to_owned(),
+                arguments,
+            });
+            given.insert(x);
+        }
+        if !waiting.is_empty() {
+            graph.escaped = true;
+        }
+        names
+    }
+
+    /// Whether `target` entails `lhs = rhs` (L-theories-7 clause 3):
+    /// `Ok(true)` when shown, `Ok(false)` when shown not to, `Err(budget)`
+    /// when undecided within `budget`.
     fn derivable_within(lhs: &Term, rhs: &Term, target: &Theory, budget: u32) -> Result<bool, u32> {
+        let undecided = Err(budget);
         let initial = alpha(lhs, rhs);
         if initial.0 == initial.1 {
             return Ok(true);
         }
-        let directed: Vec<(Term, Term)> = target
-            .directed_eqs
-            .iter()
-            .map(|equation| (equation.lhs.clone(), equation.rhs.clone()))
-            .collect();
-        let common = |rules: &[(Term, Term)]| -> Result<bool, u32> {
-            let left = normalize_bounded(lhs, rules, budget)?;
-            let right = normalize_bounded(rhs, rules, budget)?;
-            let normalized = alpha(&left, &right);
-            Ok(normalized.0 == normalized.1)
+        if let (Term::Var(x), Term::Var(y)) = (lhs, rhs) {
+            return match distinct_variables_within(target, budget) {
+                Err(_) if distinct_variables_refuted(target, x, y) => Ok(false),
+                verdict => verdict,
+            };
+        }
+        let Some(context) = entailment_sorts(target, lhs, rhs) else {
+            return undecided;
         };
-        if common(&directed)? {
+        let mut graph = Graph {
+            theory: target,
+            capacity: usize::MAX,
+            vertices: Vec::new(),
+            sorts: Vec::new(),
+            block: Vec::new(),
+            table: BTreeMap::new(),
+            constants: 0,
+            opaque: Vec::new(),
+            escaped: false,
+            unbound: false,
+            block_sorts: BTreeMap::new(),
+            shapes: BTreeMap::new(),
+        };
+        let mut laws = Vec::new();
+        let stated = target
+            .eqs
+            .iter()
+            .map(|e| (&e.lhs, &e.rhs, false))
+            .chain(target.directed_eqs.iter().map(|e| (&e.lhs, &e.rhs, true)));
+        for (left, right, directed) in stated {
+            match usable_law(target, left, right, directed) {
+                Some(law) => laws.push(law),
+                None => graph.escaped = true,
+            }
+        }
+        let names = goal_constants(&mut graph, target, &context, lhs, rhs);
+        let left = graph.insert(&contract(lhs), &names, 0);
+        let right = graph.insert(&contract(rhs), &names, 0);
+        if graph.close().is_err() {
+            return if finite_counter_model(target, &contract(lhs), &contract(rhs), &context) {
+                Ok(false)
+            } else {
+                undecided
+            };
+        }
+        if graph.block_of(left) == graph.block_of(right) {
             return Ok(true);
         }
-        let mut full = directed;
-        for equation in &target.eqs {
-            full.push((equation.lhs.clone(), equation.rhs.clone()));
-            full.push((equation.rhs.clone(), equation.lhs.clone()));
+        graph.capacity = graph
+            .count()
+            .saturating_add(usize::try_from(budget).unwrap_or(usize::MAX));
+        match saturate(&mut graph, &laws, (left, right)) {
+            Ok(verdict) => Ok(verdict),
+            Err(Undecided) => {
+                if finite_counter_model(target, &contract(lhs), &contract(rhs), &context) {
+                    Ok(false)
+                } else {
+                    undecided
+                }
+            }
         }
-        common(&full)
+    }
+
+    /// The most elements of a carrier of a counter-model.
+    const COUNTER_MODEL_ELEMENTS: usize = 3;
+    /// The most steps of one counter-model search.
+    const COUNTER_MODEL_STEPS: usize = 1 << 20;
+
+    /// The finite signature of a counter-model search: the sort names in
+    /// declaration order, and each operation (by name, its last
+    /// declaration) with its input and output sort names.
+    struct FiniteSignature {
+        sorts: Vec<Name>,
+        operations: BTreeMap<Name, (Vec<Name>, Name)>,
+        laws: Vec<(Term, Term, BTreeMap<Name, Name>)>,
+    }
+
+    /// A partial interpretation: each filled cell (operation and argument
+    /// elements) with its value.
+    type Table = BTreeMap<Name, BTreeMap<Vec<usize>, usize>>;
+
+    /// A cell left to fill: its operation, its argument elements and the
+    /// size of its output carrier.
+    type OpenCell = (Name, Vec<usize>, usize);
+
+    /// Whether a model of `target`, each carrier of 1 to
+    /// `COUNTER_MODEL_ELEMENTS` elements, makes `lhs = rhs` fail, found
+    /// within `COUNTER_MODEL_STEPS` steps (L-theories-7, the counter-model
+    /// search).
+    fn finite_counter_model(
+        target: &Theory,
+        lhs: &Term,
+        rhs: &Term,
+        context: &BTreeMap<Name, SortExpr>,
+    ) -> bool {
+        let mut steps = COUNTER_MODEL_STEPS;
+        counter_model_within(target, (lhs, rhs, context), &mut steps)
+    }
+
+    /// Whether `x = y`, for two variables nothing else gives a sort, fails
+    /// at every sort of `target` (in declaration order, each read as the
+    /// sort of both): a model of 1 to `COUNTER_MODEL_ELEMENTS` elements a
+    /// carrier with two different elements of it, the sorts sharing one
+    /// budget of `COUNTER_MODEL_STEPS` steps (L-theories-7, the
+    /// counter-model search). `false` for a theory without sorts.
+    fn distinct_variables_refuted(target: &Theory, x: &Name, y: &Name) -> bool {
+        let (lhs, rhs) = (Term::Var(x.clone()), Term::Var(y.clone()));
+        let mut steps = COUNTER_MODEL_STEPS;
+        !target.sorts.is_empty()
+            && target.sorts.iter().all(|sort| {
+                let context = BTreeMap::from([
+                    (x.clone(), SortExpr::Name(sort.name.clone())),
+                    (y.clone(), SortExpr::Name(sort.name.clone())),
+                ]);
+                counter_model_within(target, (&lhs, &rhs, &context), &mut steps)
+            })
+    }
+
+    /// [`finite_counter_model`] within the `steps` left, taking the steps
+    /// it uses from them.
+    fn counter_model_within(
+        target: &Theory,
+        (lhs, rhs, context): (&Term, &Term, &BTreeMap<Name, SortExpr>),
+        steps: &mut usize,
+    ) -> bool {
+        let Some(signature) = finite_signature(target, (lhs, rhs, context)) else {
+            return false;
+        };
+        let Some(goal) = finite_law(&signature, lhs, rhs, context) else {
+            return false;
+        };
+        let count = signature.sorts.len();
+        for total in count..=count * COUNTER_MODEL_ELEMENTS {
+            for sizes in sizes_with_total(count, total) {
+                if *steps == 0 {
+                    return false;
+                }
+                *steps -= 1;
+                let carrier: BTreeMap<&Name, usize> =
+                    signature.sorts.iter().zip(sizes.iter().copied()).collect();
+                let Some(open) = open_cells(&signature, &carrier) else {
+                    continue;
+                };
+                match fill(&signature, &carrier, &goal, &open, steps) {
+                    Some(true) => return true,
+                    Some(false) => {}
+                    None => return false,
+                }
+            }
+        }
+        false
+    }
+
+    /// The size assignments of `count` sorts, each 1 to
+    /// `COUNTER_MODEL_ELEMENTS`, totalling `total`, in lexicographic order.
+    /// Keep only the current assignment so the search can stop at its
+    /// step bound even when there are many sorts.
+    fn sizes_with_total(count: usize, total: usize) -> impl Iterator<Item = Vec<usize>> {
+        fn smallest(sizes: &mut [usize], mut total: usize) {
+            let count = sizes.len();
+            for (i, size) in sizes.iter_mut().enumerate() {
+                let suffix_capacity = (count - i - 1) * COUNTER_MODEL_ELEMENTS;
+                *size = total.saturating_sub(suffix_capacity).max(1);
+                total -= *size;
+            }
+        }
+
+        let mut next = (count..=count * COUNTER_MODEL_ELEMENTS)
+            .contains(&total)
+            .then(|| {
+                let mut sizes = vec![1; count];
+                smallest(&mut sizes, total);
+                sizes
+            });
+        std::iter::from_fn(move || {
+            let sizes = next.take()?;
+            let mut suffix_total = 0;
+            for (i, &size) in sizes.iter().enumerate().rev() {
+                if size < COUNTER_MODEL_ELEMENTS && suffix_total > count - i - 1 {
+                    let mut following = sizes.clone();
+                    following[i] += 1;
+                    smallest(&mut following[i + 1..], suffix_total - 1);
+                    next = Some(following);
+                    break;
+                }
+                suffix_total += size;
+            }
+            Some(sizes)
+        })
+    }
+
+    /// The operations a law or the goal mentions, the sorts of their
+    /// inputs and outputs and of the variables, and the laws, when the
+    /// counter-model search applies.
+    fn finite_signature(
+        target: &Theory,
+        (lhs, rhs, context): (&Term, &Term, &BTreeMap<Name, SortExpr>),
+    ) -> Option<FiniteSignature> {
+        fn operations_in(term: &Term, out: &mut BTreeSet<Name>) {
+            match term {
+                Term::App(operation, arguments) => {
+                    out.insert(operation.clone());
+                    for a in arguments {
+                        operations_in(a, out);
+                    }
+                }
+                Term::Case(scrutinee, branches) => {
+                    operations_in(scrutinee, out);
+                    for b in branches {
+                        operations_in(&b.body, out);
+                    }
+                }
+                Term::Let(_, bound, body) => {
+                    operations_in(bound, out);
+                    operations_in(body, out);
+                }
+                Term::Var(_) | Term::Hole(_) => {}
+            }
+        }
+        if target
+            .sorts
+            .iter()
+            .any(|sort| !sort.params.is_empty() || sort.constructors.is_some())
+        {
+            return None;
+        }
+        let mut laws = Vec::new();
+        let stated: Vec<(&Term, &Term)> = target
+            .eqs
+            .iter()
+            .map(|e| (&e.lhs, &e.rhs))
+            .chain(target.directed_eqs.iter().map(|e| (&e.lhs, &e.rhs)))
+            .collect();
+        for (left, right) in stated {
+            laws.push(usable_law(target, left, right, false)?);
+        }
+        let mut mentioned = BTreeSet::new();
+        let mut used: BTreeSet<Name> = BTreeSet::new();
+        let equations = laws
+            .iter()
+            .map(|law| (&law.left, &law.right, &law.sorts))
+            .chain(std::iter::once((lhs, rhs, context)));
+        for (left, right, sorts) in equations {
+            for side in [left, right] {
+                operations_in(side, &mut mentioned);
+                for x in variables_of(side) {
+                    if let Some(SortExpr::Name(sort)) = sorts.get(&x) {
+                        used.insert(sort.clone());
+                    }
+                }
+            }
+        }
+        let mut declared = Vec::new();
+        for name in &mentioned {
+            let declaration = find_op(target, name)?;
+            for (_, sort, implicit) in &declaration.inputs {
+                if *implicit == Implicit::Yes {
+                    return None;
+                }
+                used.insert(sort.head().to_owned());
+            }
+            used.insert(declaration.output.head().to_owned());
+            declared.push((name.clone(), declaration));
+        }
+        let mut sorts: Vec<Name> = Vec::new();
+        for sort in &target.sorts {
+            if used.contains(&sort.name) && !sorts.contains(&sort.name) {
+                sorts.push(sort.name.clone());
+            }
+        }
+        let simple = |sort: &SortExpr| match sort {
+            SortExpr::Name(name) if sorts.contains(name) => Some(name.clone()),
+            _ => None,
+        };
+        let mut operations = BTreeMap::new();
+        for (name, declaration) in declared {
+            let inputs = declaration
+                .inputs
+                .iter()
+                .map(|(_, sort, _)| simple(sort))
+                .collect::<Option<Vec<Name>>>()?;
+            operations.insert(name, (inputs, simple(&declaration.output)?));
+        }
+        let mut signature = FiniteSignature {
+            sorts,
+            operations,
+            laws: Vec::new(),
+        };
+        for law in &laws {
+            let law = finite_law(&signature, &law.left, &law.right, &law.sorts)?;
+            signature.laws.push(law);
+        }
+        Some(signature)
+    }
+
+    /// `lhs = rhs` with each variable's sort name, when both sides are
+    /// built from variables of declared sorts and operations at their
+    /// arity.
+    fn finite_law(
+        signature: &FiniteSignature,
+        lhs: &Term,
+        rhs: &Term,
+        sorts: &BTreeMap<Name, SortExpr>,
+    ) -> Option<(Term, Term, BTreeMap<Name, Name>)> {
+        fn applications(term: &Term, signature: &FiniteSignature) -> bool {
+            match term {
+                Term::Var(_) => true,
+                Term::App(operation, arguments) => {
+                    signature
+                        .operations
+                        .get(operation)
+                        .is_some_and(|(inputs, _)| inputs.len() == arguments.len())
+                        && arguments.iter().all(|a| applications(a, signature))
+                }
+                Term::Case(..) | Term::Let(..) | Term::Hole(_) => false,
+            }
+        }
+        if !applications(lhs, signature) || !applications(rhs, signature) {
+            return None;
+        }
+        let mut variables = BTreeMap::new();
+        for x in variables_of(lhs).into_iter().chain(variables_of(rhs)) {
+            match sorts.get(&x)? {
+                SortExpr::Name(name) if signature.sorts.contains(name) => {
+                    variables.insert(x, name.clone());
+                }
+                _ => return None,
+            }
+        }
+        Some((lhs.clone(), rhs.clone(), variables))
+    }
+
+    /// The undecided cells in search order:
+    /// operations by name, argument tuples lexicographically. An operation
+    /// into a singleton has a single possible output, represented without
+    /// a table. `None` when the open cells outnumber `COUNTER_MODEL_STEPS`.
+    fn open_cells(
+        signature: &FiniteSignature,
+        carrier: &BTreeMap<&Name, usize>,
+    ) -> Option<Vec<OpenCell>> {
+        let mut open = Vec::new();
+        for (name, (inputs, output)) in &signature.operations {
+            let results = carrier[output];
+            if results == 1 {
+                continue;
+            }
+            let room = COUNTER_MODEL_STEPS - open.len();
+            let mut tuples: Vec<Vec<usize>> = vec![Vec::new()];
+            for input in inputs {
+                let size = carrier[input];
+                let count = tuples.len().checked_mul(size).filter(|&n| n <= room)?;
+                let mut grown = Vec::with_capacity(count);
+                for tuple in &tuples {
+                    for element in 0..size {
+                        let mut tuple = tuple.clone();
+                        tuple.push(element);
+                        grown.push(tuple);
+                    }
+                }
+                tuples = grown;
+            }
+            if tuples.len() > room {
+                return None;
+            }
+            open.extend(
+                tuples
+                    .into_iter()
+                    .map(|tuple| (name.clone(), tuple, results)),
+            );
+        }
+        Some(open)
+    }
+
+    /// Fill `open` depth first: `Some(true)` when a complete table
+    /// satisfies every law and breaks `goal`, `Some(false)` when none
+    /// does, `None` when the steps run out. Each value tried and each
+    /// assignment of elements checked is a step.
+    fn fill(
+        signature: &FiniteSignature,
+        carrier: &BTreeMap<&Name, usize>,
+        goal: &(Term, Term, BTreeMap<Name, Name>),
+        open: &[OpenCell],
+        steps: &mut usize,
+    ) -> Option<bool> {
+        let mut table = Table::new();
+        let mut chosen: Vec<usize> = Vec::new();
+        loop {
+            let mut abandoned = false;
+            for law in &signature.laws {
+                if finitely_broken(law, signature, &table, carrier, steps)? {
+                    abandoned = true;
+                    break;
+                }
+            }
+            if !abandoned {
+                if let Some((name, tuple, _)) = open.get(chosen.len()) {
+                    *steps = steps.checked_sub(1)?;
+                    table
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(tuple.clone(), 0);
+                    chosen.push(0);
+                    continue;
+                }
+                if finitely_broken(goal, signature, &table, carrier, steps)? {
+                    return Some(true);
+                }
+            }
+            loop {
+                let Some(value) = chosen.pop() else {
+                    return Some(false);
+                };
+                let (name, tuple, size) = &open[chosen.len()];
+                if value + 1 < *size {
+                    *steps = steps.checked_sub(1)?;
+                    table
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(tuple.clone(), value + 1);
+                    chosen.push(value + 1);
+                    break;
+                }
+                if let Some(cells) = table.get_mut(name) {
+                    cells.remove(tuple);
+                }
+            }
+        }
+    }
+
+    /// Whether some elements for the variables of `law` give both sides
+    /// values under `table`, and different ones, the `k`-th assignment
+    /// (its digits the elements, the first variable by name least
+    /// significant) checked `k`-th and counting a step; `None` when the
+    /// steps run out.
+    fn finitely_broken(
+        (lhs, rhs, variables): &(Term, Term, BTreeMap<Name, Name>),
+        signature: &FiniteSignature,
+        table: &Table,
+        carrier: &BTreeMap<&Name, usize>,
+        steps: &mut usize,
+    ) -> Option<bool> {
+        fn value(
+            term: &Term,
+            signature: &FiniteSignature,
+            table: &Table,
+            carrier: &BTreeMap<&Name, usize>,
+            elements: &BTreeMap<Name, usize>,
+        ) -> Option<usize> {
+            match term {
+                Term::Var(x) => elements.get(x).copied(),
+                Term::App(operation, arguments) => {
+                    let (_, output) = signature.operations.get(operation)?;
+                    if carrier[output] == 1 {
+                        return Some(0);
+                    }
+                    let arguments = arguments
+                        .iter()
+                        .map(|a| value(a, signature, table, carrier, elements))
+                        .collect::<Option<Vec<usize>>>()?;
+                    table.get(operation)?.get(&arguments).copied()
+                }
+                Term::Case(..) | Term::Let(..) | Term::Hole(_) => None,
+            }
+        }
+        let mut k: u128 = 0;
+        let mut elements: BTreeMap<Name, usize> =
+            variables.keys().map(|x| (x.clone(), 0)).collect();
+        loop {
+            let mut rest = k;
+            for (x, sort) in variables {
+                let size = carrier[sort] as u128;
+                if let Some(element) = elements.get_mut(x) {
+                    *element = (rest % size) as usize;
+                }
+                rest /= size;
+            }
+            if rest > 0 {
+                return Some(false);
+            }
+            *steps = steps.checked_sub(1)?;
+            if let (Some(l), Some(r)) = (
+                value(lhs, signature, table, carrier, &elements),
+                value(rhs, signature, table, carrier, &elements),
+            ) && l != r
+            {
+                return Some(true);
+            }
+            k += 1;
+        }
+    }
+
+    /// Run directed rounds until one changes nothing, then an undirected
+    /// round, and completions, until the two blocks meet (`true`), the
+    /// saturation ends without them meeting (`false`), or it is undecided.
+    fn saturate(
+        graph: &mut Graph<'_>,
+        laws: &[UsableLaw],
+        (left, right): (usize, usize),
+    ) -> Result<bool, Undecided> {
+        let mut directed = true;
+        loop {
+            let before = (graph.count(), graph.blocks().len());
+            let instances = graph.instances(laws, directed)?;
+            let mut joins = Vec::new();
+            for (index, assignment) in &instances {
+                let names: BTreeMap<Name, usize> = assignment.iter().cloned().collect();
+                let law = &laws[*index];
+                let l = graph.insert(&law.left, &names, 0);
+                let r = graph.insert(&law.right, &names, 0);
+                joins.push((l, r));
+            }
+            for (l, r) in joins {
+                graph.merge(l, r);
+            }
+            graph.close()?;
+            if graph.block_of(left) == graph.block_of(right) {
+                return Ok(true);
+            }
+            graph.bounded(graph.count())?;
+            let unchanged = (graph.count(), graph.blocks().len()) == before;
+            if directed {
+                directed = !unchanged;
+                continue;
+            }
+            directed = true;
+            if unchanged {
+                if graph.escaped {
+                    return Err(Undecided);
+                }
+                if !graph.unbound || !graph.completion()? {
+                    return Ok(false);
+                }
+                graph.close()?;
+                graph.bounded(graph.count())?;
+            }
+        }
     }
 
     /// Check every ordinary and directed equation image under the fixed
@@ -6835,153 +7905,6 @@ pub mod theory {
             );
         }
 
-        #[test]
-        fn rewrite_rules_match_up_to_bound_names_holes_and_branches() {
-            let matches = |pattern: &Term, value: &Term| {
-                let mut substitution = BTreeMap::new();
-                let matched = match_rule(pattern, value, &mut substitution);
-                (matched, substitution)
-            };
-            let a = || constant("a");
-            let none = BTreeMap::new;
-            assert_eq!(
-                matches(&local("u", a(), var("u")), &local("v", a(), var("v"))),
-                (true, none())
-            );
-            assert!(!matches(&local("u", a(), var("u")), &local("v", a(), var("w"))).0);
-            assert!(
-                !matches(
-                    &local("u", a(), var("u")),
-                    &local("v", constant("b"), var("v"))
-                )
-                .0
-            );
-            assert_eq!(
-                matches(
-                    &app("f", vec![var("x"), var("x")]),
-                    &app("f", vec![a(), a()])
-                ),
-                (true, BTreeMap::from([("x".to_owned(), a())]))
-            );
-            assert!(
-                !matches(
-                    &app("f", vec![var("x"), var("x")]),
-                    &app("f", vec![a(), constant("b")])
-                )
-                .0
-            );
-            assert!(!matches(&app("f", vec![var("x")]), &app("g", vec![a()])).0);
-            assert!(!matches(&app("f", vec![var("x")]), &app("f", vec![a(), a()])).0);
-            let hole = |name: Option<&str>| Term::Hole(name.map(str::to_owned));
-            assert_eq!(matches(&hole(Some("h")), &hole(Some("h"))), (true, none()));
-            assert!(!matches(&hole(None), &hole(Some("h"))).0);
-            let identity_case = |scrutinee: Term, constructor: &str, binder: &str| {
-                case(scrutinee, vec![branch(constructor, &[binder], var(binder))])
-            };
-            assert_eq!(
-                matches(
-                    &identity_case(constant("c"), "k", "p"),
-                    &identity_case(constant("c"), "k", "q")
-                ),
-                (true, none())
-            );
-            assert!(
-                !matches(
-                    &identity_case(constant("c"), "k", "p"),
-                    &identity_case(constant("d"), "k", "q")
-                )
-                .0
-            );
-            assert!(
-                !matches(
-                    &identity_case(constant("c"), "k", "p"),
-                    &identity_case(constant("c"), "m", "q")
-                )
-                .0
-            );
-            assert!(
-                !matches(
-                    &case(var("x"), vec![branch("k", &[], a())]),
-                    &case(var("y"), vec![branch("k", &[], a()), branch("m", &[], a())])
-                )
-                .0
-            );
-            assert!(
-                !matches(
-                    &case(constant("c"), vec![branch("k", &["p"], a())]),
-                    &case(constant("c"), vec![branch("k", &[], a())])
-                )
-                .0
-            );
-        }
-
-        #[test]
-        fn term_depth_counts_every_constructor_level() {
-            assert_eq!(term_depth(&var("x")), 1);
-            assert_eq!(term_depth(&Term::Hole(None)), 1);
-            assert_eq!(term_depth(&constant("c")), 1);
-            assert_eq!(term_depth(&app("f", vec![var("x")])), 2);
-            assert_eq!(
-                term_depth(&app("f", vec![var("x"), app("g", vec![var("y")])])),
-                3
-            );
-            assert_eq!(
-                term_depth(&local("n", var("x"), app("f", vec![var("n")]))),
-                3
-            );
-            assert_eq!(
-                term_depth(&case(
-                    var("x"),
-                    vec![branch("k", &[], app("f", vec![var("x")]))]
-                )),
-                3
-            );
-            assert_eq!(term_depth(&case(app("f", vec![var("x")]), Vec::new())), 3);
-        }
-
-        #[test]
-        fn bounded_normalization_reduces_and_stops_at_its_bounds() {
-            let x = || var("x");
-            let growth = vec![(app("g", vec![x()]), app("g", vec![app("f", vec![x()])]))];
-            assert_eq!(
-                normalize_bounded(&app("g", vec![constant("a")]), &growth, 512),
-                Err(66),
-                "g(f^k(a())) has depth k + 2, refused once it exceeds 3 + 64"
-            );
-            assert_eq!(
-                normalize_bounded(&app("g", vec![constant("a")]), &growth, 10),
-                Err(10)
-            );
-            assert_eq!(
-                normalize_bounded(
-                    &case(
-                        app("c", vec![constant("a")]),
-                        vec![branch("c", &["p"], var("p"))]
-                    ),
-                    &[],
-                    8
-                ),
-                Ok(constant("a"))
-            );
-            assert_eq!(
-                normalize_bounded(
-                    &case(
-                        constant("d"),
-                        vec![branch("c", &[], x()), branch("d", &[], var("y"))]
-                    ),
-                    &[],
-                    8
-                ),
-                Ok(var("y"))
-            );
-            let stuck = case(constant("e"), vec![branch("c", &[], x())]);
-            assert_eq!(normalize_bounded(&stuck, &[], 8), Ok(stuck.clone()));
-            assert_eq!(
-                normalize_bounded(&local("n", constant("a"), app("f", vec![var("n")])), &[], 8),
-                Ok(app("f", vec![constant("a")]))
-            );
-        }
-
         /// Sort `A`, `f : A -> A`, and the given equations and directed
         /// equations.
         fn unary_theory(
@@ -7007,6 +7930,217 @@ pub mod theory {
                 target_kind: None,
                 coercion_class: CoercionClass::Iso,
             }
+        }
+
+        fn law(name: &str, lhs: Term, rhs: Term) -> Equation {
+            Equation {
+                name: name.to_owned(),
+                lhs,
+                rhs,
+            }
+        }
+
+        /// Sort `M` with `mul : (M, M) -> M`, `e : M`, unary `inv`, `f`, `g`,
+        /// `h`, `k` and constant `c`, and the given laws.
+        fn magma(laws: Vec<Equation>) -> Theory {
+            let m = || SortExpr::Name("M".to_owned());
+            let unary_m = |n: &str| operation(n, &[explicit("a", m())], m());
+            Theory {
+                eqs: laws,
+                ..theory(
+                    "T",
+                    vec![simple("M")],
+                    vec![
+                        operation("mul", &[explicit("a", m()), explicit("b", m())], m()),
+                        operation("e", &[], m()),
+                        operation("c", &[], m()),
+                        unary_m("inv"),
+                        unary_m("f"),
+                        unary_m("g"),
+                        unary_m("h"),
+                        unary_m("k"),
+                    ],
+                )
+            }
+        }
+
+        fn mul(a: Term, b: Term) -> Term {
+            app("mul", vec![a, b])
+        }
+
+        #[test]
+        fn entailment_saturates_under_a_law_with_a_bare_variable_side() {
+            let idem = law("idem", mul(var("x"), var("x")), var("x"));
+            let target = magma(vec![idem]);
+            // `idem` holds in the two-element left-zero band, `lproj` does not.
+            assert_eq!(
+                derivable_within(&mul(var("x"), var("y")), &var("x"), &target, 512),
+                Ok(false)
+            );
+            assert_eq!(
+                derivable_within(
+                    &mul(var("x"), var("y")),
+                    &mul(var("y"), var("x")),
+                    &target,
+                    512
+                ),
+                Ok(false)
+            );
+            assert_eq!(
+                derivable_within(
+                    &mul(mul(var("x"), var("x")), var("x")),
+                    &mul(var("x"), var("x")),
+                    &target,
+                    512
+                ),
+                Ok(true)
+            );
+        }
+
+        #[test]
+        fn entailment_joins_chains_ground_instances_and_commuted_inverses() {
+            let un = |o: &str, t: Term| app(o, vec![t]);
+            let x = || var("x");
+            let chain = magma(vec![
+                law("a", un("f", x()), un("g", x())),
+                law("b", un("g", x()), un("h", x())),
+                law("c3", un("h", x()), un("k", x())),
+            ]);
+            assert_eq!(
+                derivable_within(&un("f", x()), &un("k", x()), &chain, 512),
+                Ok(true)
+            );
+            let ground = magma(vec![
+                law("a", un("h", constant("c")), constant("c")),
+                law("b", un("k", constant("c")), constant("c")),
+            ]);
+            assert_eq!(
+                derivable_within(
+                    &un("h", constant("c")),
+                    &un("k", constant("c")),
+                    &ground,
+                    512
+                ),
+                Ok(true)
+            );
+            let group = magma(vec![
+                law("linv", mul(un("inv", x()), x()), constant("e")),
+                law("comm", mul(var("x"), var("y")), mul(var("y"), var("x"))),
+            ]);
+            assert_eq!(
+                derivable_within(&mul(x(), un("inv", x())), &constant("e"), &group, 512),
+                Ok(true)
+            );
+        }
+
+        #[test]
+        fn entailment_keeps_each_law_to_its_own_sort() {
+            let a = || SortExpr::Name("A".to_owned());
+            let b = || SortExpr::Name("B".to_owned());
+            let target = Theory {
+                eqs: vec![law("idem", mul(var("x"), var("x")), var("x"))],
+                ..theory(
+                    "T",
+                    vec![simple("A"), simple("B")],
+                    vec![
+                        operation("mul", &[explicit("a", a()), explicit("b", a())], a()),
+                        operation("g", &[explicit("b", b())], b()),
+                        operation("h", &[explicit("b", b())], b()),
+                    ],
+                )
+            };
+            assert_eq!(
+                derivable_within(
+                    &app("g", vec![var("y")]),
+                    &app("h", vec![var("y")]),
+                    &target,
+                    512
+                ),
+                Ok(false)
+            );
+        }
+
+        #[test]
+        fn entailment_is_refuted_by_a_counter_model_or_undecided_past_both_bounds() {
+            let un = |o: &str, t: Term| app(o, vec![t]);
+            let power = |n: usize, t: Term| (0..n).fold(t, |t, _| un("g", t));
+            // `f(x) = f(g(x))` grows a new class under every `f`-term, and
+            // two elements, `f` constant and `h` the identity, refute
+            // `f(x) = h(x)`.
+            let growth = magma(vec![law(
+                "shift",
+                un("f", var("x")),
+                un("f", un("g", var("x"))),
+            )]);
+            assert_eq!(
+                derivable_within(&un("f", var("x")), &un("h", var("x")), &growth, 64),
+                Ok(false)
+            );
+            // `g^3(f(c())) = g^9(f(c()))` is not entailed, and holds in every
+            // model of at most three elements.
+            assert_eq!(
+                derivable_within(
+                    &power(3, un("f", constant("c"))),
+                    &power(9, un("f", constant("c"))),
+                    &growth,
+                    64
+                ),
+                Err(64)
+            );
+            // `lproj` read right to left instantiates `y` over the classes in
+            // hand only, so its saturation proves nothing; the two-element
+            // left-zero band refutes `f(x) = h(x)`.
+            let lproj = magma(vec![law("lproj", mul(var("x"), var("y")), var("x"))]);
+            assert_eq!(
+                derivable_within(&un("f", var("x")), &un("h", var("x")), &lproj, 512),
+                Ok(false)
+            );
+            assert_eq!(
+                derivable_within(
+                    &mul(un("f", var("x")), var("z")),
+                    &un("f", var("x")),
+                    &lproj,
+                    512
+                ),
+                Ok(true)
+            );
+        }
+
+        #[test]
+        fn distinct_variables_under_a_variable_side_are_refuted_at_every_sort_or_undecided() {
+            // `lproj` has a variable for a side, so it might identify any
+            // two variables; the two-element left-zero band does not.
+            let lproj = magma(vec![law("lproj", mul(var("x"), var("y")), var("x"))]);
+            assert_eq!(
+                derivable_within(&var("a"), &var("b"), &lproj, 512),
+                Ok(false)
+            );
+            // With `rproj` too, every model has one element.
+            let both = magma(vec![
+                law("lproj", mul(var("x"), var("y")), var("x")),
+                law("rproj", mul(var("x"), var("y")), var("y")),
+            ]);
+            assert_eq!(derivable_within(&var("a"), &var("b"), &both, 512), Err(512));
+        }
+
+        #[test]
+        fn the_counter_model_search_visits_size_assignments_by_total_then_lexicographically() {
+            assert_eq!(
+                (2..=6)
+                    .flat_map(|t| sizes_with_total(2, t))
+                    .collect::<Vec<_>>(),
+                vec![
+                    vec![1, 1],
+                    vec![1, 2],
+                    vec![2, 1],
+                    vec![1, 3],
+                    vec![2, 2],
+                    vec![3, 1],
+                    vec![2, 3],
+                    vec![3, 2],
+                    vec![3, 3],
+                ]
+            );
         }
 
         #[test]
@@ -7410,21 +8544,29 @@ pub mod theory {
         #[test]
         fn a_cocone_leg_whose_equation_check_runs_out_of_budget_is_recorded() {
             let unary_on = |name: &str| unary(name);
-            let equation = |name: &str, lhs: &str, rhs: &str| Equation {
-                name: name.to_owned(),
-                lhs: app(lhs, vec![var("x")]),
-                rhs: app(rhs, vec![var("x")]),
-            };
+            // `e : h^3(f(x)) = h^9(f(x))` holds in every model of at most
+            // three elements, and the target does not entail it.
+            let power = |n: usize| (0..n).fold(app("f", vec![var("x")]), |t, _| app("h", vec![t]));
             let source = Theory {
-                eqs: vec![equation("e", "f", "g")],
+                eqs: vec![Equation {
+                    name: "e".to_owned(),
+                    lhs: power(3),
+                    rhs: power(9),
+                }],
                 ..theory(
                     "S",
                     vec![simple("A")],
                     vec![unary_on("f"), unary_on("g"), unary_on("h")],
                 )
             };
+            // `grow : f(x) = f(h(x))` puts a new class under every `f`-term
+            // each round, past a budget of 8.
             let target = Theory {
-                eqs: vec![equation("e1", "f", "h"), equation("e2", "h", "g")],
+                eqs: vec![Equation {
+                    name: "grow".to_owned(),
+                    lhs: app("f", vec![var("x")]),
+                    rhs: app("f", vec![app("h", vec![var("x")])]),
+                }],
                 ..theory(
                     "Q",
                     vec![simple("A")],
@@ -7669,7 +8811,7 @@ pub mod theory {
             assert_digest(
                 "verdicts on every 53rd signature with an equation against every 59th signature",
                 &verdicts,
-                "27cae4cb08938206670b74d64c13581042b7e0ce3694f9b82d949965cfb70ca9",
+                "cd7fe8681811c3cf236e42d8ddf12845f40e791128ac7e585fdb99becd9cb67b",
             );
         }
 
@@ -7846,7 +8988,7 @@ pub mod theory {
             assert_digest(
                 "derived span compositions",
                 outcomes_in_every_option_set(&[derived_span()]),
-                "49ecbd9e6223b4b109f930cb9d651d72d9732982ec372f40feb4109964dc117a",
+                "fcb73f070218fdb324082a2adbc035d90f7985d15c97788be6b7f4e64c89032d",
             );
         }
 

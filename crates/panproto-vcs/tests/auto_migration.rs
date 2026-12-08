@@ -307,6 +307,7 @@ fn sigma_then_chase_workflow() {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Compile and apply Sigma_F (extend)
@@ -724,6 +725,7 @@ fn schema_pushout_with_overlap_and_lift() {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let compiled = compile(&schema_a, &pushout, &left_mig).unwrap();

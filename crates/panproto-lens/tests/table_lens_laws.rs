@@ -2090,6 +2090,60 @@ fn contracted_pairs_are_read_only_and_round_trip() {
 }
 
 #[test]
+fn a_moved_row_cannot_abandon_a_dropped_contracted_pair() {
+    let p = protocol();
+    let am = fk("a", "m", "am");
+    let mb = fk("m", "b", "mb");
+    let ab = fk("a", "b", "ab");
+    let src = tables(
+        &[("a", &[]), ("m", &[]), ("b", &[]), ("c", &[])],
+        &[&am, &mb],
+    );
+    let middle = tables(&[("a", &[]), ("b", &[]), ("c", &[])], &[&ab]);
+    let tgt = tables(&[("a", &[]), ("b", &[]), ("c", &[])], &[]);
+    let first = Lens {
+        compiled: identity(&middle).compiled,
+        src_schema: src,
+        tgt_schema: middle.clone(),
+    };
+    let second = Lens {
+        compiled: identity(&tgt).compiled,
+        src_schema: middle,
+        tgt_schema: tgt,
+    };
+    let source = FInstance::new()
+        .with_rows("a", [(RowId(0), HashMap::new())])
+        .unwrap()
+        .with_rows("m", [(RowId(1), HashMap::new())])
+        .unwrap()
+        .with_rows("b", [(RowId(2), HashMap::new())])
+        .unwrap()
+        .with_foreign_key(am, [(RowId(0), RowId(1))])
+        .unwrap()
+        .with_foreign_key(mb, [(RowId(1), RowId(2))])
+        .unwrap();
+    let (middle, _) = table_lens::get(&first, &source, contexts(&p)).unwrap();
+    assert!(middle.contains_pair(&ab, RowId(0), RowId(2)));
+    let (mut view, complement) = table_lens::get(&second, &middle, contexts(&p)).unwrap();
+    assert!(view.pairs(&ab).is_empty());
+    view.move_row(RowId(2), "c").unwrap();
+
+    let expected = PutDomainError::ResidueEndpointMoved {
+        elem: ViewRef::Row(RowId(2)),
+        edge: ab,
+        found: "c".into(),
+    };
+    assert_eq!(
+        table_lens::check_put_domain(&second, &view, &complement, contexts(&p)),
+        Err(vec![expected.clone()])
+    );
+    assert!(matches!(
+        table_lens::put(&second, &view, &complement, contexts(&p)),
+        Err(LensError::PutDomain(error)) if *error == expected
+    ));
+}
+
+#[test]
 fn a_two_origin_pair_is_read_only_and_restores_its_direct_carrier() {
     let p = protocol();
     let am = fk("a", "m", "am");

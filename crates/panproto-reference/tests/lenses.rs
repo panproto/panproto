@@ -95,7 +95,7 @@ fn put_domain_error_census_is_exactly_thirteen_variants_in_structural_order() {
             reason: FanViolation::MissingParent,
         },
         PutDomainError::SurvivalPredicateRefused {
-            elem: node,
+            elem: node.clone(),
             refusal: PredicateRefusal::NotBoolean { got: "null".into() },
         },
         PutDomainError::KeyRefused {
@@ -103,15 +103,22 @@ fn put_domain_error_census_is_exactly_thirteen_variants_in_structural_order() {
             key: "k".into(),
             reason: panproto_reference::keys::KeyingError::NoCanonicalBytes,
         },
+        PutDomainError::ResidueEndpointMoved {
+            elem: node,
+            edge: Box::new(panproto_reference::model::SEdge::new(
+                "a", "b", "prop", None,
+            )),
+            found: "c".into(),
+        },
     ];
 
-    assert_eq!(errors.len(), 13);
+    assert_eq!(errors.len(), 14);
     assert_eq!(
         errors
             .iter()
             .map(|error| error.order_key().0)
             .collect::<Vec<_>>(),
-        (0..13).collect::<Vec<_>>()
+        (0..14).collect::<Vec<_>>()
     );
 }
 

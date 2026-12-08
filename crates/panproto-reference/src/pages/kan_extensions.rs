@@ -3968,11 +3968,11 @@ pub mod rel {
     /// `vertex_remap` maps it, or it is listed in `surviving_verts` and is no
     /// remap image; its image (the remap, else itself) must be a target table;
     /// (2) a relation between kept tables is kept iff `edge_remap` maps it, or
-    /// it is listed in `surviving_edges` and is no remap image; its image must
+    /// it is not severed, is listed in `surviving_edges` and is no remap image; its image must
     /// be a target relation between the endpoint images; (3) an attribute arrow
     /// of a kept table that `edge_remap` maps must go to a target attribute
     /// arrow from the image table (ending at the value vertex's remap when it
-    /// has one); one listed in `surviving_edges` and no image must have a
+    /// has one); one not severed, listed in `surviving_edges` and no image must have a
     /// target arrow from the image table with its kind and name, ending at its
     /// value vertex's image; an unmentioned column is dropped; (4a) every edge
     /// remap is checked not to cross the relation/attribute divide, and remaps
@@ -4008,7 +4008,9 @@ pub mod rel {
         }
         let kept_edge = |e: &SEdge| {
             m.edge_remap.contains_key(e)
-                || (m.surviving_edges.contains(e) && !is_image(&m.edge_remap, e))
+                || (m.surviving_edges.contains(e)
+                    && !m.severed.contains(e)
+                    && !is_image(&m.edge_remap, e))
         };
         let mut relations = BTreeMap::new();
         for e in src
@@ -4113,7 +4115,10 @@ pub mod rel {
                         });
                     }
                 }
-            } else if m.surviving_edges.contains(a) && !is_image(&m.edge_remap, a) {
+            } else if m.surviving_edges.contains(a)
+                && !m.severed.contains(a)
+                && !is_image(&m.edge_remap, a)
+            {
                 let wanted = SEdge {
                     src: image_table.clone(),
                     tgt: m.vertex_image(&a.tgt).to_owned(),
@@ -7040,6 +7045,9 @@ pub mod migration {
         /// is supplied with the opaque value layer rather than inferred from
         /// an instance or obtained by executing the layer.
         pub output_fields: BTreeMap<Name, Vec<Name>>,
+        /// The severed source edges: get removes their elements before it
+        /// decides anything else about the instance's structure.
+        pub severed: BTreeSet<SEdge>,
     }
 
     impl Migration {

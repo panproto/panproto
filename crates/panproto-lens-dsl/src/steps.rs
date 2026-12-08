@@ -537,6 +537,7 @@ fn compile_coerce_sort(
             sort: Name::from(coerce_sort.sort.clone()),
             class,
         },
+        composition: panproto_lens::Composition::Step,
     };
     chains.push(ProtolensChain::new(vec![protolens]));
     Ok(())

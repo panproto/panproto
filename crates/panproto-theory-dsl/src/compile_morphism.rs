@@ -6,11 +6,29 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use panproto_gat::{Theory, TheoryMorphism};
+use panproto_gat::{OpAssignment, Theory, TheoryMorphism};
 
-use crate::document::MorphismSpec;
+use crate::document::{ImageSpec, MorphismSpec};
 use crate::error::TheoryDslError;
 use crate::path::DocumentPath;
+
+/// The assignment an operation image denotes: a rename for a name, a
+/// derived term for a term.
+///
+/// # Errors
+///
+/// Returns [`TheoryDslError::TermParse`] when a term does not parse.
+pub fn op_assignment(image: &ImageSpec, context: &str) -> Result<OpAssignment, TheoryDslError> {
+    match image {
+        ImageSpec::Name(name) => Ok(OpAssignment::op(name.as_str())),
+        ImageSpec::Term { term } => crate::compile_theory::parse_term(term)
+            .map(OpAssignment::Term)
+            .map_err(|message| TheoryDslError::TermParse {
+                context: context.to_owned(),
+                message,
+            }),
+    }
+}
 
 /// Compile a [`MorphismSpec`] into a validated [`TheoryMorphism`].
 ///
@@ -74,11 +92,19 @@ pub fn compile_morphism(
         .map(|(k, v)| (Arc::from(k.as_str()), Arc::from(v.as_str())))
         .collect();
 
-    let op_map: HashMap<Arc<str>, Arc<str>> = spec
-        .op_map
-        .iter()
-        .map(|(k, v)| (Arc::from(k.as_str()), Arc::from(v.as_str())))
-        .collect();
+    let mut op_keys: Vec<&String> = spec.op_map.keys().collect();
+    op_keys.sort();
+    let op_map: HashMap<Arc<str>, OpAssignment> = op_keys
+        .into_iter()
+        .map(|k| {
+            op_assignment(
+                &spec.op_map[k],
+                &format!("morphism '{}' image of '{k}'", spec.morphism),
+            )
+            .map(|a| (Arc::from(k.as_str()), a))
+            .map_err(|e| e.within(&root.key("op_map").key(k)))
+        })
+        .collect::<Result<_, _>>()?;
 
     let morphism = TheoryMorphism::new(
         spec.morphism.as_str(),

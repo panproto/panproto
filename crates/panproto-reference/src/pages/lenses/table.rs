@@ -38,7 +38,8 @@ const FUNCTOR_COMPLEMENT_FORMAT_VERSION: u16 = 2;
 /// This is the reference model's analogue of production's compiled-
 /// migration encoding. Field tags fix the record layout, maps and sets are
 /// already in key order, and vectors retain their semantic order. Nonempty
-/// output metadata is a framed extension; empty metadata preserves prior bytes.
+/// output metadata is a framed extension, and so is a nonempty severed set;
+/// empty ones add no bytes.
 #[must_use]
 pub fn canonical_migration_bytes(migration: &Migration) -> Vec<u8> {
     let mut writer = Writer::default();
@@ -126,6 +127,14 @@ pub fn canonical_migration_bytes(migration: &Migration) -> Vec<u8> {
             for field in fields {
                 writer.str(field);
             }
+        }
+    }
+
+    if !migration.severed.is_empty() {
+        writer.tag(10);
+        writer.len(migration.severed.len());
+        for edge in &migration.severed {
+            writer.edge(edge);
         }
     }
 
@@ -396,6 +405,30 @@ fn retain_coherent_pairs(table: &mut Table) {
         rows.get(source).is_some_and(|(name, _)| *name == edge.src)
             && rows.get(target).is_some_and(|(name, _)| *name == edge.tgt)
     });
+}
+
+/// Read clause 10 at the two recorded endpoints of each dropped pair.
+fn moved_residue_rows(table: &Table, complement: &TableComplement) -> Vec<PutDomainError> {
+    let mut errors = Vec::new();
+    for (edge, pairs) in &complement.dropped_fk_pairs {
+        for &(source, target) in pairs {
+            let (Some((left, _)), Some((right, _))) =
+                (table.rows.get(&source), table.rows.get(&target))
+            else {
+                continue;
+            };
+            for (row, found, endpoint) in [(source, left, &edge.src), (target, right, &edge.tgt)] {
+                if found != endpoint {
+                    errors.push(PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Row(row),
+                        edge: Box::new(edge.clone()),
+                        found: found.clone(),
+                    });
+                }
+            }
+        }
+    }
+    errors
 }
 
 fn cell_writer(fates: &[CellFate], target: &str) -> Option<String> {
@@ -1344,6 +1377,7 @@ impl TableLens<'_> {
         // read it.
         let mut source0 = out.clone();
         source0.rows.extend(baselines.clone());
+        errs.extend(moved_residue_rows(&source0, c));
         retain_coherent_pairs(&mut source0);
         let (g0, _) = table_to_graph(&source0).map_err(TableOperationalError::BaselineEncoding)?;
         let mut rows = BTreeMap::new();
@@ -1734,6 +1768,9 @@ impl TableLens<'_> {
 
         let mut baseline_source = candidate.clone();
         baseline_source.rows.extend(baselines.clone());
+        if !moved_residue_rows(&baseline_source, complement).is_empty() {
+            return None;
+        }
         let (baseline_graph, _) = table_to_graph(&baseline_source).ok()?;
         let mut rows = BTreeMap::new();
         for (row, (table, baseline)) in baselines {

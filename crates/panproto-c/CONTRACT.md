@@ -29,12 +29,15 @@ conventions for each function.
   `2` Panic, `3` InvalidHandle, `4` TypeMismatch, `5` Serialization,
   `6` Internal, `7` Operation, `8` NotSingleStage. On a non-zero status
   the host calls `pp_last_error_take` to retrieve a CBOR `ErrorEnvelope`.
-- `8` NotSingleStage (envelope tag `not_single_stage`) is returned by
-  `pp_lens_compose` and by `pp_protolens_instantiate` on a compiled
-  document when the resulting lens path normalizes to more than one group.
-  These entry points return one concrete lens, and the groups of such a
-  path cannot be collapsed into one without changing what get and put
-  observe. The message names the operation and the group count.
+- `8` NotSingleStage (envelope tag `not_single_stage`) is returned by an
+  entry point that takes one compiled migration, such as
+  `pp_mig_lift_record`, `pp_mig_serialize_compiled`, and `pp_mig_compose`,
+  for a lens of several stages. `pp_lens_compose` and
+  `pp_protolens_instantiate` return such a lens when no one migration
+  composes the stages. `pp_lens_get_record`, `pp_lens_put_record`,
+  `pp_lens_put_json`, `pp_lens_align_view`, and the law checks take it; its
+  complement is one CBOR value, the map `{ stages: [bytes, ...] }` of the
+  complements of its stages. The message names the number of stages.
 
 ## Resource handle taxonomy
 

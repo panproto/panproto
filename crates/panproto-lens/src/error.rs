@@ -334,11 +334,32 @@ pub enum LensError {
     },
 
     /// A caller that can store only one compiled lens received a path whose
-    /// tree normal form has more than one group.
+    /// tree normal form has more than one group, or a chain whose steps have no
+    /// one migration as their composite.
     #[error("lens path has {stages} normal-form groups; one is required")]
     NotSingleStage {
-        /// Number of normal-form groups in the path.
+        /// Number of normal-form groups in the path, or of steps in the chain.
         stages: usize,
+    },
+
+    /// A later protolens step changes the placement of a parent-held default.
+    #[error("step `{changed_by}` changes default field {edge:?} added by step `{added_by}`")]
+    DefaultFieldChanged {
+        /// The step that placed the default.
+        added_by: panproto_gat::Name,
+        /// The step that changed the default's edge or leaf.
+        changed_by: panproto_gat::Name,
+        /// The edge the default represents in the intermediate schema.
+        edge: Box<panproto_schema::Edge>,
+    },
+
+    /// A chain holds some of the parts of a step, or not in their order.
+    #[error("the {parts} parts of step `{step}` are not together and in order in the chain")]
+    IncompleteStep {
+        /// The step's name.
+        step: panproto_gat::Name,
+        /// How many parts the step has.
+        parts: usize,
     },
 
     /// A source was asked to be reconstructed from a view alone, but the

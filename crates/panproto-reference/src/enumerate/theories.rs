@@ -1950,13 +1950,13 @@ mod tests {
     }
 
     #[test]
-    fn a_looping_rewrite_system_exhausts_the_morphism_budget_in_bounded_time() {
+    fn a_chain_is_joined_and_a_growing_search_exhausts_the_budget_in_bounded_time() {
         let unary = |name: &str| operation(name, vec![("x", simple("A"))], simple("A"));
         let applied = |name: &str| app(name, vec![var("x")]);
-        let equation = |name: &str, lhs: &str, rhs: &str| Equation {
+        let equation = |name: &str, lhs: Term, rhs: Term| Equation {
             name: name.to_owned(),
-            lhs: applied(lhs),
-            rhs: applied(rhs),
+            lhs,
+            rhs,
         };
         let with = |name: &str, eqs: Vec<Equation>| Theory {
             name: name.to_owned(),
@@ -1965,11 +1965,7 @@ mod tests {
             eqs,
             ..Theory::default()
         };
-        let domain = with("D", vec![equation("e", "f", "g")]);
-        let codomain = with(
-            "C",
-            vec![equation("e1", "f", "h"), equation("e2", "h", "g")],
-        );
+        let domain = with("D", vec![equation("e", applied("f"), applied("g"))]);
         let identity = Morphism {
             name: "m".to_owned(),
             domain: "D".to_owned(),
@@ -1980,14 +1976,46 @@ mod tests {
                 .map(|name| (name.to_owned(), OpImage::Op(name.to_owned())))
                 .collect(),
         };
-        let outcome = within(10, move || check_morphism(&domain, &codomain, &identity));
+        // `f = h` and `h = g` join `f(x)` and `g(x)` through `h(x)`.
+        let chain = with(
+            "C",
+            vec![
+                equation("e1", applied("f"), applied("h")),
+                equation("e2", applied("h"), applied("g")),
+            ],
+        );
+        let (domain_again, identity_again) = (domain.clone(), identity.clone());
+        let joined = within(10, move || {
+            check_morphism(&domain_again, &chain, &identity_again)
+        });
+        assert_eq!(joined, Ok(()));
+        // `f(x) = f(h(x))` puts a new class under every `f`-term each round;
+        // two elements, `f` constant and `g` the identity, refute
+        // `f(x) = g(x)`.
+        let growing = with(
+            "C",
+            vec![equation("grow", applied("f"), app("f", vec![applied("h")]))],
+        );
+        let (growing_again, identity_again) = (growing.clone(), identity.clone());
+        let outcome = within(30, move || {
+            check_morphism(&domain, &growing_again, &identity_again)
+        });
+        assert_eq!(
+            outcome,
+            Err(MorphismError::EquationNotPreserved("e".to_owned()))
+        );
+        // `h^3(f(x)) = h^9(f(x))` holds in every model of at most three
+        // elements and is not entailed, so it stays undecided.
+        let power = |n: usize| (0..n).fold(applied("f"), |t, _| app("h", vec![t]));
+        let period = with("D", vec![equation("e", power(3), power(9))]);
+        let outcome = within(30, move || check_morphism(&period, &growing, &identity));
         assert_eq!(
             outcome,
             Err(MorphismError::EquationPreservationUnknown {
                 equation: "e".to_owned(),
                 steps: 512,
             }),
-            "rewriting f(x) and h(x) into each other spends the whole budget of 512 steps"
+            "the search for h^3(f(x)) = h^9(f(x)) outgrows the budget of 512"
         );
     }
 

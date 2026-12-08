@@ -311,7 +311,8 @@ impl Repl {
         let class_name = header[..in_pos].trim();
         let target_name = header[in_pos + 4..].trim();
 
-        let mut bindings: HashMap<String, String> = HashMap::new();
+        let mut bindings: HashMap<String, panproto_core::theory_dsl::document::ImageSpec> =
+            HashMap::new();
         for entry in body.split(';') {
             let e = entry.trim();
             if e.is_empty() {
@@ -322,7 +323,7 @@ impl Repl {
             };
             let from = e[..eq_pos].trim();
             let to = e[eq_pos + 1..].trim();
-            bindings.insert(from.to_string(), to.to_string());
+            bindings.insert(from.to_string(), to.into());
         }
 
         let instance_name = format!("{class_name}_to_{target_name}");

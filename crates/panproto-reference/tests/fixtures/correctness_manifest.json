@@ -1639,7 +1639,9 @@
     "theories": {
       "reference_files": [
         "crates/panproto-reference/src/pages/theories.rs",
-        "crates/panproto-reference/src/enumerate/theories.rs"
+        "crates/panproto-reference/src/enumerate/theories.rs",
+        "crates/panproto-reference/src/algebra.rs",
+        "crates/panproto-reference/src/content.rs"
       ],
       "laws": [
         {
@@ -1804,6 +1806,12 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_theories",
+              "test": "equation_decisions_agree_with_the_reference_on_random_laws"
             }
           ]
         },
@@ -1825,6 +1833,69 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            }
+          ]
+        },
+        {
+          "id": "theories.model-adjoints",
+          "anchor": "L-theories-9",
+          "references": [
+            "panproto_reference::algebra::homs",
+            "panproto_reference::algebra::reduct",
+            "panproto_reference::algebra::reduct_hom",
+            "panproto_reference::algebra::is_model"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_from_sets_to_semilattices_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_along_a_derived_term_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_either_inclusion_of_a_set_is_right_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_a_path_equation_is_right_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "sigma_along_random_morphisms_is_left_adjoint"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_model_adjoints",
+              "test": "pi_along_random_morphisms_is_right_adjoint"
+            }
+          ]
+        },
+        {
+          "id": "theories.content-hash",
+          "anchor": "L-theories-10",
+          "references": [
+            "panproto_reference::content::same_content"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-vcs",
+              "binary": "panproto-vcs::theory_content_hash",
+              "test": "content_hashes_agree_exactly_when_the_reference_says_the_content_is_the_same"
             }
           ]
         }
@@ -3691,6 +3762,109 @@
               "test": "randomized_restriction_plan_and_graph_differential"
             }
           ]
+        },
+        {
+          "id": "restrict.severed-graph",
+          "anchor": "L-restrict-and-contraction-14",
+          "references": [
+            "panproto_reference::restrict::get",
+            "panproto_reference::restrict::without_severed"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_restrict",
+              "test": "severed_graph_get_agrees_on_the_complete_release_scope"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_restrict",
+              "test": "a_severed_edge_is_a_source_edge_without_an_explicit_image"
+            }
+          ]
+        },
+        {
+          "id": "restrict.severed-tree",
+          "anchor": "L-restrict-and-contraction-15",
+          "references": [
+            "panproto_reference::lens::tree_component_view"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_restrict",
+              "test": "severed_tree_get_is_the_root_component_of_graph_get"
+            }
+          ]
+        },
+        {
+          "id": "restrict.severed-contraction",
+          "anchor": "L-restrict-and-contraction-16",
+          "references": [
+            "panproto_reference::restrict::contraction_plan"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_restrict",
+              "test": "severed_plans_agree_on_the_complete_release_scope"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_restrict",
+              "test": "a_severed_parallel_edge_leaves_the_resolver_one_edge_to_name"
+            }
+          ]
+        },
+        {
+          "id": "restrict.composition",
+          "anchor": "L-restrict-and-contraction-17",
+          "references": [
+            "panproto_reference::restrict::get"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-mig",
+              "binary": "panproto-mig::composition_is_sequential_get",
+              "test": "the_composite_is_the_sequence_when_the_first_migration_drops_a_vertex"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-mig",
+              "binary": "panproto-mig::composition_is_sequential_get",
+              "test": "the_composite_is_the_sequence_when_the_second_migration_drops_a_vertex"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-mig",
+              "binary": "panproto-mig::composition_is_sequential_get",
+              "test": "the_composite_is_the_sequence_when_each_migration_drops_a_vertex"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-mig",
+              "binary": "panproto-mig::composition_is_sequential_get",
+              "test": "a_refused_composite_is_the_get_of_no_migration"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-mig",
+              "binary": "panproto-mig::composition_is_sequential_get",
+              "test": "the_composite_is_the_sequence_on_random_triples"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-mig",
+              "binary": "panproto-mig::composition_is_sequential_get",
+              "test": "the_identity_is_a_unit_and_composition_is_associative"
+            }
+          ]
         }
       ]
     },
@@ -5110,7 +5284,11 @@
             "panproto_reference::lens::put",
             "panproto_reference::lens::tree_get",
             "panproto_reference::lens::tree_put",
-            "panproto_reference::lens::align_tree_view"
+            "panproto_reference::lens::align_tree_view",
+            "panproto_reference::lens::child_get",
+            "panproto_reference::lens::child_put",
+            "panproto_reference::lens::child_put_together",
+            "panproto_reference::lens::child_put_solutions"
           ],
           "consumers": [
             {
@@ -5154,6 +5332,102 @@
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
               "test": "randomized_tree_replay_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_restores_rewritten_children",
+              "test": "every_program_of_rewrites_puts_back_as_the_reference_on_integers"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_restores_rewritten_children",
+              "test": "the_round_trip_laws_hold_for_every_program_of_two_operations"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_restores_rewritten_children",
+              "test": "the_round_trip_laws_hold_for_every_program_of_three_operations"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_restores_rewritten_children",
+              "test": "the_round_trip_laws_hold_on_graphs_for_every_program_of_two_operations"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::reference_child_fields",
+              "test": "put_agrees_with_the_reference_on_fields_of_children_1"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::reference_child_fields",
+              "test": "put_agrees_with_the_reference_on_fields_of_children_2"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::reference_child_fields",
+              "test": "put_agrees_with_the_reference_on_fields_of_children_3"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::reference_child_fields",
+              "test": "put_agrees_with_the_reference_on_fields_of_children_4"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_of_fields_that_children_hold",
+              "test": "a_child_moved_to_another_record_is_put_back_through_its_new_parents_rewrites"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_of_fields_that_children_hold",
+              "test": "children_exchanged_between_two_fields_are_put_back_as_the_view_shows_them"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_of_fields_that_children_hold",
+              "test": "a_field_that_get_leaves_on_the_record_is_one_with_the_child_of_its_name"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_of_fields_that_children_hold",
+              "test": "an_iso_rewrite_has_the_optic_laws_where_it_leaves_a_value_unchanged"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::tree_put_of_fields_that_children_hold",
+              "test": "complements_with_and_without_the_new_records_put_alike_through_the_graph"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::staged_lenses_satisfy_the_laws",
+              "test": "every_lens_of_two_stages_satisfies_the_laws_in_memory_and_through_json"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::staged_lenses_satisfy_the_laws",
+              "test": "put_through_json_refuses_a_source_each_stage_puts_that_get_shows_otherwise"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::staged_lenses_satisfy_the_laws",
+              "test": "json_does_not_hold_the_view_of_the_first_stage_of_a_null"
             }
           ]
         },
@@ -5765,6 +6039,39 @@
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
               "test": "randomized_value_level_step_differential"
+            }
+          ]
+        },
+        {
+          "id": "lenses.remove-field",
+          "anchor": "L-lenses-28",
+          "references": [
+            "panproto_reference::lens::tree_component_view"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::severed_edges_satisfy_the_lens_laws",
+              "test": "every_severing_lens_passes_the_law_gates_on_every_small_tree_and_graph"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::severed_edges_satisfy_the_lens_laws",
+              "test": "remove_field_drops_the_field_and_what_lies_below_it"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::severed_edges_satisfy_the_lens_laws",
+              "test": "a_diff_lens_severs_exactly_where_no_contraction_resolves"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens::severed_edges_satisfy_the_lens_laws",
+              "test": "drop_sort_still_contracts"
             }
           ]
         }

@@ -30,6 +30,8 @@
 pub mod asymmetric;
 pub mod auto_lens;
 pub mod candidate;
+mod chain_fusion;
+mod child_fields;
 pub mod coercion_laws;
 pub mod complement_type;
 pub mod compose;
@@ -45,7 +47,10 @@ pub mod edit_pipeline;
 pub mod edit_provenance;
 pub mod enrichment_registry;
 pub mod error;
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod fault;
 pub mod fibration;
+pub mod gate;
 pub mod graph_lens;
 pub mod graph_protolens;
 pub mod graph_symmetric;
@@ -59,6 +64,8 @@ pub mod lens_shape;
 pub mod optic;
 pub mod protolens;
 pub mod protolens_nat;
+pub mod staged;
+mod step_migration;
 pub mod symbolic;
 pub mod symmetric;
 pub mod table_lens;
@@ -120,13 +127,15 @@ pub use lens_shape::{GraphShape, LensShape, TreeShape};
 pub use optic::{OpticKind, classify_transform, refine_scoped_optic};
 pub use panproto_inst::{ErrorDetail, PutDomainError};
 pub use protolens::{
-    ComplementConstructor, FleetResult, Protolens, ProtolensChain, SchemaConstraint,
-    apply_to_fleet, combinators, elementary, horizontal_compose as protolens_horizontal,
-    lift_chain, lift_protolens, vertical_compose as protolens_vertical,
+    ComplementConstructor, Composition, FleetResult, Protolens, ProtolensChain, SchemaConstraint,
+    SeveredEdges, apply_to_fleet, combinators, elementary,
+    horizontal_compose as protolens_horizontal, lift_chain, lift_protolens,
+    vertical_compose as protolens_vertical,
 };
 pub use protolens_nat::{
     ProtolensNaturalitySquare, check_protolens_naturality, protolens_naturality_square,
 };
+pub use staged::{StagedLens, recorded_view_root};
 pub use symbolic::{
     SymbolicStep, cancels_to_identity, elementary_get_steps, proves_get_put, proves_put_get,
     simplify_steps,
@@ -146,7 +155,7 @@ use panproto_schema::Schema;
 /// schema. The `get` direction projects data forward (restricting to the
 /// target view), while `put` restores the original source from a modified
 /// view and the complement.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Lens {
     /// The compiled migration driving the restrict operation.
     pub compiled: CompiledMigration,
@@ -439,6 +448,7 @@ pub(crate) mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         Lens {
@@ -493,6 +503,7 @@ pub(crate) mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         Lens {

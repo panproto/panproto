@@ -308,6 +308,7 @@ foundMorphismToMigration found =
         , resolver = emptyMigration.resolver
         , hyperResolver = emptyMigration.hyperResolver
         , exprResolvers = emptyMigration.exprResolvers
+        , severed = emptyMigration.severed
         }
 
 -- ---------------------------------------------------------------------------
