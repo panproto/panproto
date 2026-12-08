@@ -72,6 +72,38 @@ pub enum SqlDdlError {
         /// primary key.
         columns: Vec<String>,
     },
+    /// A key part of a type with no B-tree equality (`json`), which
+    /// `PostgreSQL` refuses to index.
+    #[error("table {table:?} column {column:?} of type {ty} cannot be a key part (byte {offset})")]
+    NoKeyEquality {
+        /// The byte offset of the column name in the key.
+        offset: usize,
+        /// The table.
+        table: String,
+        /// The column.
+        column: String,
+        /// The column's type, as `PostgreSQL` names it.
+        ty: String,
+    },
+    /// A foreign-key column whose type `PostgreSQL` cannot compare with the
+    /// type of the key column it references.
+    #[error(
+        "foreign-key column {column:?} of type {ty} cannot reference {target_table:?} column {target_column:?} of type {target_ty} (byte {offset})"
+    )]
+    IncomparableTypes {
+        /// The byte offset of the foreign-key column's name.
+        offset: usize,
+        /// The foreign-key column.
+        column: String,
+        /// Its type, as `PostgreSQL` names it.
+        ty: String,
+        /// The referenced table.
+        target_table: String,
+        /// The referenced key column.
+        target_column: String,
+        /// Its type, as `PostgreSQL` names it.
+        target_ty: String,
+    },
     /// A name declared twice where `PostgreSQL` refuses a second
     /// declaration, or two declarations that conflict.
     #[error("duplicate SQL {what} {name:?} at byte {offset}")]
@@ -97,6 +129,8 @@ impl SqlDdlError {
             | Self::UnknownTable { offset, .. }
             | Self::UnknownColumn { offset, .. }
             | Self::NoMatchingKey { offset, .. }
+            | Self::NoKeyEquality { offset, .. }
+            | Self::IncomparableTypes { offset, .. }
             | Self::Duplicate { offset, .. } => *offset,
         }
     }
@@ -111,6 +145,8 @@ impl SqlDdlError {
             Self::UnknownTable { .. } => "UnknownTable",
             Self::UnknownColumn { .. } => "UnknownColumn",
             Self::NoMatchingKey { .. } => "NoMatchingKey",
+            Self::NoKeyEquality { .. } => "NoKeyEquality",
+            Self::IncomparableTypes { .. } => "IncomparableTypes",
             Self::Duplicate { .. } => "Duplicate",
         }
     }
