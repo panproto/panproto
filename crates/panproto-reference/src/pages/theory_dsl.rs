@@ -46,8 +46,9 @@ pub enum Expected {
     String,
     /// A boolean.
     Boolean,
-    /// A theory name, an inline theory or an inline composition.
-    TheoryReference,
+    /// A string or an object: a theory reference (a name, an inline theory
+    /// or an inline composition) or an operation image (a name or a term).
+    StringOrObject,
 }
 
 /// Why the grammar refuses a value.
@@ -183,6 +184,9 @@ enum G {
     Tagged(Vec<(&'static str, Vec<F>)>),
     Choice(Vec<&'static str>),
     TheoryRef,
+    /// An operation image: a name, or an object whose one member `term`
+    /// is a string.
+    Image,
 }
 
 /// A record field: name, whether required, grammar.
@@ -285,7 +289,7 @@ fn morphism_fields() -> Vec<F> {
         req("domain", G::Str),
         req("codomain", G::Str),
         req("sort_map", G::Map(Box::new(G::Str))),
-        req("op_map", G::Map(Box::new(G::Str))),
+        req("op_map", G::Map(Box::new(G::Image))),
     ]
 }
 
@@ -348,7 +352,7 @@ fn body_fields(key: &str) -> Vec<F> {
             req("instance", G::Str),
             req("class", G::Str),
             req("target", G::Str),
-            req("bindings", G::Map(Box::new(G::Str))),
+            req("bindings", G::Map(Box::new(G::Image))),
         ],
         _ => vec![
             req("inductive", G::Str),
@@ -465,7 +469,12 @@ fn check(value: &Value, g: &G, path: &Path) -> Shaped<()> {
                 };
                 check_record(value, &[], &fields, path)
             }
-            _ => wrong(path, Expected::TheoryReference),
+            _ => wrong(path, Expected::StringOrObject),
+        },
+        G::Image => match value {
+            Value::String(_) => Ok(()),
+            Value::Object(_) => check_record(value, &[], &[req("term", G::Str)], path),
+            _ => wrong(path, Expected::StringOrObject),
         },
     }
 }
@@ -1280,8 +1289,11 @@ fn morphism_refusal_path(error: &MorphismError, m: &Morphism, domain: &Theory) -
 /// Definition: the compilation of a morphism body.
 ///
 /// The domain and then the codomain are resolved; the least sort-map key and
-/// then the least operation-map key naming no domain symbol is refused; the
-/// morphism is then checked, a refusal located at the map entry it concerns.
+/// then the least operation-map key naming no domain symbol is refused; each
+/// operation image is then read in key order, a name as that codomain
+/// operation and a term by the term grammar, the first term that grammar
+/// does not parse refused at its entry; the morphism is then checked, a
+/// refusal located at the map entry it concerns.
 ///
 /// # Errors
 ///
@@ -1307,7 +1319,10 @@ fn morphism_step(spec: &Value, resolve_theory: &dyn Fn(&str) -> Option<Theory>) 
         return refuse(root.key("codomain"), Refusal::TheoryNotFound(codomain_name));
     };
     let sort_map = string_map(spec, "sort_map");
-    let op_map = string_map(spec, "op_map");
+    let op_map: BTreeMap<String, &Value> = get(spec, "op_map")
+        .and_then(members)
+        .map(|entries| entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        .unwrap_or_default();
     if let Some(key) = sort_map
         .keys()
         .find(|k| !domain.sorts.iter().any(|s| &s.name == *k))
@@ -1326,15 +1341,24 @@ fn morphism_step(spec: &Value, resolve_theory: &dyn Fn(&str) -> Option<Theory>) 
             Refusal::UnknownMapKey("op".to_owned(), key.clone()),
         );
     }
+    let mut ops = BTreeMap::new();
+    for (key, image) in op_map {
+        let image = match image {
+            Value::String(name) => OpImage::Op(name.clone()),
+            _ => {
+                let term = text(image, "term");
+                let at = root.key("op_map").key(&key);
+                OpImage::Term(parse_term(&term).map_err(|stop| stop.within(&at))?)
+            }
+        };
+        ops.insert(key, image);
+    }
     let morphism = Morphism {
         name: text(spec, "morphism"),
         domain: domain_name,
         codomain: codomain_name,
         sorts: sort_map,
-        ops: op_map
-            .into_iter()
-            .map(|(k, v)| (k, OpImage::Op(v)))
-            .collect(),
+        ops,
     };
     if let Err(error) = check_morphism(&domain, &codomain, &morphism) {
         return refuse(

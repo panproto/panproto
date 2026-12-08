@@ -349,7 +349,7 @@ fn shape_problem(problem: &ShapeProblem) -> Option<rd::ShapeProblem> {
         Expected::Array => Some(rd::Expected::Array),
         Expected::String => Some(rd::Expected::String),
         Expected::Boolean => Some(rd::Expected::Boolean),
-        Expected::StringOrObject => Some(rd::Expected::TheoryReference),
+        Expected::StringOrObject => Some(rd::Expected::StringOrObject),
         Expected::Number | Expected::Natural => None,
     };
     Some(match problem {
@@ -600,6 +600,13 @@ fn morphism_documents_compile_as_the_reference_on_every_bounded_document() {
             * scope::OP_IMAGES.len().pow(3),
         0,
     );
+    assert_agreement(
+        scope::term_image_documents(),
+        scope::TERM_SORT_MAPS.len()
+            * scope::SOURCE_TERM_IMAGES.len().pow(2)
+            * scope::RETRACTION_TERM_IMAGES.len(),
+        0,
+    );
 }
 
 #[test]
@@ -671,9 +678,9 @@ fn grammar_disagreement(text: &str) -> Option<String> {
 #[test]
 fn the_grammar_refuses_as_the_reference_on_every_mutated_document() {
     let (replaced, removed, added) = scope::shape_documents();
-    assert_eq!(replaced.len(), 153 * scope::REPLACEMENTS.len());
-    assert_eq!(removed.len(), 122);
-    assert_eq!(added.len(), 35);
+    assert_eq!(replaced.len(), 157 * scope::REPLACEMENTS.len());
+    assert_eq!(removed.len(), 126);
+    assert_eq!(added.len(), 37);
     let disagreements: Vec<String> = replaced
         .iter()
         .chain(&removed)

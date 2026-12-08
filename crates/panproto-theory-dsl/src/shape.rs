@@ -112,7 +112,7 @@ const MORPHISM_FIELDS: &[Field] = &[
     req("domain", &STR),
     req("codomain", &STR),
     req("sort_map", &STR_MAP),
-    req("op_map", &STR_MAP),
+    req("op_map", &IMAGES),
 ];
 
 static IDENTIFY: Shape = Shape::Record(&[
@@ -166,7 +166,7 @@ const INSTANCE_FIELDS: &[Field] = &[
     req("instance", &STR),
     req("class", &STR),
     req("target", &STR),
-    req("bindings", &STR_MAP),
+    req("bindings", &IMAGES),
 ];
 
 static CONSTRUCTOR: Shape = Shape::Record(&[req("name", &STR), opt("inputs", &PARAMS)]);
@@ -177,6 +177,10 @@ const INDUCTIVE_FIELDS: &[Field] = &[
 ];
 
 static OPT_PARAMS: Shape = Shape::Nullable(&PARAMS);
+/// An operation image: a codomain name, or `{ "term": <term> }`.
+static IMAGE: Shape = Shape::StrOr(&TERM_IMAGE);
+static TERM_IMAGE: Shape = Shape::Record(&[req("term", &STR)]);
+static IMAGES: Shape = Shape::Map(&IMAGE);
 static IMPORTS: Shape = Shape::List(&IMPORT);
 static SORTS: Shape = Shape::List(&SORT);
 static DIRECTEDS: Shape = Shape::List(&DIRECTED);

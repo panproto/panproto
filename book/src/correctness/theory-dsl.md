@@ -18,20 +18,20 @@ None within the scope: the grammar is total on JSON values. Duplicate member nam
 
 ### Definitions used
 
-$G$ is the grammar of the semantics page, written as field tables: an object is checked for its least unknown member name, then field by field in table order, a missing required field refused at the object; a map's members are checked in name order and an array's elements in order; the body is selected by the one body key present. The scope takes eight base documents, one per body kind, which together use every field of the grammar, and replaces each of their values in turn by each of eight values (`null`, `true`, `1`, `"x"`, `[]`, `{}`, the value wrapped in an array, the value wrapped in an object under an unknown member): $153 \cdot 8 = 1{,}224$ documents over the 153 values of the eight bases. To these it adds each base document with one object member removed (122 documents) and with an unknown member added to one object (35 documents), $1{,}381$ in all.
+$G$ is the grammar of the semantics page, written as field tables: an object is checked for its least unknown member name, then field by field in table order, a missing required field refused at the object; a map's members are checked in name order and an array's elements in order; the body is selected by the one body key present. The scope takes eight base documents, one per body kind, which together use every field of the grammar, and replaces each of their values in turn by each of eight values (`null`, `true`, `1`, `"x"`, `[]`, `{}`, the value wrapped in an array, the value wrapped in an object under an unknown member): $157 \cdot 8 = 1{,}256$ documents over the 157 values of the eight bases. The morphism base's `op_map` and the instance base's `bindings` each hold a name and a derived term `{"term": ...}`, so the scope replaces, removes and adds members of an operation image of either form. To these it adds each base document with one object member removed (126 documents) and with an unknown member added to one object (37 documents), $1{,}419$ in all.
 
 ### Proof
 
 1. Production's `read_document` and the reference's `check_document` check the same field tables in the same order, and neither depends on the order of members in the source: both refuse the least unknown member name and visit a map's members by name.
 2. A body key is present in both exactly when the member is, and both drop an `instance` document's `class` member before counting bodies, so `NoBody` and `SeveralBodies` agree, with the keys in grammar order.
-3. Each leaf check (string, optional string, boolean, choice, tagged record, theory reference) refuses the same JSON types, so the first refused value and its problem agree.
+3. Each leaf check (string, optional string, boolean, choice, tagged record, theory reference, operation image) refuses the same JSON types, so the first refused value and its problem agree. An operation image, the value of an `op_map` or `bindings` member, is a string or an object whose one required member `term` is a string; both refuse any other JSON type with the problem that a string or an object was expected, the same problem a theory reference's refusal carries.
 4. A value the grammar admits deserializes into the serde types, so production returns a document exactly when the reference accepts; the differential checks this, the refusal, its path and its span on every document of the scope.
 
 ### Executable counterpart
 
 - Law ID: `theory-dsl.document-grammar`
 - Reference: `panproto_reference::pages::theory_dsl::check_document`
-- Enumerator: `panproto_reference::enumerate::theory_dsl::shape_documents; bound: documents=1381`
+- Enumerator: `panproto_reference::enumerate::theory_dsl::shape_documents; bound: documents=1419`
 - Exhaustive differential test: `the_grammar_refuses_as_the_reference_on_every_mutated_document; command: cargo nextest run -p panproto-theory-dsl --test reference_theory_dsl --no-tests=fail -E 'test(=the_grammar_refuses_as_the_reference_on_every_mutated_document)'`
 - Reference test: `the_document_grammar_refuses_in_field_table_order; command: cargo nextest run -p panproto-reference --test theory_dsl --no-tests=fail -E 'test(=the_document_grammar_refuses_in_field_table_order)'`
 - File: `crates/panproto-theory-dsl/src/shape.rs`
@@ -82,28 +82,30 @@ $C$ resolves the parents in `extends` order, then each import in order, checking
 
 ### Statement
 
-For a morphism document $d$ of the morphism scope, when the reference's `compile_morphism` accepts with morphism $m$, `compile_source(d, Json)` accepts with $m$; when it refuses at path $p$, production refuses at $p$ with `TheoryNotFound` of the same name, `UnknownMapKey` of the same map and key, or `MorphismCheck` whose checker error is the same variant as the reference's.
+For a morphism document $d$ of the morphism and term-image scopes, when the reference's `compile_morphism` accepts with morphism $m$, `compile_source(d, Json)` accepts with $m$, each operation image the same codomain operation or the same derived term; when it refuses at path $p$, production refuses at $p$ with `TheoryNotFound` of the same name, `UnknownMapKey` of the same map and key, a term parse error, or `MorphismCheck` whose checker error is the same variant as the reference's.
 
 ### Outside the domain
 
-Operation images that are terms, which the document grammar does not express.
+A derived term that is a `case`, `let` or hole term, as listed at the head of the page; no document of the two scopes uses one.
 
 ### Definitions used
 
-The reference resolves the domain, then the codomain; refuses the least sort-map key, then the least operation-map key, that names no domain symbol; and checks the morphism with the Theories reference, locating a refusal at the map lacking an entry, at the entry of the first domain symbol (in declaration order) whose image is refused, or at the spec for an equation not preserved. The scope is the product of 4 domain and codomain pairs over `L`, `K` and `M`, 3 images of each of `V` and `E` (none, `P`, `Q`), an extra sort-map entry `Z` or none, and 4 images of each of `s`, `t` and `r` (none, `a`, `b`, `c`): $4 \cdot 9 \cdot 2 \cdot 64 = 4{,}608$ documents.
+The reference resolves the domain, then the codomain; refuses the least sort-map key, then the least operation-map key, that names no domain symbol; reads each operation image in key order, a string as the codomain operation it names and an object as the derived term its `term` member states in the term grammar of an equation side, refusing the first term that grammar does not parse at its entry; and checks the morphism with the Theories reference, locating a refusal at the map lacking an entry, at the entry of the first domain symbol (in declaration order) whose image is refused, or at the spec for an equation not preserved. A refusal that names a codomain operation not found is located at the first domain operation whose image is that name; an operation the codomain lacks inside a derived term is a typing defect of the term, refused at its entry. The morphism scope is the product of 4 domain and codomain pairs over `L`, `K` and `M`, 3 images of each of `V` and `E` (none, `P`, `Q`), an extra sort-map entry `Z` or none, and 4 images of each of `s`, `t` and `r` (none, `a`, `b`, `c`): $4 \cdot 9 \cdot 2 \cdot 64 = 4{,}608$ documents. The term-image scope is the product of 2 sort maps from `L` to `K` (`E` to `Q`, `E` to `P`, `V` to `P` in both), 10 images of each of `s` and `t` (the name `a`; the terms `a(e)`, `b(e)` with whitespace around its tokens, `a(c(a(e)))`, the bare input `e`, the ill-typed `c(e)`, `a(x)` over an unbound variable, `z(e)` over an operation `K` lacks, `a(e, e)` of the wrong arity, and the unclosed `a(e`), and 6 images of `r` (the name `c`; `c(v)`, `c(a(c(v)))`, the bare input `v`, `c()` of the wrong arity, and `c(v))` with text after its application): $2 \cdot 100 \cdot 6 = 1{,}200$ documents.
 
 ### Proof
 
 1. Both resolve in the same order and test the map keys in the same order against the domain's declarations.
-2. The Theories page proves the morphism check against the reference, including which refusal comes first: sorts in declaration order, then operations, then equations.
-3. Production locates the refusal by the same rule as the reference, reading the domain symbol from the error or, for a missing target, from the first domain symbol mapped to it, which is the symbol the check refuses first.
-4. The exhaustive differential checks the agreement on all 4,608 documents.
+2. Both read the operation images after the key test and in key order, a name as a renaming and a term by the term grammar, so the first term parse refusal agrees in kind and path; on the terms of the scope production's term parser and the reference's term grammar agree, as they do on the equation sides of law 2.
+3. The Theories page proves the morphism check against the reference, operation images and term images alike, including which refusal comes first: sorts in declaration order, then operations, then equations; a term image is typed under the context of the operation's translated inputs and refused as an unbound variable, an ill-typed term or a term of another sort than the translated output.
+4. Production locates the refusal by the same rule as the reference, reading the domain symbol from the error or, for a missing target, from the first domain symbol mapped to it by name, which is the symbol the check refuses first.
+5. The exhaustive differential checks the agreement on all 4,608 documents of the morphism scope and all 1,200 of the term-image scope.
 
 ### Executable counterpart
 
 - Law ID: `theory-dsl.morphism-documents`
 - Reference: `panproto_reference::pages::theory_dsl::compile_morphism`
 - Enumerator: `panproto_reference::enumerate::theory_dsl::morphism_documents; bound: documents=4608`
+- Enumerator: `panproto_reference::enumerate::theory_dsl::term_image_documents; bound: documents=1200`
 - Exhaustive differential test: `morphism_documents_compile_as_the_reference_on_every_bounded_document; command: cargo nextest run -p panproto-theory-dsl --test reference_theory_dsl --no-tests=fail -E 'test(=morphism_documents_compile_as_the_reference_on_every_bounded_document)'`
 - Reference test: `morphism_refusals_are_located_at_the_entry_they_concern; command: cargo nextest run -p panproto-reference --test theory_dsl --no-tests=fail -E 'test(=morphism_refusals_are_located_at_the_entry_they_concern)'`
 - File: `crates/panproto-theory-dsl/src/compile_morphism.rs`

@@ -367,6 +367,60 @@ pub fn morphism_documents() -> Vec<String> {
     out
 }
 
+/// The sort maps of the term-image scope: `V` to `P` with `E` to `Q`, and
+/// with `E` to `P`.
+pub const TERM_SORT_MAPS: &[&str] = &[r#"{"V":"P","E":"Q"}"#, r#"{"V":"P","E":"P"}"#];
+
+/// The images of `s` and `t` (`E -> V`, input `e`) in the term-image scope,
+/// as JSON text: a name, then derived terms that are well typed, of the
+/// wrong sort, ill typed, over a variable the operation does not bind, over
+/// an operation the codomain does not declare, of the wrong arity, and
+/// outside the term grammar.
+pub const SOURCE_TERM_IMAGES: &[&str] = &[
+    r#""a""#,
+    r#"{"term":"a(e)"}"#,
+    r#"{"term":" b( e ) "}"#,
+    r#"{"term":"a(c(a(e)))"}"#,
+    r#"{"term":"e"}"#,
+    r#"{"term":"c(e)"}"#,
+    r#"{"term":"a(x)"}"#,
+    r#"{"term":"z(e)"}"#,
+    r#"{"term":"a(e, e)"}"#,
+    r#"{"term":"a(e"}"#,
+];
+
+/// The images of `r` (`V -> E`, input `v`) in the term-image scope, as JSON
+/// text: a name, then derived terms that are well typed, a bare variable, of
+/// the wrong arity, and outside the term grammar.
+pub const RETRACTION_TERM_IMAGES: &[&str] = &[
+    r#""c""#,
+    r#"{"term":"c(v)"}"#,
+    r#"{"term":"c(a(c(v)))"}"#,
+    r#"{"term":"v"}"#,
+    r#"{"term":"c()"}"#,
+    r#"{"term":"c(v))"}"#,
+];
+
+/// Every morphism document of the term-image scope, from `L` to `K`:
+/// `|TERM_SORT_MAPS|·|SOURCE_TERM_IMAGES|²·|RETRACTION_TERM_IMAGES|` of
+/// them.
+#[must_use]
+pub fn term_image_documents() -> Vec<String> {
+    let mut out = Vec::new();
+    for sorts in TERM_SORT_MAPS {
+        for s in SOURCE_TERM_IMAGES {
+            for t in SOURCE_TERM_IMAGES {
+                for r in RETRACTION_TERM_IMAGES {
+                    out.push(format!(
+                        r#"{{"id":"m","description":"","morphism":"F","domain":"L","codomain":"K","sort_map":{sorts},"op_map":{{"r":{r},"s":{s},"t":{t}}}}}"#
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The theory specs a bundle of the scope lists.
 pub const BUNDLE_THEORIES: &[&str] = &[
     r#"{"theory":"A","sorts":[{"name":"X"}]}"#,
@@ -558,12 +612,12 @@ pub fn protocol_bundle_documents() -> Vec<String> {
 /// using every field of the grammar.
 pub const SHAPE_BASES: &[&str] = &[
     r#"{"id":"t","description":"","theory":"T","extends":["L"],"imports":[{"from":"L","alias":"A","expose":["V"]}],"sorts":[{"name":"S","params":[{"name":"x","sort":"V","implicit":false}],"kind":{"type":"val","value_kind":"int"},"closed":null}],"ops":[{"name":"f","input":null,"inputs":[{"name":"x","sort":"V"}],"output":"V"}],"equations":[{"name":"e","lhs":"f(x)","rhs":"x"}],"directed_equations":[{"name":"d","lhs":"f(x)","rhs":"x","impl_expr":"x","inverse":null,"source_kind":null,"target_kind":null,"coercion_class":"iso"}],"policies":[{"name":"p","value_kind":"int","strategy":{"type":"custom","expr":"x"}}]}"#,
-    r#"{"id":"m","description":"","morphism":"F","domain":"L","codomain":"K","sort_map":{"V":"P","E":"Q"},"op_map":{"s":"a"}}"#,
+    r#"{"id":"m","description":"","morphism":"F","domain":"L","codomain":"K","sort_map":{"V":"P","E":"Q"},"op_map":{"s":"a","t":{"term":"b(e)"}}}"#,
     r#"{"id":"b","description":"","bundle":"B","theories":[{"theory":"A"}],"morphisms":[],"compositions":[{"result":"R","bases":["A"],"steps":[{"left":"A","right":"A","shared_sorts":[],"shared_ops":[],"mode":"amalgamate","identify":[{"kind":"sort","left":"X","right":"Y"}]}]}],"protocols":[{"protocol":"p","schema_theory":"A","instance_theory":{"theory":"I"},"edge_rules":[{"edge_kind":"e","src_kind":"a","tgt_kind":"b"}]}]}"#,
     r#"{"id":"c","description":"","compose":{"result":"R","steps":[]}}"#,
     r#"{"id":"p","description":"","protocol":"p","schema_theory":{"result":"R","steps":[]},"instance_theory":"I"}"#,
     r#"{"id":"k","description":"","class":"Eq","params":["T"],"signatures":[{"name":"eq","inputs":[{"name":"a","sort":"T"}],"output":"T"}],"axioms":[]}"#,
-    r#"{"id":"i","description":"","instance":"I","class":"Eq","target":"L","bindings":{"T":"V"}}"#,
+    r#"{"id":"i","description":"","instance":"I","class":"Eq","target":"L","bindings":{"T":"V","eq":{"term":"r(a)"}}}"#,
     r#"{"id":"n","description":"","inductive":"Nat","params":[],"constructors":[{"name":"zero"},{"name":"succ","inputs":[{"name":"n","sort":"Nat"}]}]}"#,
 ];
 
