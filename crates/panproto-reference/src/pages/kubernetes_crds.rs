@@ -896,9 +896,11 @@ fn canonical_node(doc: &Doc) -> String {
     format!("{{{}}}", parts.join(","))
 }
 
-/// The block YAML text of a tree: two-space indentation, every string and
-/// every key written as a JSON string (which YAML 1.2 reads as the same
-/// string), an empty mapping as `{}` and an empty sequence as `[]`.
+/// The block YAML text of a tree.
+///
+/// Indentation is two spaces, every string and every key is written as a
+/// JSON string (which YAML 1.2 reads as the same string), an empty mapping
+/// as `{}` and an empty sequence as `[]`.
 #[must_use]
 pub fn render_yaml(doc: &Doc) -> String {
     let mut out = String::new();

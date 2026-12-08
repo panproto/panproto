@@ -44,9 +44,10 @@ pub const VOCABULARY: &[&str] = &["discriminator", "xml", "externalDocs", "examp
 /// text of an object holding the one `x-` member as written.
 pub const EXTENSION: &str = "extension";
 
-/// The constraint sort of a member of a Reference Object other than
-/// `$ref`, `summary` and `description`, which the specification says is
-/// ignored: its value is the JSON text of an object holding the member.
+/// The constraint sort of an ignored member of a Reference Object.
+///
+/// The specification ignores every member other than `$ref`, `summary` and
+/// `description`; the value is the JSON text of an object holding the member.
 pub const IGNORED: &str = "ignored";
 
 /// The constraint sort of a Security Requirement's entry: the JSON text of

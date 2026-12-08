@@ -684,9 +684,11 @@ fn positions(value: &Value, prefix: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) 
     }
 }
 
-/// The grammar scope: for each base document and each position in it,
-/// every replacement of [`REPLACEMENTS`], then the removal of each object
-/// member and the addition of an unknown member `zz` to each object.
+/// The grammar scope.
+///
+/// For each base document and each position in it, every replacement of
+/// [`REPLACEMENTS`], then the removal of each object member and the
+/// addition of an unknown member `zz` to each object.
 ///
 /// Returns `(replacements, removals, additions)`, the three families in that
 /// order.

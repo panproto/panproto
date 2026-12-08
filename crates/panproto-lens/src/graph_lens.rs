@@ -1249,17 +1249,16 @@ fn restore_with_plan(
         }
         let trace = graph_transform_trace(lens, &reference, id)
             .ok()
-            .map(|trace| {
+            .inspect(|trace| {
                 if let Some(node) = source.node_mut(id) {
                     crate::asymmetric::restore_traced_fields(
                         node,
                         shown,
-                        &trace,
+                        trace,
                         complement.original_extra_fields.contains_key(&id)
                             || complement.identity.is_some(),
                     );
                 }
-                trace
             });
         baseline.insert(id, trace);
     }
