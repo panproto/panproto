@@ -428,6 +428,7 @@ fn residue(elementary: &rd::Elementary) -> Vec<ComplementConstructor> {
             tgt: tgt.as_str().into(),
             edge_name: name.as_deref().map(Into::into),
             edge_kind: "".into(),
+            through: Vec::new(),
         }],
         rd::Elementary::DropSort(sort) => {
             vec![ComplementConstructor::DroppedSortData {
