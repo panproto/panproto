@@ -364,8 +364,11 @@ pub enum SerializedPutError {
 /// The view is read under the lens's target schema and `target_protocol`,
 /// the protocol of the target schema, at the vertex the complement records
 /// the root of the view `get` returned at; aligned to the complement
-/// ([`align_view_to_complement`](crate::align_view_to_complement)); its
-/// computed fields folded among their nodes' fields
+/// ([`align_view_to_complement`](crate::align_view_to_complement)); each
+/// node's synthesized children placed after its other children, in the
+/// order get gives them, which the reader, ordering children by the schema's
+/// edges, does not record; its computed fields folded among their nodes'
+/// fields
 /// ([`fold_computed_children_into_fields`](crate::fold_computed_children_into_fields));
 /// and put. The source returned is one whose JSON, read back under the
 /// source schema and `source_protocol`, the protocol of the source schema,
@@ -417,7 +420,8 @@ pub(crate) fn put_serialized_source(
         SerializedPutError::Read(format!("the view cannot be written: {error}"))
     })?;
     let aligned = crate::align_view_to_complement(lens, &parsed, complement)?;
-    let folded = crate::fold_computed_children_into_fields(lens, &aligned, complement);
+    let ordered = crate::asymmetric::with_synthesized_siblings_last(&aligned, complement);
+    let folded = crate::fold_computed_children_into_fields(lens, &ordered, complement);
     let (source, _) = crate::asymmetric::put_with_identity_on(
         lens,
         &folded,

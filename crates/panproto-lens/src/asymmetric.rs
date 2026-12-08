@@ -1895,6 +1895,59 @@ fn synthesized_sibling_order(view: &WInstance, complement: &Complement) -> Vec<P
         .collect()
 }
 
+/// `view` with each parent's synthesized arcs after its other arcs, in
+/// [`SynthKey`] order, as tree get emits them; the other arcs keep their
+/// order among the arcs of their parent, and each parent its places in the
+/// arc list.
+///
+/// A reader that orders a node's children by the schema's edges, as
+/// [`panproto_inst::parse_json`] does, records no order between a kept arc
+/// and a synthesized one, so the serialized put route gives a view the
+/// order get gives them before put reads it.
+pub(crate) fn with_synthesized_siblings_last(
+    view: &WInstance,
+    complement: &Complement,
+) -> WInstance {
+    let Ok((_, embedding)) = GInstance::from_wtype_embedded(view, None) else {
+        return view.clone();
+    };
+    // Keyed as `synthesized_sibling_order` keys them.
+    let mut indexed_complement = complement.clone();
+    indexed_complement
+        .contraction_choices
+        .retain(|&(parent, child), _| {
+            !complement.synthesized_keys.contains_key(&parent)
+                && !complement.synthesized_keys.contains_key(&child)
+        });
+    let index = indexed_complement.synth_index(&embedding);
+    let key_of = |child: u32| {
+        embedding
+            .arcs
+            .get(&child)
+            .and_then(|edge| index.edges.get(edge))
+    };
+    let mut places: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (place, (parent, _, _)) in view.arcs.iter().enumerate() {
+        places.entry(*parent).or_default().push(place);
+    }
+    let mut arcs = view.arcs.clone();
+    for places in places.values() {
+        let mut siblings: Vec<&(u32, u32, Edge)> =
+            places.iter().map(|&place| &view.arcs[place]).collect();
+        siblings.sort_by_key(|(_, child, _)| key_of(*child));
+        for (&place, arc) in places.iter().zip(siblings) {
+            arcs[place] = arc.clone();
+        }
+    }
+    WInstance::new(
+        view.nodes.clone(),
+        arcs,
+        view.fans.clone(),
+        view.root,
+        view.schema_root.clone(),
+    )
+}
+
 /// Whether the view arc `(parent, child, edge)` is one `get` put there: an
 /// arc into a surviving source node from the node `get` connected it to,
 /// carrying the edge `get` gave it (a contraction choice, or the image of
