@@ -1829,6 +1829,13 @@ mod tests {
         let sequential =
             crate::asymmetric::restored_structure(&first, &intermediate, &first_complement)
                 .test_unwrap("first restoration uses its raw reverse entry");
+        // The first lens's raw entry restores `y` at `x`, which its own get
+        // does not keep, so its put refuses the intermediate view.
+        assert!(hides_the_root(&crate::asymmetric::put(
+            &first,
+            &intermediate,
+            &first_complement
+        )));
 
         let candidate = fuse(&first, &second).test_unwrap("the raw migrations compose");
         let (mut fused_view, fused_complement) =
