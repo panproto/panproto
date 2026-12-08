@@ -1691,7 +1691,14 @@ fn synthesized_edits(view: &WInstance, complement: &Complement) -> Vec<PutDomain
             .synthesized_keys
             .get(&id)
             .is_some_and(|key| synth_chain_endpoint_removed(view, complement, key));
-        if !unchanged && !endpoint_removed {
+        // No source has a get that synthesizes a node whose chain has lost
+        // an endpoint, so the view may leave such a node out and not hold it.
+        let edited = if view.nodes.contains_key(&id) {
+            !unchanged || endpoint_removed
+        } else {
+            !endpoint_removed
+        };
+        if edited {
             found.push(PutDomainError::SynthesizedEdited {
                 elem: ViewRef::Node(id),
             });
@@ -1703,8 +1710,9 @@ fn synthesized_edits(view: &WInstance, complement: &Complement) -> Vec<PutDomain
             let same_endpoints = (*p, *c) == (parent, child);
             same_endpoints && edge == expected
         });
-        if !matches && !synthesized_arc_endpoint_removed(view, complement, parent, child, expected)
-        {
+        let endpoint_removed =
+            synthesized_arc_endpoint_removed(view, complement, parent, child, expected);
+        if matches == endpoint_removed {
             found.push(PutDomainError::SynthesizedEdited {
                 elem: ViewRef::Arc { parent, child },
             });

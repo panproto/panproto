@@ -623,10 +623,12 @@ impl GraphLens<'_> {
                 .iter()
                 .any(|node| !view.nodes.contains_key(node))
         };
+        // A view may leave out a synthesized object whose chain has lost an
+        // endpoint, and may not hold it: get of no source synthesizes it.
         for (id, key) in &comp.synthesized_nodes {
             let ok = view.nodes.get(id).map_or_else(
                 || explained(key),
-                |node| matches!(expected_synth(self, comp, key, true, anchor_of), Some(Expected::Node(anchor)) if anchor == node.anchor
+                |node| !explained(key) && matches!(expected_synth(self, comp, key, true, anchor_of), Some(Expected::Node(anchor)) if anchor == node.anchor
                     && node.value.is_none()
                     && node.fields.is_empty()
                     && node.discriminator.is_none()
@@ -644,7 +646,7 @@ impl GraphLens<'_> {
             let ok = view.edges.get(id).map_or_else(
                 || explained(key),
                 |edge| {
-                    matches!(expected_synth(self, comp, key, false, anchor_of),
+                    !explained(key) && matches!(expected_synth(self, comp, key, false, anchor_of),
                         Some(Expected::Edge(label, from, to)) if label == edge.label && resolve(&from) == Some(edge.src) && resolve(&to) == Some(edge.tgt) && edge.position.is_none())
                 },
             );

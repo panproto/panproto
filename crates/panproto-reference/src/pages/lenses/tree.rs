@@ -1471,11 +1471,14 @@ fn native_synth_violations(
             .any(|node| !view.nodes.contains_key(node))
     };
     let mut errors = Vec::new();
+    // A view may leave out a synthesized object whose chain has lost an
+    // endpoint, and may not hold it: get of no source synthesizes it.
     for (id, key) in &complement.synthesized_nodes {
         let unchanged = view.nodes.get(id).map_or_else(
             || explained(key),
             |node| {
-                matches!(
+                !explained(key)
+                    && matches!(
                     native_expected_synth(lens, complement, key, true, source_anchor),
                     Some(NativeExpected::Node(anchor))
                         if node.anchor == anchor
@@ -1498,7 +1501,8 @@ fn native_synth_violations(
         let unchanged = view.edges.get(id).map_or_else(
             || explained(key),
             |edge| {
-                matches!(
+                !explained(key)
+                    && matches!(
                     native_expected_synth(lens, complement, key, false, source_anchor),
                     Some(NativeExpected::Edge(expected))
                         if edge.label == expected.label

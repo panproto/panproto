@@ -1648,34 +1648,43 @@ fn id_collisions(view: &GInstance, complement: &GraphComplement) -> Vec<PutDomai
     found
 }
 
-/// Clause 2: every synthesized node or edge the view changed, or left out
-/// while every endpoint of its chain remains in the view.
+/// Clause 2: every synthesized node or edge the view changed, holds while an
+/// endpoint of its chain is missing from the view, or left out while every
+/// endpoint of its chain remains in the view. No source has a get that
+/// synthesizes an object whose chain has lost an endpoint.
 fn synthesized_edits(
     view: &GInstance,
     complement: &GraphComplement,
     plan: &RestrictPlan,
 ) -> Vec<PutDomainError> {
-    let removed_nodes: HashSet<u32> = complement
+    let edited = |held: bool, matches: bool, key: &SynthKey| {
+        let broken = chain_endpoint_removed(view, complement, key);
+        if held { !matches || broken } else { !broken }
+    };
+    let edited_nodes: HashSet<u32> = complement
         .synthesized_nodes
         .iter()
         .filter_map(|(&id, key)| {
-            (!synth_node_matches(view, complement, plan, id, key)).then_some(id)
+            edited(
+                view.node(id).is_some(),
+                synth_node_matches(view, complement, plan, id, key),
+                key,
+            )
+            .then_some(id)
         })
         .collect();
-    let mut found: Vec<PutDomainError> = removed_nodes
+    let mut found: Vec<PutDomainError> = edited_nodes
         .iter()
-        .filter(|&&id| {
-            view.node(id).is_some()
-                || !chain_endpoint_removed(view, complement, &complement.synthesized_nodes[&id])
-        })
         .map(|&id| PutDomainError::SynthesizedEdited {
             elem: ViewRef::Node(id),
         })
         .collect();
     for (&id, key) in &complement.synthesized_edges {
-        if !synth_edge_matches(view, complement, plan, id, key)
-            && (view.edge(id).is_some() || !chain_endpoint_removed(view, complement, key))
-        {
+        if edited(
+            view.edge(id).is_some(),
+            synth_edge_matches(view, complement, plan, id, key),
+            key,
+        ) {
             found.push(PutDomainError::SynthesizedEdited {
                 elem: ViewRef::Edge(id),
             });
