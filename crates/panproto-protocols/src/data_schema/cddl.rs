@@ -310,7 +310,7 @@ fn tokenize(input: &str) -> Result<Vec<(usize, Tok)>, CddlError> {
 
 /// The offset just past the closing `quote` of the string opening at
 /// `start`, honouring backslash escapes.
-fn quoted_end(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+const fn quoted_end(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
     let mut i = start + 1;
     while i < bytes.len() {
         match bytes[i] {
@@ -345,7 +345,7 @@ enum Ty {
     /// An array of entries.
     Array(Vec<Entry>),
     /// A choice of two or more types.
-    Choice(Vec<Ty>),
+    Choice(Vec<Self>),
 }
 
 /// An entry of a map or an array.

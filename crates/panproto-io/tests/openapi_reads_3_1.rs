@@ -241,7 +241,7 @@ fn a_dangling_reference_is_refused_with_its_place() {
 
 /// The dispatch by protocol name learns a bundle document's kind from its
 /// root, read through the shared routes: a YAML or JSON document with an
-/// `openapi` member is an OpenAPI document, any other a JSON Schema document.
+/// `openapi` member is an `OpenAPI` document, any other a JSON Schema document.
 #[test]
 fn the_name_dispatch_reads_a_bundle_document_with_an_openapi_root_as_openapi() {
     use panproto_io::schema_documents::{BundleSource, parse_schema_bundle};

@@ -329,12 +329,12 @@ fn octal_form(text: &str) -> bool {
     })
 }
 
-/// Read a plain scalar as ansible-core's YAML 1.1 loader, PyYAML, reads it
+/// Read a plain scalar as ansible-core's YAML 1.1 loader, `PyYAML`, reads it
 /// where it reads it otherwise than the YAML 1.2 route: a word boolean
 /// (`yes`, `off`) as its boolean and an octal integer (`0755`) as its
-/// value; refuse any other plain scalar PyYAML reads otherwise, a number
+/// value; refuse any other plain scalar `PyYAML` reads otherwise, a number
 /// or a date the route reads as a string (`0b11`, `1_000`, `1:30`,
-/// `2001-12-14`) or a number the route reads that PyYAML reads as a string
+/// `2001-12-14`) or a number the route reads that `PyYAML` reads as a string
 /// (`0o644`, `1e3`, `1.0e3`, `-.5`).
 fn yaml11(node: &Node, path: &str, source: &[u8]) -> R<Content> {
     let Some(divergence) = yaml11::divergence(node, source, yaml11::Loader::PyYaml) else {

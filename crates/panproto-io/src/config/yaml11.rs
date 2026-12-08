@@ -16,12 +16,12 @@ use super::tree::{Content, Node};
 
 /// The YAML 1.1 implementation a format's documents are loaded by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Loader {
+pub enum Loader {
     /// The YAML 1.1 type repository (`null`, `bool`, `int`, `float`), as
     /// AWS `CloudFormation` states it reads templates, without the optional
     /// `timestamp` type, which `CloudFormation` does not support.
     Spec11,
-    /// PyYAML's resolver, which ansible-core loads files with: the YAML 1.1
+    /// `PyYAML`'s resolver, which ansible-core loads files with: the YAML 1.1
     /// types with `timestamp`, without the one-letter booleans (`y`, `n`),
     /// and with no sign before a float's leading point.
     PyYaml,
@@ -33,7 +33,7 @@ pub(crate) enum Loader {
 
 /// The value class a loader reads a plain scalar as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reading {
+pub enum Reading {
     /// A null.
     Null,
     /// A boolean with this value.
@@ -52,11 +52,11 @@ pub(crate) enum Reading {
 /// A plain scalar that a loader reads as another value than the shared
 /// YAML route.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Divergence {
+pub struct Divergence {
     /// The scalar's text.
-    pub(crate) text: String,
+    pub text: String,
     /// What the loader reads it as.
-    pub(crate) reading: Reading,
+    pub reading: Reading,
 }
 
 /// The YAML 1.1 word booleans, with the value each spells.
@@ -91,7 +91,7 @@ const LETTERS: &[(&str, bool)] = &[("y", true), ("Y", true), ("n", false), ("N",
 /// A scalar that is quoted, a block scalar, tagged, or an alias is not
 /// plain and is read alike by both; an anchor before a plain scalar is
 /// skipped. A mapping key is not a node and is not checked.
-pub(crate) fn divergence(node: &Node, source: &[u8], loader: Loader) -> Option<Divergence> {
+pub fn divergence(node: &Node, source: &[u8], loader: Loader) -> Option<Divergence> {
     let Content::Scalar(value) = &node.content else {
         return None;
     };
@@ -158,7 +158,7 @@ fn value_of(text: &str, radix: u32, negative: bool) -> Option<i128> {
 
 /// How a YAML 1.1 resolver reads a plain scalar: the type repository's
 /// when `spec` (the one-letter booleans, a sign before a leading point)
-/// and PyYAML's otherwise, with timestamps when `timestamps`.
+/// and `PyYAML`'s otherwise, with timestamps when `timestamps`.
 fn yaml11(text: &str, spec: bool, timestamps: bool) -> Reading {
     if matches!(text, "" | "~" | "null" | "Null" | "NULL") {
         return Reading::Null;
@@ -172,23 +172,8 @@ fn yaml11(text: &str, spec: bool, timestamps: bool) -> Reading {
         Some(b'+') => (false, &text[1..]),
         _ => (false, text),
     };
-    let int = if let Some(binary) = unsigned.strip_prefix("0b") {
-        prefixed_digits(binary, |c| matches!(c, '0' | '1')).then(|| value_of(binary, 2, negative))
-    } else if let Some(hex) = unsigned.strip_prefix("0x") {
-        prefixed_digits(hex, |c| c.is_ascii_hexdigit()).then(|| value_of(hex, 16, negative))
-    } else if unsigned == "0" {
-        Some(Some(0))
-    } else if let Some(octal) = unsigned.strip_prefix('0') {
-        prefixed_digits(octal, |c| matches!(c, '0'..='7')).then(|| value_of(octal, 8, negative))
-    } else if digits_with_underscores(unsigned, |c| c.is_ascii_digit()) {
-        Some(value_of(unsigned, 10, negative))
-    } else if sexagesimal(unsigned, false) {
-        Some(sexagesimal_value(unsigned, negative))
-    } else {
-        None
-    };
-    if let Some(value) = int {
-        return Reading::Int(value);
+    if let Some(reading) = int11(unsigned, negative) {
+        return reading;
     }
     let signed_leading_point = unsigned.starts_with('.') && unsigned.len() < text.len();
     let decimal = (spec || !signed_leading_point) && decimal_float(unsigned);
@@ -205,15 +190,43 @@ fn yaml11(text: &str, spec: bool, timestamps: bool) -> Reading {
     Reading::Str
 }
 
+/// The reading of an unsigned `text` when YAML 1.1 reads it as an
+/// integer: binary (`0b`), hexadecimal (`0x`), octal (a leading `0`),
+/// decimal, or sexagesimal, with `_` allowed after the first digit.
+fn int11(unsigned: &str, negative: bool) -> Option<Reading> {
+    if let Some(binary) = unsigned.strip_prefix("0b") {
+        return prefixed_digits(binary, |c| matches!(c, '0' | '1'))
+            .then(|| Reading::Int(value_of(binary, 2, negative)));
+    }
+    if let Some(hex) = unsigned.strip_prefix("0x") {
+        return prefixed_digits(hex, |c| c.is_ascii_hexdigit())
+            .then(|| Reading::Int(value_of(hex, 16, negative)));
+    }
+    if unsigned == "0" {
+        return Some(Reading::Int(Some(0)));
+    }
+    if let Some(octal) = unsigned.strip_prefix('0') {
+        return prefixed_digits(octal, |c| matches!(c, '0'..='7'))
+            .then(|| Reading::Int(value_of(octal, 8, negative)));
+    }
+    if digits_with_underscores(unsigned, |c| c.is_ascii_digit()) {
+        return Some(Reading::Int(value_of(unsigned, 10, negative)));
+    }
+    sexagesimal(unsigned, false).then(|| Reading::Int(sexagesimal_value(unsigned, negative)))
+}
+
+/// `text` split at its first `e` or `E` into a mantissa and an exponent.
+fn split_exponent(text: &str) -> (&str, Option<&str>) {
+    text.find(['e', 'E'])
+        .map_or((text, None), |at| (&text[..at], Some(&text[at + 1..])))
+}
+
 /// Whether an unsigned `text` is a YAML 1.1 decimal float: a mantissa with
 /// a point (`[0-9][0-9_]*` before it and `[0-9_]*` after it, or a digit
 /// then `[0-9_]*` after a leading point) and an optional exponent with a
 /// sign.
 fn decimal_float(text: &str) -> bool {
-    let (mantissa, exponent) = match text.find(['e', 'E']) {
-        Some(at) => (&text[..at], Some(&text[at + 1..])),
-        None => (text, None),
-    };
+    let (mantissa, exponent) = split_exponent(text);
     let exponent_ok = exponent.is_none_or(|e| {
         e.strip_prefix(['-', '+'])
             .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
@@ -374,13 +387,16 @@ fn go_yaml_v2(text: &str) -> Reading {
         }
         Some(b'0'..=b'9' | b'+' | b'-') => {
             let plain = text.replace('_', "");
-            if let Some(value) = go_int(&plain) {
-                Reading::Int(Some(value))
-            } else if go_float(&plain) {
-                Reading::Float
-            } else {
-                Reading::Str
-            }
+            go_int(&plain).map_or_else(
+                || {
+                    if go_float(&plain) {
+                        Reading::Float
+                    } else {
+                        Reading::Str
+                    }
+                },
+                |value| Reading::Int(Some(value)),
+            )
         }
         _ => Reading::Str,
     }
@@ -390,10 +406,7 @@ fn go_yaml_v2(text: &str) -> Reading {
 /// and is a finite `f64`, as Go's `ParseFloat` reads it.
 fn go_float(text: &str) -> bool {
     let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
-        None => (unsigned, None),
-    };
+    let (mantissa, exponent) = split_exponent(unsigned);
     let all_digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     let exponent_ok = exponent.is_none_or(|e| all_digits(e.strip_prefix(['-', '+']).unwrap_or(e)));
     let mantissa_ok = match mantissa.split_once('.') {
@@ -416,17 +429,16 @@ fn go_int(text: &str) -> Option<i128> {
         _ => (false, text),
     };
     let lower = unsigned.to_ascii_lowercase();
-    let (radix, digits) = if let Some(rest) = lower.strip_prefix("0x") {
-        (16, rest)
-    } else if let Some(rest) = lower.strip_prefix("0b") {
-        (2, rest)
-    } else if let Some(rest) = lower.strip_prefix("0o") {
-        (8, rest)
-    } else if lower.len() > 1 && lower.starts_with('0') {
-        (8, &lower[1..])
-    } else {
-        (10, lower.as_str())
-    };
+    let (radix, digits) = [("0x", 16), ("0b", 2), ("0o", 8)]
+        .iter()
+        .find_map(|(prefix, radix)| lower.strip_prefix(prefix).map(|rest| (*radix, rest)))
+        .unwrap_or_else(|| {
+            if lower.len() > 1 && lower.starts_with('0') {
+                (8, &lower[1..])
+            } else {
+                (10, lower.as_str())
+            }
+        });
     if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
         return None;
     }
