@@ -354,7 +354,7 @@ fn element_images(
             let scope = scope_of(schema, &Name::from(&**focus), None);
             let sub = scoped_schema(schema, &scope);
             let (inner_target, inner_images) = element_images(inner, &sub, protocol)?;
-            let target = crate::protolens::replace_scope(schema, &scope, inner_target);
+            let target = crate::protolens::replace_scope(schema, &scope, inner_target, protocol)?;
             let vertices: HashSet<Name> = schema
                 .vertices
                 .keys()

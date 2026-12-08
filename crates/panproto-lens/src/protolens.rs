@@ -3184,7 +3184,7 @@ fn apply_scoped_schema_transform(
     let scope = scope_of(schema, &Name::from(&**focus), None);
     let sub_schema = scoped_schema(schema, &scope);
     let transformed = apply_theory_transform_to_schema(inner, &sub_schema, protocol)?;
-    Ok(replace_scope(schema, &scope, transformed))
+    replace_scope(schema, &scope, transformed, protocol)
 }
 
 /// The vertices of `schema` that `focus` reaches along edges, with it, among
@@ -3226,13 +3226,21 @@ pub(crate) fn scoped_schema(schema: &Schema, scope: &std::collections::HashSet<N
     sub_schema
 }
 
-/// `schema` with its part over `scope` replaced by `transformed`. An edge between
-/// the part and the rest stays as far as its ends do.
+/// `schema` with its part over `scope` replaced by `transformed`. A vertex of
+/// the scope that `transformed` does not hold is removed with every edge and
+/// declaration outside the scope that names it, as
+/// [`schema_without_vertices`] removes it.
+///
+/// # Errors
+///
+/// Returns [`LensError::ProtolensError`] when the protocol does not admit the
+/// schema without those vertices.
 pub(crate) fn replace_scope(
     schema: &Schema,
     scope: &std::collections::HashSet<Name>,
     transformed: Schema,
-) -> Schema {
+    protocol: &Protocol,
+) -> Result<Schema, LensError> {
     let mut result = schema.clone();
     result.vertices.retain(|id, _| !scope.contains(id));
     result
@@ -3240,6 +3248,11 @@ pub(crate) fn replace_scope(
         .retain(|e, _| !(scope.contains(&e.src) && scope.contains(&e.tgt)));
     result.constraints.retain(|id, _| !scope.contains(id));
     result.defaults.retain(|id, _| !scope.contains(id));
+    let removed: HashSet<Name> = scope
+        .iter()
+        .filter(|vertex| !transformed.vertices.contains_key(*vertex))
+        .cloned()
+        .collect();
     result.vertices.extend(transformed.vertices);
     result.edges.extend(transformed.edges);
     result.constraints.extend(transformed.constraints);
@@ -3249,7 +3262,10 @@ pub(crate) fn replace_scope(
         .edges
         .retain(|edge, _| vertices.contains_key(&edge.src) && vertices.contains_key(&edge.tgt));
     rebuild_adjacency(&mut result);
-    result
+    if removed.is_empty() {
+        return Ok(result);
+    }
+    schema_without_vertices(&result, protocol, &removed)
 }
 
 /// Install a coercion spec keyed on `(sort, sort)` in the schema's
@@ -6356,6 +6372,45 @@ mod scoped_drops_take_their_edges {
         assert!(!lens.tgt_schema.vertices.contains_key("c"));
         assert!(lens.tgt_schema.edges.is_empty());
         assert!(lens.tgt_schema.vertices.contains_key("p"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_scoped_sort_drop_removes_the_declarations_outside_the_scope_that_name_it() -> TestResult {
+        let protocol = Protocol::default();
+        let into_c = panproto_schema::Edge {
+            src: "p".into(),
+            tgt: "c".into(),
+            kind: "prop".into(),
+            name: Some("c".into()),
+        };
+        let schema = SchemaBuilder::new(&protocol)
+            .vertex("p", "object", None)?
+            .vertex("c", "string", None)?
+            .vertex("d", "string", None)?
+            .edge("p", "c", "prop", Some("c"))?
+            .edge("p", "d", "prop", Some("d"))?
+            .required("p", vec![into_c.clone()])
+            .build()?;
+        let lens = elementary::scoped("c", elementary::drop_sort("c"))
+            .instantiate_checked(&schema, &protocol)?;
+        let target = &lens.tgt_schema;
+        assert!(!target.vertices.contains_key("c"));
+        assert!(
+            target
+                .required
+                .values()
+                .flatten()
+                .all(|edge| edge != &into_c),
+            "the requirement of p names the edge into the removed c"
+        );
+        assert!(!target.orderings.contains_key(&into_c));
+        assert!(
+            !target
+                .outgoing_edges("p")
+                .iter()
+                .any(|edge| edge == &into_c)
+        );
         Ok(())
     }
 }
