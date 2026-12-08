@@ -403,6 +403,14 @@ pub enum CstExtractError {
         byte_offset: Option<u64>,
     },
 
+    /// A YAML alias (`*name`), which would make the tree a graph and which
+    /// the tree route does not resolve.
+    #[error("YAML alias at byte {byte_offset:?} is not read: the YAML route reads a tree")]
+    UnsupportedAlias {
+        /// Zero-based byte offset of the alias.
+        byte_offset: Option<u64>,
+    },
+
     /// A value has no faithful representation in the output format.
     #[error(transparent)]
     Value(#[from] EmitValueError),
@@ -460,6 +468,14 @@ pub enum CstCodecError {
         byte_offset: Option<u64>,
     },
 
+    /// A YAML alias (`*name`), which would make the tree a graph and which
+    /// the tree route does not resolve.
+    #[error("YAML alias at byte {byte_offset:?} is not read: the YAML route reads a tree")]
+    UnsupportedAlias {
+        /// Zero-based byte offset of the alias.
+        byte_offset: Option<u64>,
+    },
+
     /// A value has no faithful representation in the output format.
     #[error(transparent)]
     Value(#[from] EmitValueError),
@@ -492,6 +508,7 @@ impl From<CstCodecError> for CstExtractError {
                 container_kind,
                 byte_offset,
             },
+            CstCodecError::UnsupportedAlias { byte_offset } => Self::UnsupportedAlias { byte_offset },
             CstCodecError::Value(error) => Self::Value(error),
             CstCodecError::UnsupportedStructuralEdit { format, detail } => {
                 Self::UnsupportedStructuralEdit { format, detail }
@@ -4998,10 +5015,15 @@ pub fn extract_yaml_cst_with_protocol(
     root_vertex: &str,
 ) -> Result<(WInstance, CstComplement), CstCodecError> {
     validate_cst_has_no_recovery_markers(cst, "YAML")?;
-    if cst.vertices.values().any(|vertex| *vertex.kind == *"alias") {
-        return Err(CstCodecError::Structure(
-            "YAML aliases require anchor resolution and are not supported".into(),
-        ));
+    // The first alias in document order is the one refused.
+    if let Some(byte_offset) = cst
+        .vertices
+        .iter()
+        .filter(|(_, vertex)| *vertex.kind == *"alias")
+        .map(|(name, _)| cst_span(cst, name).map(|(start, _)| start as u64))
+        .min()
+    {
+        return Err(CstCodecError::UnsupportedAlias { byte_offset });
     }
     if !domain_schema.has_vertex(root_vertex) {
         return Err(CstCodecError::SchemaMismatch(format!(

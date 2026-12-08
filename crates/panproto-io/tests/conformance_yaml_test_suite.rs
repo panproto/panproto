@@ -180,7 +180,7 @@ fn declared_limits() -> BTreeMap<String, String> {
 fn limit_class(outcome: &str) -> &'static str {
     const CLASSES: [(&str, &str); 13] = [
         ("with no JSON form", "no-json-form"),
-        ("aliases require anchor resolution", "alias"),
+        ("YAML alias", "alias"),
         ("documents; exactly one is required", "multiple-documents"),
         ("more than one document", "multiple-documents"),
         ("stream has no document", "no-document"),

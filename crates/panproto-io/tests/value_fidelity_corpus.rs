@@ -2026,17 +2026,20 @@ timestamp: !!timestamp 2026-09-28T12:34:56.789+05:30
     }
 
     #[test]
-    fn yaml_aliases_are_refused_until_anchor_resolution_is_available() {
+    fn yaml_aliases_are_refused_as_an_unsupported_feature() {
         let schema = open_yaml_schema();
         let codec = UnifiedCodec::yaml("fidelity-cst").expect("YAML CST codec");
         let error = codec
             .parse_wtype_preserving(&schema, b"a: &x 1\nb: *x\n")
             .expect_err("an alias must not degrade to a string");
-        assert!(matches!(
-            error,
-            ParseInstanceError::Parse { message, .. }
-                if message.contains("anchor resolution")
-        ));
+        assert!(
+            matches!(
+                &error,
+                ParseInstanceError::UnsupportedFeature { feature, byte_offset, .. }
+                    if feature == "YAML alias" && *byte_offset == Some(11)
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

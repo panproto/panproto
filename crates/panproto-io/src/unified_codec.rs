@@ -498,6 +498,13 @@ fn map_cst_parse_error(error: CstCodecError, protocol: &str) -> ParseInstanceErr
             container_kind,
             byte_offset,
         },
+        CstCodecError::UnsupportedAlias { byte_offset } => {
+            ParseInstanceError::UnsupportedFeature {
+                protocol: protocol.to_owned(),
+                feature: "YAML alias".to_owned(),
+                byte_offset,
+            }
+        }
         other => ParseInstanceError::Parse {
             protocol: protocol.to_owned(),
             message: other.to_string(),
