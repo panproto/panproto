@@ -1929,10 +1929,12 @@ pub(crate) fn value_violations(
 /// counterfactual with a node no arc reaches is no tree at all. Both are
 /// read through the graph form, which keeps and drops each node on its own.
 /// On a lens that keeps the tree shape a refusal is located by the graph
-/// form too, so the tree and its graph form name one element. Where the
-/// source holds a dropped arc at a moved endpoint (`has_moved`), a
-/// contraction pair the plan does not resolve is that endpoint's violation,
-/// already reported, and not a refusal of get.
+/// form too, so the tree and its graph form name one element, and the
+/// refusal reported is the graph form's even where the tree get refuses
+/// first at another stage. Where the source holds a dropped arc at a moved
+/// endpoint (`has_moved`), a contraction pair the plan does not resolve is
+/// that endpoint's violation, already reported, and not a refusal of get:
+/// the refusal that would be reported is dropped when it is such a pair.
 fn next_get_violations(
     lens: &Lens,
     view: &WInstance,
@@ -1961,7 +1963,6 @@ fn next_get_violations(
     let refusal = if is_rooted_tree(source) {
         match wtype_restrict_with_plan(source, plan) {
             Ok((next, _)) => return not_kept(&|id| next.nodes.contains_key(&id)),
-            Err(refusal) if moved_pair(&refusal) => return Vec::new(),
             Err(refusal) => Some(refusal),
         }
     } else {
@@ -1971,12 +1972,17 @@ fn next_get_violations(
         refusal,
         None | Some(panproto_inst::RestrictError::RootPruned)
     );
+    let tree_refusal = |refusal: Option<panproto_inst::RestrictError>| {
+        refusal
+            .filter(|error| !moved_pair(error))
+            .map_or_else(Vec::new, |error| {
+                put_refusal_from_restrict(lens, source, error)
+            })
+    };
     let Ok((graph, embedding)) = GInstance::from_wtype_embedded(source, Some(&lens.src_schema))
     else {
         // A tree with no graph form is refused by the schema clauses.
-        return refusal.map_or_else(Vec::new, |error| {
-            put_refusal_from_restrict(lens, source, error)
-        });
+        return tree_refusal(refusal);
     };
     match panproto_inst::graph_restrict_with_plan(&graph, plan) {
         Ok((next, _)) if root_pruned => not_kept(&|id| next.node(id).is_some()),
@@ -1987,9 +1993,7 @@ fn next_get_violations(
                 .map(|violation| in_tree_coordinates(violation, &graph, &embedding))
                 .collect()
         }
-        _ => refusal.map_or_else(Vec::new, |error| {
-            put_refusal_from_restrict(lens, source, error)
-        }),
+        _ => tree_refusal(refusal),
     }
 }
 

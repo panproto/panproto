@@ -19984,15 +19984,19 @@ fn replay_refusal_report(case: &ReplayRefusalCase) -> Vec<String> {
         ReplayRefusalStage::Predicate => Some("Node(0) NotBoolean int"),
         ReplayRefusalStage::Transform => Some("Node(0) EvaluationFailed"),
         ReplayRefusalStage::Edge => Some("Edge(12) EvaluationFailed"),
-        ReplayRefusalStage::Contraction => Some("Node(5) EvaluationFailed"),
+        // Node 5 moved to `c` holds the dropped arc `ab` from `a`: the pair
+        // get finds no edge for is clause (10)'s, and clause (5) reports
+        // nothing.
+        ReplayRefusalStage::Contraction => None,
         // A hidden child leaves the fan no surviving child.
         ReplayRefusalStage::Fan => (!case.hidden).then_some("Node(4) EvaluationFailed"),
     };
+    let moved = case.stage == ReplayRefusalStage::Contraction;
     let mut report = Vec::new();
     if case.stage == ReplayRefusalStage::Edge {
         report.push("IdCollision Node(3)".to_owned());
     }
-    if case.hidden && refused_at.is_none() {
+    if case.hidden && refused_at.is_none() && !moved {
         report.push("SurvivalPredicateFails Node(2)".to_owned());
         report.push("SurvivalPredicateFails Node(4)".to_owned());
     }
@@ -20011,6 +20015,9 @@ fn replay_refusal_report(case: &ReplayRefusalCase) -> Vec<String> {
             .map(|field| format!("DerivedCellEdited Node(2) {field}")),
     );
     report.extend(refused_at.map(|at| format!("SurvivalPredicateRefused {at}")));
+    if moved {
+        report.push(r#"ResidueEndpointMoved Node(5) a b rel Some("ab") c"#.to_owned());
+    }
     report
 }
 
@@ -20669,7 +20676,10 @@ mod replayed_trees {
     use super::*;
 
     /// A lens with no predicates and no transforms refuses a view whose
-    /// restored tree get refuses, as any other lens does.
+    /// restored tree get refuses, as any other lens does. Here get refuses
+    /// at a contraction pair through node 5, which the view moved to `c`
+    /// while it holds the dropped arc `ab` from `a`, so the report is that
+    /// endpoint's clause (10) and not a refusal of get.
     pub fn a_structural_lens_is_checked() {
         let program = pair();
         let mut migration = program.migration.clone();
@@ -20687,11 +20697,13 @@ mod replayed_trees {
         Stage::Contraction.apply(&mut view);
         assert_eq!(
             agreed(&structural, &source, &view).domain,
-            Err(vec![
-                "SurvivalPredicateRefused Node(5) EvaluationFailed".to_owned()
-            ])
+            Err(vec![MOVED.to_owned()])
         );
     }
+
+    /// Clause (10) at node 5 moved to `c`, which holds the dropped arc `ab`
+    /// from `a`.
+    const MOVED: &str = r#"ResidueEndpointMoved Node(5) a b rel Some("ab") c"#;
 
     fn pair() -> Pair {
         let carrier = replay_refusal_carrier();
@@ -20818,7 +20830,8 @@ mod replayed_trees {
                 Self::None | Self::RootHidden => None,
                 Self::Predicate => Some("SurvivalPredicateRefused Node(2) NotBoolean int"),
                 Self::Transform => Some("SurvivalPredicateRefused Node(2) EvaluationFailed"),
-                Self::Contraction => Some("SurvivalPredicateRefused Node(5) EvaluationFailed"),
+                // The pair get finds no edge for is clause (10)'s.
+                Self::Contraction => Some(MOVED),
             }
         }
     }
