@@ -126,6 +126,18 @@ pub fn compile_morphism(
     Ok(morphism)
 }
 
+/// The first of `names` whose image under `image_of` is `target`.
+fn first_mapped_to<'s>(
+    names: Vec<&str>,
+    image_of: impl Fn(&str) -> Option<&'s str>,
+    target: &str,
+) -> Option<String> {
+    names
+        .into_iter()
+        .find(|name| image_of(name) == Some(target))
+        .map(str::to_owned)
+}
+
 /// The path, relative to the spec, of the map entry a morphism check
 /// refuses.
 ///
@@ -134,7 +146,9 @@ pub fn compile_morphism(
 /// belongs to the first domain symbol mapped to it. A missing entry is
 /// located at the map that lacks it, an entry refused for the symbol it
 /// maps at that entry, and a refusal of an equation, which no entry of the
-/// spec states, at the spec itself.
+/// spec states, at the spec itself. An operation whose image is a derived
+/// term names no single target, so a refusal of a symbol inside a term is
+/// also located at the spec.
 pub(crate) fn refused_entry(
     error: &panproto_gat::GatError,
     spec: &MorphismSpec,
@@ -142,12 +156,6 @@ pub(crate) fn refused_entry(
 ) -> DocumentPath {
     use panproto_gat::GatError;
     let root = DocumentPath::root();
-    let first_mapped_to = |map: &HashMap<String, String>, names: Vec<&str>, target: &str| {
-        names
-            .into_iter()
-            .find(|name| map.get(*name).is_some_and(|image| image == target))
-            .map(str::to_owned)
-    };
     let entry = match error {
         GatError::MissingSortMapping(_) => return root.key("sort_map"),
         GatError::MissingOpMapping(_) => return root.key("op_map"),
@@ -156,14 +164,17 @@ pub(crate) fn refused_entry(
         | GatError::SortParamMismatch { sort, .. }
         | GatError::MorphismClosureMismatch { sort, .. } => Some(("sort_map", sort.clone())),
         GatError::SortNotFound(target) => first_mapped_to(
-            &spec.sort_map,
             domain.sorts.iter().map(|s| &*s.name).collect(),
+            |name| spec.sort_map.get(name).map(String::as_str),
             target,
         )
         .map(|name| ("sort_map", name)),
         GatError::OpNotFound(target) => first_mapped_to(
-            &spec.op_map,
             domain.ops.iter().map(|o| &*o.name).collect(),
+            |name| match spec.op_map.get(name) {
+                Some(ImageSpec::Name(image)) => Some(image.as_str()),
+                Some(ImageSpec::Term { .. }) | None => None,
+            },
             target,
         )
         .map(|name| ("op_map", name)),
