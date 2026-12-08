@@ -1479,16 +1479,16 @@ fn native_synth_violations(
             |node| {
                 !explained(key)
                     && matches!(
-                    native_expected_synth(lens, complement, key, true, source_anchor),
-                    Some(NativeExpected::Node(anchor))
-                        if node.anchor == anchor
-                            && node.value.is_none()
-                            && node.fields.is_empty()
-                            && node.discriminator.is_none()
-                            && node.position.is_none()
-                            && node.shape == NodeShape::Plain
-                            && node.annotations.is_empty()
-                )
+                        native_expected_synth(lens, complement, key, true, source_anchor),
+                        Some(NativeExpected::Node(anchor))
+                            if node.anchor == anchor
+                                && node.value.is_none()
+                                && node.fields.is_empty()
+                                && node.discriminator.is_none()
+                                && node.position.is_none()
+                                && node.shape == NodeShape::Plain
+                                && node.annotations.is_empty()
+                    )
             },
         );
         if !unchanged {
@@ -1503,13 +1503,13 @@ fn native_synth_violations(
             |edge| {
                 !explained(key)
                     && matches!(
-                    native_expected_synth(lens, complement, key, false, source_anchor),
-                    Some(NativeExpected::Edge(expected))
-                        if edge.label == expected.label
-                            && resolve(&expected.from) == Some(edge.src)
-                            && resolve(&expected.to) == Some(edge.tgt)
-                            && edge.position.is_none()
-                )
+                        native_expected_synth(lens, complement, key, false, source_anchor),
+                        Some(NativeExpected::Edge(expected))
+                            if edge.label == expected.label
+                                && resolve(&expected.from) == Some(edge.src)
+                                && resolve(&expected.to) == Some(edge.tgt)
+                                && edge.position.is_none()
+                    )
             },
         );
         if !unchanged {
