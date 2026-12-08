@@ -3,14 +3,15 @@
 //!
 //! Uses Group A theory: constrained multigraph + W-type.
 //!
-//! [`parse_cddl`] reads rules `name = type` whose types are the prelude
-//! types `any`, `uint`, `int`, `float`, `tstr` (`text`), `bstr` (`bytes`),
-//! `bool` and `null` (`nil`), names of other rules, maps and arrays of
-//! entries, and choices of these with `/`. A map entry has a text key
-//! (`name:` or `"name":`) and an array entry may have a bareword name; an
-//! entry is required unless it is marked `?`. Every other construct of RFC
-//! 8610 is refused with a [`CddlError`] that names it, so a reading never
-//! drops part of the document.
+//! [`parse_cddl`](crate::data_schema::cddl::parse_cddl) reads rules
+//! `name = type` whose types are the prelude types `any`, `uint`, `int`,
+//! `float`, `tstr` (`text`), `bstr` (`bytes`), `bool` and `null` (`nil`),
+//! names of other rules, maps and arrays of entries, and choices of these
+//! with `/`. A map entry has a text key (`name:` or `"name":`) and an array
+//! entry may have a bareword name; an entry is required unless it is marked
+//! `?`. Every other construct of RFC 8610 is refused with a
+//! [`CddlError`](crate::data_schema::cddl::CddlError) that names it, so a
+//! reading never drops part of the document.
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
