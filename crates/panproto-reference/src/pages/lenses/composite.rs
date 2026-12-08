@@ -401,6 +401,10 @@ fn merge_scope(schema: &Schema, scope: &BTreeSet<Name>, inner_target: &Schema) -
 /// - A source edge whose image is a target edge survives, with that image;
 ///   it is remapped when the image differs from it, and the surviving edges
 ///   are both ends of every surviving edge.
+/// - A source edge between two surviving vertices with no image, where a
+///   target edge runs between them in its direction, is severed: that target
+///   edge may carry its name as the image of another source edge, and get
+///   drops the edge rather than read it as that image.
 /// - The contraction resolver sends each pair of surviving vertices that no
 ///   source edge joins, and that exactly one target edge joins in that
 ///   direction, to that edge; it thus resolves only a path whose interior
@@ -463,12 +467,28 @@ pub fn structural_migration(
             _ => None,
         })
         .collect();
+    let severed = images
+        .iter()
+        .filter(|(edge, image)| {
+            image
+                .as_ref()
+                .is_none_or(|image| !target.edges.contains(image))
+                && surviving_verts.contains(&edge.src)
+                && surviving_verts.contains(&edge.tgt)
+                && target
+                    .edges
+                    .iter()
+                    .any(|other| other.src == edge.src && other.tgt == edge.tgt)
+        })
+        .map(|(edge, _)| edge.clone())
+        .collect();
     Migration {
         surviving_verts,
         surviving_edges,
         edge_remap,
         resolver,
         expansion_path: expansion_paths(source, target),
+        severed,
         ..Migration::default()
     }
 }

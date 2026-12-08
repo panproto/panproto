@@ -10,3 +10,4 @@ cc cb4da8396492dd30db64c790ff19b899dc4d9b97f69216d38b8d3a484cef5758 # shrinks to
 cc e81596d0bee251dad5a0cd2ca862d091e5c2cc4a028fe76b7bf26bda86cd0b90 # shrinks to case = 7952928631678940809, source = 2281696718635315585, edit = 0
 cc 68e737944d248b3c50a825dd978f955a505f7363f8435364b48ab331548df585 # shrinks to kind = 10, schema = 1, source_seed = 203721834568674915, view_seed = 1017610671103238938
 cc 44a636f145dbad00108d426b57f5ac995118118a880cf1a7fc84d2bb2f16dd7c # shrinks to steps = [2, 15, 7], schema = 8, source_seed = 0, view_seed = 13572722055810880932
+cc 42f5fdc8854f751ebfab8685b83f138384d578cd52a8d22340cadf8ce2b12ad7 # shrinks to edits = [(0, "n", None)], contraction = true

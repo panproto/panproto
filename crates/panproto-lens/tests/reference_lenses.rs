@@ -11129,6 +11129,7 @@ fn ref_migration(compiled: &CompiledMigration) -> RefMigration {
             )
             .collect(),
         output_fields: reference_output_fields(compiled),
+        severed: compiled.severed.iter().map(ref_edge).collect(),
         ..RefMigration::default()
     }
 }
@@ -13198,10 +13199,19 @@ fn parallel_edge_resolver_does_not_relabel_a_dropped_protolens_edge() {
     let reference_target = ref_schema(&lens.tgt_schema);
     let reference_migration = ref_migration(&lens.compiled);
     let endpoint = ("a".to_owned(), "a".to_owned());
+    // A step's resolver repeats the unique target edge between a pair of
+    // vertices it keeps, which L-lenses-19 quotients: a later step of a
+    // chain may contract a path onto an edge an earlier one added between
+    // them. The dropped parallel edge is severed instead, so no rule finds
+    // it an image.
     assert_eq!(
         reference_migration.resolver.get(&endpoint),
-        None,
-        "the resolver resolves no endpoint pair that a source edge joins",
+        Some(&retained),
+        "the resolver repeats only the unique direct target edge",
+    );
+    assert!(
+        reference_migration.severed.contains(&dropped),
+        "the step severs the parallel edge it drops",
     );
     let reference_plan =
         panproto_reference::restrict::compile(&source, &reference_target, &reference_migration)
