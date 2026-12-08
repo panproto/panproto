@@ -64,6 +64,12 @@ pub fn fuse_pair(first: &Lens, second: &Lens) -> Option<Lens> {
         return None;
     }
     let mut compiled = panproto_mig::compose_compiled(&structure1, &structure2, s, t, u).ok()?;
+    // The composite names every vertex and edge it keeps. One kept under its
+    // own name is remapped by no step, and with no two vertices or edges sent
+    // to one (conditions 1 and 2) the migration reads it as kept without an
+    // entry, as a fused chain states it (L-lenses-22, clauses 1 and 2).
+    compiled.vertex_remap.retain(|from, to| from != to);
+    compiled.edge_remap.retain(|from, to| from != to);
     let plan = RestrictPlan::compile(s, u, &compiled).ok()?;
     let contracts_to_an_image = plan.contraction.pairs.values().any(|pair| {
         matches!(&pair.resolution, PairResolution::Label(label) if !plan.edge_image.preimages(label).is_empty())
