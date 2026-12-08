@@ -10,8 +10,8 @@ use panproto_inst::{FieldPresence, GInstance, Value};
 use panproto_io::default_registry;
 use panproto_io::error::EmitInstanceError;
 use panproto_io::rdf::turtle::{TurtleCodec, write};
-use panproto_io::resolution::resolve_uri_reference;
 use panproto_io::rdf::{Literal, RdfReadErrorKind, RdfWriteErrorKind, Term, Triple, from_graph};
+use panproto_io::resolution::resolve_uri_reference;
 use panproto_protocols::rdf::turtle::graph_schema;
 
 const BASE: &str = "http://a/b/c/d;p?q";

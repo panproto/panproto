@@ -824,7 +824,8 @@ impl Catalog {
         if target_columns.len() != columns.len() {
             return Err(no_key(target_columns));
         }
-        for ((column, written), target_column) in columns.iter().zip(&fk.columns).zip(&target_columns)
+        for ((column, written), target_column) in
+            columns.iter().zip(&fk.columns).zip(&target_columns)
         {
             let ty = self.tables[index].column(column).map(|c| &c.ty);
             let target_ty = target_table.column(target_column).map(|c| &c.ty);

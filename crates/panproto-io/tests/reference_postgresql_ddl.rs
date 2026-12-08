@@ -9,11 +9,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use panproto_io::postgresql::{parse_ddl, read_ddl};
+use panproto_protocols::database::postgresql::SqlDdlError;
 use panproto_protocols::database::postgresql::{OtherStatements, emit_ddl};
 use panproto_reference::enumerate::postgresql_ddl::{
     ddl_scripts, ddl_scripts_count, type_spellings,
 };
-use panproto_protocols::database::postgresql::SqlDdlError;
 use panproto_reference::pages::postgresql_ddl::{
     Column, ColumnConstraint, ForeignKeyTypes, KEY_TYPE_DECLARATIONS, KEY_TYPES, KeyReading,
     ReferenceReading, Script, ScriptRefusal, Table, TableForeignKey, TableKey, TableReading,
@@ -317,7 +317,11 @@ fn production_foreign_key(from: &str, to: &str) -> ForeignKeyTypes {
             ..
         }) => {
             assert_eq!(
-                (column.as_str(), target_table.as_str(), target_column.as_str()),
+                (
+                    column.as_str(),
+                    target_table.as_str(),
+                    target_column.as_str()
+                ),
                 ("k", "p", "k")
             );
             // A column constraint's foreign key is placed at its clause.

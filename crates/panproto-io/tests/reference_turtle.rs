@@ -12,8 +12,8 @@ use panproto_inst::GInstance;
 use panproto_inst::value::{FieldPresence, Value};
 use panproto_io::error::EmitInstanceError;
 use panproto_io::rdf::turtle::{TurtleCodec, write};
-use panproto_io::resolution::resolve_uri_reference;
 use panproto_io::rdf::{self, Literal, RdfWriteErrorKind};
+use panproto_io::resolution::resolve_uri_reference;
 use panproto_protocols::rdf::turtle::graph_schema;
 use panproto_reference::enumerate::rdf_formats::{
     EDIT_VALUES, RESOLUTION_BASES, RESOLUTION_PIECES, TURTLE_BASES, TURTLE_ENDINGS, TURTLE_HEADERS,

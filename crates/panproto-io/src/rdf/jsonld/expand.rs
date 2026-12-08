@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use super::json::{Json, Kind, Member};
 use super::{JsonLdErrorCode, JsonLdRefusal};
-use crate::resolution::resolve_uri_reference;
 use crate::rdf::{is_absolute_iri, is_iri_excluded};
+use crate::resolution::resolve_uri_reference;
 
 /// Where a term or value of the expanded document comes from.
 #[derive(Clone, Debug)]
@@ -677,10 +677,11 @@ pub fn process_context(active: &Context, local: &Json) -> Res<Context> {
             match &value.kind {
                 Kind::Null => result.base = None,
                 Kind::Str(s) if is_iri(s) => result.base = Some(s.clone()),
-                Kind::Str(s) if let Some(resolved) = result
-                    .base
-                    .as_deref()
-                    .and_then(|base| resolve_uri_reference(base, s)) =>
+                Kind::Str(s)
+                    if let Some(resolved) = result
+                        .base
+                        .as_deref()
+                        .and_then(|base| resolve_uri_reference(base, s)) =>
                 {
                     result.base = Some(resolved);
                 }

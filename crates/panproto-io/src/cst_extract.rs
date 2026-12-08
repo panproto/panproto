@@ -508,7 +508,9 @@ impl From<CstCodecError> for CstExtractError {
                 container_kind,
                 byte_offset,
             },
-            CstCodecError::UnsupportedAlias { byte_offset } => Self::UnsupportedAlias { byte_offset },
+            CstCodecError::UnsupportedAlias { byte_offset } => {
+                Self::UnsupportedAlias { byte_offset }
+            }
             CstCodecError::Value(error) => Self::Value(error),
             CstCodecError::UnsupportedStructuralEdit { format, detail } => {
                 Self::UnsupportedStructuralEdit { format, detail }
