@@ -706,3 +706,47 @@ fn ordered_value_stages_cannot_hide_a_default_field_change() {
         refusal(compiled.instantiate(&schema, &protocol).unwrap_err());
     }
 }
+
+/// A document of two steps instantiates as one lens: two removals, and a
+/// rename followed by a removal, each compose to one migration, show the
+/// record without the removed fields and put the unedited view back.
+#[test]
+fn documents_of_two_steps_instantiate_as_one_lens() {
+    let protocol = step_protocol();
+    let schema = nested_schema_declaring(&[("summary", "string")], &[]);
+    let record = serde_json::json!({"title": "T", "summary": "S", "meta": {"author": "A"}});
+    let source = panproto_inst::parse::parse_json(&schema, &protocol, "doc", &record)
+        .expect("source parses");
+    let cases = [
+        (
+            r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+                { "remove_field": "title" },
+                { "remove_field": "summary" }
+            ] }"#,
+            serde_json::json!({"meta": {"author": "A"}}),
+        ),
+        (
+            r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+                { "rename_field": { "old": "title", "new": "heading" } },
+                { "remove_field": "summary" }
+            ] }"#,
+            serde_json::json!({"heading": "T", "meta": {"author": "A"}}),
+        ),
+    ];
+    for (document, shown) in cases {
+        let lens = compile_doc(document)
+            .instantiate_staged(&schema, &protocol)
+            .expect("a document of two steps instantiates");
+        // One migration composes the two steps.
+        assert_eq!(lens.stage_count(), 1);
+        let (view, complement) = lens.get(&source).expect("get");
+        assert_eq!(
+            panproto_inst::to_json(lens.tgt_schema(), &view).unwrap(),
+            shown
+        );
+        let restored = lens
+            .put(&view, &complement)
+            .expect("put of the unedited view");
+        assert_eq!(panproto_inst::to_json(&schema, &restored).unwrap(), record);
+    }
+}
