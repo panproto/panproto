@@ -289,3 +289,106 @@ fn lifting_a_table_instance_carries_its_surviving_cells() {
         functor_restrict(&instance, &src, &tgt, &compiled, protocols).unwrap()
     );
 }
+
+/// A note lexicon whose record holds a text and an author label, and, where
+/// `tags`, a list of tags whose items are labels too: a newer schema adds a
+/// field whose type an older field already uses.
+fn note_lexicon(tags: bool) -> Schema {
+    let mut properties = serde_json::json!({
+        "text": {"type": "string"},
+        "author": {"type": "ref", "ref": "#label"},
+    });
+    if tags {
+        properties["tags"] =
+            serde_json::json!({"type": "array", "items": {"type": "ref", "ref": "#label"}});
+    }
+    panproto_protocols::web_document::atproto::parse_lexicon(&serde_json::json!({
+        "lexicon": 1,
+        "id": "com.example.note",
+        "defs": {
+            "main": {
+                "type": "record",
+                "key": "any",
+                "record": {"type": "object", "required": ["text"], "properties": properties},
+            },
+            "label": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {"name": {"type": "string"}},
+            },
+        },
+    }))
+    .unwrap()
+}
+
+/// Projecting a newer note to the older lexicon keeps every vertex and edge
+/// the older one has. Without more, the items of a populated `tags` contract
+/// to the record body, which has no edge to a label, and the record is
+/// refused with a message that names severing. With the edge into `tags`
+/// severed, every record is projected without its tags.
+#[test]
+fn lifting_drops_a_populated_field_whose_items_reach_a_kept_definition_once_its_edge_is_severed() {
+    const BODY: &str = "com.example.note:body";
+    let (new, old) = (note_lexicon(true), note_lexicon(false));
+    let protocol = panproto_protocols::web_document::atproto::protocol();
+    let mut migration = Migration {
+        vertex_map: new
+            .vertices
+            .keys()
+            .filter(|vertex| old.vertices.contains_key(*vertex))
+            .map(|vertex| (vertex.clone(), vertex.clone()))
+            .collect(),
+        edge_map: new
+            .edges
+            .keys()
+            .filter(|edge| old.edges.contains_key(*edge))
+            .map(|edge| (edge.clone(), edge.clone()))
+            .collect(),
+        ..Migration::empty()
+    };
+    let lift = |migration: &Migration, record: &serde_json::Value| {
+        let compiled = compile(&new, &old, migration).unwrap();
+        let instance = panproto_inst::parse_json(&new, &protocol, BODY, record).unwrap();
+        let protocols = BoundaryProtocols {
+            src: &protocol,
+            tgt: &protocol,
+        };
+        panproto_mig::lift_wtype(&compiled, &new, &old, &instance, protocols)
+            .map(|view| panproto_inst::to_json(&old, &view).unwrap())
+    };
+    let records = [
+        serde_json::json!({"text": "hi", "author": {"name": "a"}, "tags": []}),
+        serde_json::json!({"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}]}),
+        serde_json::json!({
+            "text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}, {"name": "u"}],
+        }),
+        serde_json::json!({"text": "hi", "tags": [{"name": "t"}]}),
+    ];
+    let without_tags = |record: &serde_json::Value| {
+        let mut projected = record.clone();
+        projected.as_object_mut().unwrap().remove("tags");
+        projected
+    };
+
+    assert_eq!(
+        lift(&migration, &records[0]).unwrap(),
+        without_tags(&records[0])
+    );
+    let refused = lift(&migration, &records[1]).unwrap_err();
+    assert!(refused.to_string().contains("sever"), "{refused}");
+
+    migration.severed.extend(
+        new.edges
+            .keys()
+            .filter(|edge| edge.src.as_str() == BODY && edge.tgt.as_str() == format!("{BODY}.tags"))
+            .cloned(),
+    );
+    assert_eq!(migration.severed.len(), 1);
+    for record in &records {
+        assert_eq!(
+            lift(&migration, record).unwrap(),
+            without_tags(record),
+            "{record}"
+        );
+    }
+}
