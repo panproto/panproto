@@ -33,19 +33,19 @@ const PROCESSES: usize = 3;
 const PINNED: [(&str, &str); 4] = [
     (
         "like-to-follow",
-        "5affcaa86235d68bb707677fe0d66e98fbe614f6e2ffc204ce2e1283b1a0eb69",
+        "23fa37522bb55d53ce3a5bb01b29a94be30159edbf03e4f6fcdb89b639a8a780",
     ),
     (
         "profile-tests-to-profile",
-        "d25b35cb900dc8e64c2a488e109870cb515296a4737db398be8f8b24cea86cd6",
+        "89e10d824ceff90ec2eaa56a039b7e3005504f685c48c94844839901e3d023c0",
     ),
     (
         "resource-to-descriptor",
-        "253633f36845663d924669507566918158ef1241a5ac68830ce618708a03b88e",
+        "36adc7e940f01997bc976329a7e4e02c5a9acce06612abe3b7749656e960f23f",
     ),
     (
         "trace-to-descriptor",
-        "accacb804fe7aa9280910f27ba03e2976fc197aa4f7a4e551f92226620264853",
+        "9dfbffda0d5cc15049943340b8d4664b8d19cdb52c44942aa344b0816b606da2",
     ),
 ];
 
