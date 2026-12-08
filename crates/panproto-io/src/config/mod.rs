@@ -21,6 +21,8 @@ pub mod cloudformation;
 pub mod k8s_crd;
 #[cfg(feature = "tree-sitter")]
 pub mod tree;
+#[cfg(feature = "tree-sitter")]
+mod yaml11;
 
 use crate::registry::ProtocolRegistry;
 

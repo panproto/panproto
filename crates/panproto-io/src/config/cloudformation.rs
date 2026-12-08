@@ -29,6 +29,7 @@ use crate::traits::{InstanceEmitter, InstanceParser, NativeRepr};
 use crate::unified_codec::UnifiedCodec;
 
 use super::tree::{Content, JsonTextError, Node, json_string, read_json, read_yaml};
+use super::yaml11;
 
 /// The protocol the reader and the instance codec serve.
 const PROTOCOL: &str = "cloudformation";
@@ -211,6 +212,14 @@ pub enum CfnErrorKind {
     /// A local tag that names no short form.
     #[error("the tag !{0} names no short form")]
     UnknownTag(String),
+    /// A plain scalar of a YAML template that YAML 1.1, which
+    /// `CloudFormation` reads templates as, reads as another value than
+    /// YAML 1.2 (`yes`, `0755`, `1_000`, `1e3`); quoting it makes it a
+    /// string under both.
+    #[error(
+        "the plain scalar {0:?} has another value in YAML 1.1, which CloudFormation reads; quote it"
+    )]
+    Yaml11Scalar(String),
     /// A logical ID declared both as a parameter and as a resource.
     #[error("{0:?} is declared both as a parameter and as a resource")]
     DuplicateName(String),
@@ -470,14 +479,17 @@ pub fn read_template(source: &[u8]) -> Result<CfnReading, CfnError> {
         ),
         e => error(String::new(), 0, CfnErrorKind::Syntax(e.to_string())),
     })?;
-    let document = full_form(&document, "")?;
+    let yaml = (!is_json(source)).then_some(source);
+    let document = full_form(&document, "", yaml)?;
     read_document(&document)
 }
 
 /// The document with every short-form tag replaced by its full form: a
 /// scalar `!Ref x` by the mapping `{Ref: x}`, `!Condition x` by
 /// `{Condition: x}`, and `!F x` by `{Fn::F: x}` for the other short forms.
-fn full_form(node: &Node, path: &str) -> R<Node> {
+/// For a YAML template, whose text is `yaml`, a plain scalar that YAML 1.1
+/// reads as another value than the YAML route is refused.
+fn full_form(node: &Node, path: &str, yaml: Option<&[u8]>) -> R<Node> {
     let content = match &node.content {
         Content::Scalar(Value::Opaque { type_, fields }) => {
             let tag = type_.trim_start_matches('!');
@@ -503,18 +515,29 @@ fn full_form(node: &Node, path: &str) -> R<Node> {
             };
             Content::Mapping(vec![(key, argument)])
         }
-        Content::Scalar(value) => Content::Scalar(value.clone()),
+        Content::Scalar(value) => {
+            if let Some(divergence) =
+                yaml.and_then(|source| yaml11::divergence(node, source, yaml11::Loader::Spec11))
+            {
+                return Err(error(
+                    path.to_owned(),
+                    node.offset,
+                    CfnErrorKind::Yaml11Scalar(divergence.text),
+                ));
+            }
+            Content::Scalar(value.clone())
+        }
         Content::Sequence(items) => Content::Sequence(
             items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| full_form(item, &format!("{path}[{i}]")))
+                .map(|(i, item)| full_form(item, &format!("{path}[{i}]"), yaml))
                 .collect::<R<_>>()?,
         ),
         Content::Mapping(entries) => Content::Mapping(
             entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), full_form(value, &child(path, key))?)))
+                .map(|(key, value)| Ok((key.clone(), full_form(value, &child(path, key), yaml)?)))
                 .collect::<R<_>>()?,
         ),
     };

@@ -192,3 +192,39 @@ fn an_import_is_reported_unresolved_with_its_path() {
     );
     assert_eq!(reading.imports[0].name.as_deref(), Some("shared-topic"));
 }
+
+/// A plain scalar of a YAML template that YAML 1.1, which `CloudFormation`
+/// reads templates as, reads as another value than YAML 1.2 is refused,
+/// naming its text; quoted, or in a JSON template, it reads.
+#[test]
+fn a_plain_scalar_yaml_1_1_reads_otherwise_is_refused() {
+    let template = |value: &str| {
+        format!("Resources:\n  B:\n    Type: AWS::S3::Bucket\n    Properties:\n      V: {value}\n")
+    };
+    for text in [
+        "yes", "Off", "y", "0755", "1_000", "0b101", "1:30", "1e3", "1.0e3", "0o17",
+    ] {
+        let refused = read_template(template(text).as_bytes()).unwrap_err();
+        assert_eq!(
+            (refused.path.as_str(), refused.kind),
+            (
+                "Resources.B.Properties.V",
+                CfnErrorKind::Yaml11Scalar(text.to_owned())
+            ),
+            "{text}"
+        );
+        assert!(
+            read_template(template(&format!("'{text}'")).as_bytes()).is_ok(),
+            "'{text}'"
+        );
+    }
+    for text in [
+        "true", "False", "12", "-3", "0", "0x1F", "1.5", "1.0e+3", "~", "null", "text",
+    ] {
+        assert!(read_template(template(text).as_bytes()).is_ok(), "{text}");
+    }
+    assert!(
+        read_template(br#"{"Resources":{"B":{"Type":"AWS::S3::Bucket","Properties":{"V":1e3}}}}"#)
+            .is_ok()
+    );
+}

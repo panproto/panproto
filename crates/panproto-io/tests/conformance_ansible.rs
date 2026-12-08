@@ -213,11 +213,11 @@ fn plain_yaml_1_1_booleans_and_octals_read_as_ansible_reads_them() {
 /// refused, naming its text, when the loader reads it as a string.
 #[test]
 fn plain_floats_read_only_where_ansible_reads_a_float() {
-    let source = b"a: 1.5\nb: 1.0e+3\nc: .5\nd: -2.\nf: '1e3'\n";
+    let source = b"a: 1.5\nb: 1.0e+3\nc: .5\nd: -2.\nf: '1e3'\ng: y\n";
     let reading = read_ansible(source, FileClass::Vars).unwrap();
     assert_eq!(
         write_ansible(&reading.schema).unwrap(),
-        "{\"a\":1.5,\"b\":1000.0,\"c\":0.5,\"d\":-2.0,\"f\":\"1e3\"}\n"
+        "{\"a\":1.5,\"b\":1000.0,\"c\":0.5,\"d\":-2.0,\"f\":\"1e3\",\"g\":\"y\"}\n"
     );
     for text in ["1e3", "-2E5", "1.0e3", "-.5", "+.5e+1"] {
         let refused = read_ansible(format!("x: {text}\n").as_bytes(), FileClass::Vars).unwrap_err();

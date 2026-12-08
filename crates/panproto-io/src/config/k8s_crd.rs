@@ -20,6 +20,7 @@ use panproto_gat::Name;
 use panproto_schema::{Edge, Key, KeyPart, KeyRole, KeyScope, Schema, SchemaBuilder};
 
 use super::tree::{Content, JsonTextError, Node, json_string, read_yaml};
+use super::yaml11;
 
 /// The API version the reader reads.
 pub const API_VERSION: &str = "apiextensions.k8s.io/v1";
@@ -92,6 +93,13 @@ pub enum CrdErrorKind {
     /// The shared YAML route refuses the document.
     #[error("the YAML route refuses the document: {0}")]
     Yaml(String),
+    /// A plain scalar that go-yaml v2, which Kubernetes clients load
+    /// manifests with, reads as another value than YAML 1.2 (`yes`, `y`,
+    /// `0755`, `1_000`); quoting it makes it a string under both.
+    #[error(
+        "the plain scalar {0:?} has another value in the YAML library Kubernetes loads manifests with; quote it"
+    )]
+    Yaml11Scalar(String),
     /// `apiVersion` names another API version (`v1beta1` among them).
     #[error("apiVersion is {0:?}, not apiextensions.k8s.io/v1")]
     ApiVersion(String),
@@ -332,7 +340,30 @@ fn required<'n>(
 pub fn read_crd(source: &[u8]) -> Result<CrdReading, CrdError> {
     let document = read_yaml(source)
         .map_err(|e| error(String::new(), 0, CrdErrorKind::Yaml(e.to_string())))?;
+    yaml_1_1(&document, "", source)?;
     read_document(&document)
+}
+
+/// Refuse the first plain scalar of `node`, in document order, that go-yaml
+/// v2 reads as another value than the YAML route.
+fn yaml_1_1(node: &Node, path: &str, source: &[u8]) -> Result<(), CrdError> {
+    match &node.content {
+        Content::Scalar(_) => match yaml11::divergence(node, source, yaml11::Loader::GoYamlV2) {
+            Some(divergence) => Err(error(
+                path.to_owned(),
+                node.offset,
+                CrdErrorKind::Yaml11Scalar(divergence.text),
+            )),
+            None => Ok(()),
+        },
+        Content::Sequence(items) => items
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, item)| yaml_1_1(item, &format!("{path}[{i}]"), source)),
+        Content::Mapping(entries) => entries
+            .iter()
+            .try_for_each(|(key, value)| yaml_1_1(value, &child(path, key), source)),
+    }
 }
 
 /// Read a document tree into a `k8s-crd` schema, as [`read_crd`] does.

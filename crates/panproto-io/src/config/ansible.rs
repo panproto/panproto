@@ -23,6 +23,7 @@ pub use panproto_protocols::config::ansible::FileClass;
 use panproto_schema::{Schema, SchemaBuilder};
 
 use super::tree::{Content, JsonTextError, Node, json_string, read_yaml};
+use super::yaml11;
 
 /// The ansible-core release whose playbook keywords the reader follows.
 pub const ANSIBLE_CORE_VERSION: &str = "2.22.0";
@@ -318,158 +319,45 @@ pub fn read_ansible(source: &[u8], class: FileClass) -> Result<AnsibleReading, A
     read_document(&document, class)
 }
 
-/// The booleans YAML 1.1 spells as words that YAML 1.2 reads as strings.
-const YAML11_BOOLEANS: &[(&str, bool)] = &[
-    ("yes", true),
-    ("Yes", true),
-    ("YES", true),
-    ("on", true),
-    ("On", true),
-    ("ON", true),
-    ("no", false),
-    ("No", false),
-    ("NO", false),
-    ("off", false),
-    ("Off", false),
-    ("OFF", false),
-];
-
-/// The value YAML 1.1 gives a plain scalar `text` that the YAML 1.2 core
-/// schema reads as a string, when it is an octal integer (`0644`).
-fn yaml11_octal(text: &str) -> Option<i64> {
-    let (negative, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let digits = unsigned.strip_prefix('0')?;
-    if digits.is_empty() || !digits.chars().all(|c| matches!(c, '0'..='7' | '_')) {
-        return None;
-    }
-    let value = i64::from_str_radix(&digits.replace('_', ""), 8).ok()?;
-    Some(if negative { -value } else { value })
+/// Whether `text` is a YAML 1.1 octal integer: `0` and octal digits, with
+/// `_` allowed, after an optional sign.
+fn octal_form(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    unsigned.strip_prefix('0').is_some_and(|digits| {
+        digits.chars().any(|c| matches!(c, '0'..='7'))
+            && digits.chars().all(|c| matches!(c, '0'..='7' | '_'))
+    })
 }
 
-/// Whether a plain scalar `text` that the YAML 1.2 core schema reads as a
-/// string is a number or a date under YAML 1.1 that the reader does not
-/// carry: a binary integer (`0b11`), a number with `_` separators
-/// (`1_000`), a sexagesimal number (`1:30`), or a timestamp
-/// (`2001-12-14`).
-fn yaml11_number_or_date(text: &str) -> bool {
-    let unsigned = text.trim_start_matches(['-', '+']);
-    let digits = |t: &str, ok: fn(char) -> bool| !t.is_empty() && t.chars().all(ok);
-    let binary = unsigned
-        .strip_prefix("0b")
-        .is_some_and(|t| digits(t, |c| matches!(c, '0' | '1' | '_')));
-    let separated = unsigned.contains('_')
-        && unsigned.starts_with(|c: char| c.is_ascii_digit())
-        && digits(unsigned, |c| c.is_ascii_digit() || matches!(c, '_' | '.'));
-    let sexagesimal = unsigned.contains(':')
-        && unsigned.starts_with(|c: char| c.is_ascii_digit())
-        && digits(unsigned, |c| {
-            c.is_ascii_digit() || matches!(c, '_' | ':' | '.')
-        });
-    let bytes = text.as_bytes();
-    let date = bytes.len() >= 8
-        && bytes[..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'-'
-        && text[5..]
-            .split(['-', 'T', 't', ' '])
-            .take(2)
-            .all(|part| matches!(part.len(), 1 | 2) && part.chars().all(|c| c.is_ascii_digit()));
-    binary || separated || sexagesimal || date
-}
-
-/// Whether a plain scalar `text` is a float to ansible-core's YAML 1.1
-/// loader, PyYAML, whose float resolver is
-/// `[-+]?[0-9][0-9_]*\.[0-9_]*([eE][-+][0-9]+)?`,
-/// `\.[0-9][0-9_]*([eE][-+][0-9]+)?`, a sexagesimal float, or an infinity
-/// or NaN spelled as YAML 1.2 spells them. Unlike YAML 1.2, the mantissa
-/// has a point and the exponent a sign, and a leading point takes no sign.
-fn pyyaml_float(text: &str) -> bool {
-    if matches!(
-        text.trim_start_matches(['-', '+']),
-        ".inf" | ".Inf" | ".INF"
-    ) || matches!(text, ".nan" | ".NaN" | ".NAN")
-    {
-        return true;
-    }
-    let digits = |t: &str| t.chars().all(|c| c.is_ascii_digit() || c == '_');
-    let (mantissa, exponent) = match text.find(['e', 'E']) {
-        Some(at) => (&text[..at], Some(&text[at + 1..])),
-        None => (text, None),
-    };
-    let exponent_ok = exponent.is_none_or(|e| {
-        e.strip_prefix(['-', '+'])
-            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
-    });
-    let mantissa_ok = if let Some(fraction) = mantissa.strip_prefix('.') {
-        fraction.starts_with(|c: char| c.is_ascii_digit()) && digits(fraction)
-    } else {
-        let unsigned = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
-        unsigned.split_once('.').is_some_and(|(whole, fraction)| {
-            whole.starts_with(|c: char| c.is_ascii_digit()) && digits(whole) && digits(fraction)
-        })
-    };
-    mantissa_ok && exponent_ok
-}
-
-/// The text of the plain number scalar at the start of `token`, which ends
-/// at whitespace or a flow indicator.
-fn plain_token(token: &[u8]) -> String {
-    let end = token
-        .iter()
-        .position(|b| b.is_ascii_whitespace() || matches!(b, b',' | b']' | b'}'))
-        .unwrap_or(token.len());
-    String::from_utf8_lossy(&token[..end]).into_owned()
-}
-
-/// Read a plain scalar as ansible-core's YAML 1.1 loader reads it: a word
-/// boolean (`yes`, `off`) as its boolean and an octal integer (`0755`) as
-/// its value; refuse a plain scalar whose YAML 1.1 value is another number
-/// or a date the YAML 1.2 route reads otherwise, and a YAML 1.2 float that
-/// the loader reads as a string (`1e3`, `1.0e3`, `-.5`).
+/// Read a plain scalar as ansible-core's YAML 1.1 loader, PyYAML, reads it
+/// where it reads it otherwise than the YAML 1.2 route: a word boolean
+/// (`yes`, `off`) as its boolean and an octal integer (`0755`) as its
+/// value; refuse any other plain scalar PyYAML reads otherwise, a number
+/// or a date the route reads as a string (`0b11`, `1_000`, `1:30`,
+/// `2001-12-14`) or a number the route reads that PyYAML reads as a string
+/// (`0o644`, `1e3`, `1.0e3`, `-.5`).
 fn yaml11(node: &Node, path: &str, source: &[u8]) -> R<Content> {
-    let first = source.get(node.offset).copied().unwrap_or(b'"');
-    let plain = !matches!(first, b'"' | b'\'' | b'|' | b'>' | b'!');
-    let divergent = |text: &str| {
-        Err(error(
+    let Some(divergence) = yaml11::divergence(node, source, yaml11::Loader::PyYaml) else {
+        return Ok(node.content.clone());
+    };
+    match divergence.reading {
+        yaml11::Reading::Bool(flag) => Ok(Content::Scalar(Value::Bool(flag))),
+        yaml11::Reading::Int(Some(value)) if octal_form(&divergence.text) => {
+            match i64::try_from(value) {
+                Ok(value) => Ok(Content::Scalar(Value::Int(value))),
+                Err(_) => Err(error(
+                    path.to_owned(),
+                    node.offset,
+                    AnsibleErrorKind::Yaml11Scalar(divergence.text),
+                )),
+            }
+        }
+        _ => Err(error(
             path.to_owned(),
             node.offset,
-            AnsibleErrorKind::Yaml11Scalar(text.to_owned()),
-        ))
-    };
-    match &node.content {
-        Content::Scalar(Value::Str(text)) if plain => {
-            if let Some((_, flag)) = YAML11_BOOLEANS.iter().find(|(w, _)| *w == text) {
-                return Ok(Content::Scalar(Value::Bool(*flag)));
-            }
-            if let Some(value) = yaml11_octal(text) {
-                return Ok(Content::Scalar(Value::Int(value)));
-            }
-            if yaml11_number_or_date(text) {
-                return divergent(text);
-            }
-        }
-        Content::Scalar(Value::Float(_) | Value::Decimal(_)) if plain => {
-            let token = plain_token(&source[node.offset..]);
-            if !pyyaml_float(&token) {
-                return divergent(&token);
-            }
-        }
-        Content::Scalar(Value::Int(_)) if plain => {
-            let token = &source[node.offset..];
-            let unsigned = token
-                .strip_prefix(b"-")
-                .or_else(|| token.strip_prefix(b"+"))
-                .unwrap_or(token);
-            if unsigned.starts_with(b"0o") {
-                return divergent(&plain_token(token));
-            }
-        }
-        _ => {}
+            AnsibleErrorKind::Yaml11Scalar(divergence.text),
+        )),
     }
-    Ok(node.content.clone())
 }
 
 /// The document with `!vault x` read as `{"__ansible_vault": x}` and

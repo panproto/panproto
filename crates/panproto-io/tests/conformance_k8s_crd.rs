@@ -155,3 +155,70 @@ fn kubernetes_crd_corpus_cases_pass_or_are_declared_limits() {
         "failing cases differ from the declared limits: {failing:#?}"
     );
 }
+
+/// A plain scalar that go-yaml v2, which Kubernetes clients load manifests
+/// with, reads as another value than YAML 1.2 is refused, naming its text;
+/// quoted, it reads.
+#[test]
+fn a_plain_scalar_kubernetes_reads_otherwise_is_refused() {
+    let crd = |value: &str| {
+        format!(
+            "apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    plural: widgets
+    singular: widget
+    kind: Widget
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            size:
+              type: string
+              enum: [{value}]
+"
+        )
+    };
+    for text in [
+        "yes", "y", "N", "on", "0755", "007", "1_000", "0b101", "08", "1_0.5",
+    ] {
+        let refused = read_crd(crd(text).as_bytes()).unwrap_err();
+        assert_eq!(
+            (refused.path.as_str(), refused.kind),
+            (
+                "spec.versions[0].schema.openAPIV3Schema.properties.size.enum[0]",
+                CrdErrorKind::Yaml11Scalar(text.to_owned())
+            ),
+            "{text}"
+        );
+        assert!(
+            read_crd(crd(&format!("'{text}'")).as_bytes()).is_ok(),
+            "'{text}'"
+        );
+    }
+    for text in [
+        "true",
+        "12",
+        "0",
+        "0x1F",
+        "-0x1F",
+        "0o17",
+        "1e3",
+        "1.5",
+        "~",
+        "small",
+        "2001-12-14",
+    ] {
+        let read = read_crd(crd(text).as_bytes());
+        assert!(read.is_ok(), "{text}: {:?}", read.err());
+    }
+}
