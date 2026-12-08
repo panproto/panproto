@@ -2122,6 +2122,23 @@ fn replay_violations(
             below.entry(*parent).or_default().push((edge, node));
         }
     }
+    // Get writes onto a scalar child the value its parent's run makes of
+    // the field the child holds, over what the child's own run leaves, so
+    // the replay shows that value at the child.
+    let mut written_by_parent: HashMap<u32, panproto_inst::Value> = HashMap::new();
+    let mut parents: Vec<u32> = source.nodes.keys().copied().collect();
+    parents.sort_unstable();
+    for parent in parents {
+        let run = runs.run(parent);
+        if run.error.is_some() {
+            continue;
+        }
+        for field in run.child_fields {
+            if let panproto_inst::ChildFieldResult::Written(value) = field.result {
+                written_by_parent.insert(field.child, value);
+            }
+        }
+    }
     let mut ids: Vec<u32> = view.nodes.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
@@ -2148,7 +2165,9 @@ fn replay_violations(
             &TransformTrace {
                 operations: run.operations,
                 fields: run.shown,
-                value: run.value,
+                value: written_by_parent.remove(&id).map_or(run.value, |value| {
+                    Some(panproto_inst::value::FieldPresence::Present(value))
+                }),
                 ..TransformTrace::default()
             },
             replay.on_children.get(&id).unwrap_or(&none),
