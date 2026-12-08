@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use panproto_inst::GInstance;
 use panproto_inst::value::{FieldPresence, Value};
 use panproto_io::error::EmitInstanceError;
-use panproto_io::rdf::turtle::{TurtleCodec, resolve_iri, write};
+use panproto_io::rdf::turtle::{TurtleCodec, write};
+use panproto_io::resolution::resolve_uri_reference;
 use panproto_io::rdf::{self, Literal, RdfWriteErrorKind};
 use panproto_protocols::rdf::turtle::graph_schema;
 use panproto_reference::enumerate::rdf_formats::{
@@ -143,8 +144,8 @@ proptest! {
     ) {
         let reference = format!("{}{tail}", pieces.concat());
         prop_assert_eq!(
-            resolve_iri(base, &reference),
-            reference::resolve(base, &reference),
+            resolve_uri_reference(base, &reference),
+            Some(reference::resolve(base, &reference)),
             "{} {}", base, reference
         );
     }
@@ -156,8 +157,8 @@ fn iri_resolution_matches_the_reference_on_every_bounded_pair() {
     assert_eq!(pairs.len(), 4_100);
     for (base, reference) in &pairs {
         assert_eq!(
-            resolve_iri(base, reference),
-            reference::resolve(base, reference),
+            resolve_uri_reference(base, reference),
+            Some(reference::resolve(base, reference)),
             "{base} {reference}"
         );
     }

@@ -110,7 +110,7 @@ The Turtle reader parses the document with the same bundled tree-sitter Turtle g
 | Construct | Reading |
 |---|---|
 | `@prefix` and `PREFIX` | The prefix maps to its IRI, resolved against the base in force, from this point on; a later directive for the same prefix replaces it |
-| IRI reference `<...>` | Its escapes decoded; when it is relative, resolved against the base in force by [`resolve_iri`](https://docs.rs/panproto-io/latest/panproto_io/rdf/turtle/fn.resolve_iri.html) |
+| IRI reference `<...>` | Its escapes decoded; when it is relative, resolved against the base in force by [`resolve_uri_reference`](https://docs.rs/panproto-io/latest/panproto_io/resolution/fn.resolve_uri_reference.html) |
 | Prefixed name | The prefix's IRI followed by the local name, each `\` escape of `PN_LOCAL_ESC` replaced by its character and each `%` escape kept as written |
 | `a` | `rdf:type` |
 | `;` and `,` | One triple per predicate and object, with the subject (and the predicate) repeated |
@@ -347,7 +347,7 @@ $T$ tokenizes by longest match, as Sec 6.5 of RDF 1.1 Turtle requires, reads `@p
 
 ### Statement
 
-For an absolute IRI $b$ and a reference $r$ of the bounded scope, write $R(b, r)$ for `resolve(b, r)`. The production resolution `rdf::turtle::resolve_iri(b, r)` equals $R(b, r)$.
+For an absolute IRI $b$ and a reference $r$ of the bounded scope, write $R(b, r)$ for `resolve(b, r)`. The production resolution `resolution::resolve_uri_reference(b, r)`, which the Turtle and JSON-LD readers and the resolution providers share, equals $R(b, r)$.
 
 ### Outside the domain
 
@@ -372,7 +372,7 @@ $R$ transcribes RFC 3986: the split of Appendix B, keeping a scheme only when it
 - Exhaustive differential test: `iri_resolution_matches_the_reference_on_every_bounded_pair; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_turtle --no-tests=fail -E 'test(=iri_resolution_matches_the_reference_on_every_bounded_pair)'`
 - Property differential test: `randomized_references_resolve_as_the_reference; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_turtle --no-tests=fail -E 'test(=randomized_references_resolve_as_the_reference)'`
 - Reference test: `resolution_follows_the_examples_of_rfc_3986; command: cargo nextest run -p panproto-reference --test rdf_formats_turtle --no-tests=fail -E 'test(=resolution_follows_the_examples_of_rfc_3986)'`
-- File: `crates/panproto-io/src/rdf/turtle.rs`
+- File: `crates/panproto-io/src/resolution/uri.rs`
 - File: `crates/panproto-reference/src/pages/rdf_formats/turtle.rs`
 
 ## The Turtle writer prints canonical Turtle {#L-rdf-formats-6}

@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use panproto_inst::{FieldPresence, GInstance, Value};
 use panproto_io::default_registry;
 use panproto_io::error::EmitInstanceError;
-use panproto_io::rdf::turtle::{TurtleCodec, resolve_iri, write};
+use panproto_io::rdf::turtle::{TurtleCodec, write};
+use panproto_io::resolution::resolve_uri_reference;
 use panproto_io::rdf::{Literal, RdfReadErrorKind, RdfWriteErrorKind, Term, Triple, from_graph};
 use panproto_protocols::rdf::turtle::graph_schema;
 
@@ -65,8 +66,8 @@ const RESOLUTIONS: &[(&str, &str)] = &[
 fn iri_references_resolve_as_the_examples_of_rfc_3986() {
     for (reference, expected) in RESOLUTIONS {
         assert_eq!(
-            resolve_iri(BASE, reference),
-            *expected,
+            resolve_uri_reference(BASE, reference).as_deref(),
+            Some(*expected),
             "resolving {reference:?}"
         );
     }

@@ -5,8 +5,9 @@
 //! The reader parses the document with the tree-sitter Turtle grammar and
 //! walks the tree in document order. Directives update the base IRI and the
 //! prefix table from the point they appear; a relative IRI reference is
-//! resolved against the base IRI in force by [`resolve_iri`] (RFC 3986 Sec
-//! 5.2), and a prefixed name is its prefix's IRI followed by its local
+//! resolved against the base IRI in force by
+//! [`resolve_uri_reference`](crate::resolution::resolve_uri_reference)
+//! (RFC 3986 Sec 5.2), the resolver every route shares, and a prefixed name is its prefix's IRI followed by its local
 //! name with the local name's `\` escapes removed (a `%` escape is kept as
 //! written). A document read with no base IRI refuses every relative
 //! reference with `RelativeIri`.
@@ -76,128 +77,6 @@ pub const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
 pub struct InvalidBaseIri {
     /// The base IRI given.
     pub base: String,
-}
-
-/// The five components of an IRI reference (RFC 3986 Sec 3), split as the
-/// regular expression of RFC 3986 Appendix B splits them, except that a
-/// scheme must have the form `scheme` of Sec 3.1 requires.
-struct Components<'a> {
-    scheme: Option<&'a str>,
-    authority: Option<&'a str>,
-    path: &'a str,
-    query: Option<&'a str>,
-    fragment: Option<&'a str>,
-}
-
-fn components(reference: &str) -> Components<'_> {
-    let (rest, fragment) = match reference.split_once('#') {
-        Some((rest, fragment)) => (rest, Some(fragment)),
-        None => (reference, None),
-    };
-    let (rest, query) = match rest.split_once('?') {
-        Some((rest, query)) => (rest, Some(query)),
-        None => (rest, None),
-    };
-    // A scheme and its colon at the start; `?` and `#` are already split
-    // off.
-    let (scheme, rest) = rest
-        .split_once(':')
-        .filter(|_| super::is_absolute_iri(rest))
-        .map_or((None, rest), |(scheme, after)| (Some(scheme), after));
-    let (authority, path) = rest.strip_prefix("//").map_or((None, rest), |after| {
-        let end = after.find('/').unwrap_or(after.len());
-        (Some(&after[..end]), &after[end..])
-    });
-    Components {
-        scheme,
-        authority,
-        path,
-        query,
-        fragment,
-    }
-}
-
-/// `remove_dot_segments` of RFC 3986 Sec 5.2.4.
-fn remove_dot_segments(path: &str) -> String {
-    let mut input = path;
-    let mut output = String::with_capacity(path.len());
-    while !input.is_empty() {
-        if let Some(rest) = input.strip_prefix("../") {
-            input = rest;
-        } else if let Some(rest) = input.strip_prefix("./") {
-            input = rest;
-        } else if input.starts_with("/./") {
-            input = &input[2..];
-        } else if input == "/." {
-            input = "/";
-        } else if input.starts_with("/../") || input == "/.." {
-            input = if input.len() == 3 { "/" } else { &input[3..] };
-            let cut = output.rfind('/').unwrap_or(0);
-            output.truncate(cut);
-        } else if input == "." || input == ".." {
-            input = "";
-        } else {
-            let start = usize::from(input.starts_with('/'));
-            let end = input[start..].find('/').map_or(input.len(), |i| i + start);
-            output.push_str(&input[..end]);
-            input = &input[end..];
-        }
-    }
-    output
-}
-
-/// Resolve the IRI reference `reference` against the absolute IRI `base`.
-///
-/// Resolution is that of RFC 3986 Sec 5.2.2, with the merge of Sec 5.2.3,
-/// the dot-segment removal of Sec 5.2.4 and the recomposition of Sec 5.3.
-/// The strict parser is used: a reference with a scheme is never read as
-/// relative.
-#[must_use]
-pub fn resolve_iri(base: &str, reference: &str) -> String {
-    let r = components(reference);
-    let b = components(base);
-    let (scheme, authority, path, query): (Option<&str>, Option<&str>, String, Option<&str>) =
-        if r.scheme.is_some() {
-            (r.scheme, r.authority, remove_dot_segments(r.path), r.query)
-        } else if r.authority.is_some() {
-            (b.scheme, r.authority, remove_dot_segments(r.path), r.query)
-        } else if r.path.is_empty() {
-            (
-                b.scheme,
-                b.authority,
-                b.path.to_owned(),
-                r.query.or(b.query),
-            )
-        } else if r.path.starts_with('/') {
-            (b.scheme, b.authority, remove_dot_segments(r.path), r.query)
-        } else {
-            let merged = if b.authority.is_some() && b.path.is_empty() {
-                format!("/{}", r.path)
-            } else {
-                let keep = b.path.rfind('/').map_or(0, |i| i + 1);
-                format!("{}{}", &b.path[..keep], r.path)
-            };
-            (b.scheme, b.authority, remove_dot_segments(&merged), r.query)
-        };
-    let mut out = String::with_capacity(base.len() + reference.len());
-    if let Some(scheme) = scheme {
-        out.push_str(scheme);
-        out.push(':');
-    }
-    if let Some(authority) = authority {
-        out.push_str("//");
-        out.push_str(authority);
-    }
-    out.push_str(&path);
-    if let Some(query) = query {
-        out.push('?');
-        out.push_str(query);
-    }
-    if let Some(fragment) = r.fragment {
-        out.push('#');
-        out.push_str(fragment);
-    }
-    out
 }
 
 /// The text of `term` as canonical N-Triples writes it.
