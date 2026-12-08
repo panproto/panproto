@@ -380,10 +380,55 @@ fn yaml11_number_or_date(text: &str) -> bool {
     binary || separated || sexagesimal || date
 }
 
+/// Whether a plain scalar `text` is a float to ansible-core's YAML 1.1
+/// loader, PyYAML, whose float resolver is
+/// `[-+]?[0-9][0-9_]*\.[0-9_]*([eE][-+][0-9]+)?`,
+/// `\.[0-9][0-9_]*([eE][-+][0-9]+)?`, a sexagesimal float, or an infinity
+/// or NaN spelled as YAML 1.2 spells them. Unlike YAML 1.2, the mantissa
+/// has a point and the exponent a sign, and a leading point takes no sign.
+fn pyyaml_float(text: &str) -> bool {
+    if matches!(
+        text.trim_start_matches(['-', '+']),
+        ".inf" | ".Inf" | ".INF"
+    ) || matches!(text, ".nan" | ".NaN" | ".NAN")
+    {
+        return true;
+    }
+    let digits = |t: &str| t.chars().all(|c| c.is_ascii_digit() || c == '_');
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    let exponent_ok = exponent.is_none_or(|e| {
+        e.strip_prefix(['-', '+'])
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    });
+    let mantissa_ok = if let Some(fraction) = mantissa.strip_prefix('.') {
+        fraction.starts_with(|c: char| c.is_ascii_digit()) && digits(fraction)
+    } else {
+        let unsigned = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
+        unsigned.split_once('.').is_some_and(|(whole, fraction)| {
+            whole.starts_with(|c: char| c.is_ascii_digit()) && digits(whole) && digits(fraction)
+        })
+    };
+    mantissa_ok && exponent_ok
+}
+
+/// The text of the plain number scalar at the start of `token`, which ends
+/// at whitespace or a flow indicator.
+fn plain_token(token: &[u8]) -> String {
+    let end = token
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || matches!(b, b',' | b']' | b'}'))
+        .unwrap_or(token.len());
+    String::from_utf8_lossy(&token[..end]).into_owned()
+}
+
 /// Read a plain scalar as ansible-core's YAML 1.1 loader reads it: a word
 /// boolean (`yes`, `off`) as its boolean and an octal integer (`0755`) as
 /// its value; refuse a plain scalar whose YAML 1.1 value is another number
-/// or a date the YAML 1.2 route reads otherwise.
+/// or a date the YAML 1.2 route reads otherwise, and a YAML 1.2 float that
+/// the loader reads as a string (`1e3`, `1.0e3`, `-.5`).
 fn yaml11(node: &Node, path: &str, source: &[u8]) -> R<Content> {
     let first = source.get(node.offset).copied().unwrap_or(b'"');
     let plain = !matches!(first, b'"' | b'\'' | b'|' | b'>' | b'!');
@@ -406,6 +451,12 @@ fn yaml11(node: &Node, path: &str, source: &[u8]) -> R<Content> {
                 return divergent(text);
             }
         }
+        Content::Scalar(Value::Float(_) | Value::Decimal(_)) if plain => {
+            let token = plain_token(&source[node.offset..]);
+            if !pyyaml_float(&token) {
+                return divergent(&token);
+            }
+        }
         Content::Scalar(Value::Int(_)) if plain => {
             let token = &source[node.offset..];
             let unsigned = token
@@ -413,11 +464,7 @@ fn yaml11(node: &Node, path: &str, source: &[u8]) -> R<Content> {
                 .or_else(|| token.strip_prefix(b"+"))
                 .unwrap_or(token);
             if unsigned.starts_with(b"0o") {
-                let end = token
-                    .iter()
-                    .position(|b| b.is_ascii_whitespace() || matches!(b, b',' | b']' | b'}'))
-                    .unwrap_or(token.len());
-                return divergent(&String::from_utf8_lossy(&token[..end]));
+                return divergent(&plain_token(token));
             }
         }
         _ => {}
