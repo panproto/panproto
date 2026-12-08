@@ -264,7 +264,7 @@ pub fn log_walk_with_ids(
 /// Given a path `[c0, c1, c2, ..., cn]` (in chronological order),
 /// composes the migrations `c0→c1`, `c1→c2`, ..., `c(n-1)→cn` into
 /// a single migration `c0→cn` by composing each step with the suffix
-/// after it. By the [two-step law](panproto_mig::compose), each accepted
+/// after it. By the [two-step law](fn@panproto_mig::compose), each accepted
 /// suffix is defined on the same inputs as its sequence and gives equivalent
 /// views at `cn`. The induction prepends an original step and uses equivalence
 /// only at `cn`. A later migration could observe differences in an intermediate
