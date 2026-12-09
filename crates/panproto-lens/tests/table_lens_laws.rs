@@ -2995,7 +2995,10 @@ fn case_table(branches: Vec<(Expr, i64)>) -> (Protocol, Lens) {
 }
 
 fn kind_row(kind: &str, rating: i64) -> HashMap<String, Value> {
-    row(&[("kind", Value::Str(kind.into())), ("rating", Value::Int(rating))])
+    row(&[
+        ("kind", Value::Str(kind.into())),
+        ("rating", Value::Int(rating)),
+    ])
 }
 
 #[test]
@@ -3003,7 +3006,10 @@ fn a_table_case_puts_a_discriminator_edit_back_through_the_branch_the_view_shows
     let kind_is = |value: &str| {
         Expr::Builtin(
             BuiltinOp::Eq,
-            vec![Expr::Var("kind".into()), Expr::Lit(Literal::Str(value.into()))],
+            vec![
+                Expr::Var("kind".into()),
+                Expr::Lit(Literal::Str(value.into())),
+            ],
         )
     };
     let (protocol, lens) = case_table(vec![(kind_is("a"), 1), (kind_is("b"), 10)]);

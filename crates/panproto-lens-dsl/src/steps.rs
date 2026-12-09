@@ -12,8 +12,8 @@ use panproto_gat::{
     CoercionClass, DirectedEquation, Equation, Name, TheoryConstraint, TheoryEndofunctor,
     TheoryMorphism, TheoryTransform, ValueKind,
 };
-use panproto_inst::{CaseBranch, FieldTransform};
 use panproto_inst::value::Value;
+use panproto_inst::{CaseBranch, FieldTransform};
 use panproto_lens::{ProtolensChain, coercion_laws, combinators, elementary};
 
 /// Free-variable name under which a `coerce_sort` step binds the coerced

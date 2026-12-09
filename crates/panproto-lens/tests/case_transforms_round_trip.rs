@@ -130,7 +130,10 @@ fn record(fields: Fields) -> WInstance {
 }
 
 fn root_fields(instance: &WInstance) -> Option<&Fields> {
-    instance.nodes.get(&instance.root).map(|node| &node.extra_fields)
+    instance
+        .nodes
+        .get(&instance.root)
+        .map(|node| &node.extra_fields)
 }
 
 /// Put `shown` back against the complement of `source`, and get the result:
@@ -237,12 +240,14 @@ fn assert_round_trips(lens: &Lens) -> Result<(), LensError> {
 }
 
 #[test]
-fn a_case_claims_iso_only_where_put_inverts_every_edit()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_case_claims_iso_only_where_put_inverts_every_edit() -> Result<(), Box<dyn std::error::Error>> {
     // Both branches are isomorphisms, and the predicate reads a field no
     // branch writes: the view shows which branch get selected.
     let case = FieldTransform::Case {
-        branches: vec![when_kind("a", vec![shift(1)]), when_kind("b", vec![shift(10)])],
+        branches: vec![
+            when_kind("a", vec![shift(1)]),
+            when_kind("b", vec![shift(10)]),
+        ],
     };
     let lens = lens(vec![case.clone()])?;
     let source = fields("a", 1);
@@ -257,7 +262,11 @@ fn a_case_claims_iso_only_where_put_inverts_every_edit()
     for shown in views {
         let outcome = round_trip(&lens, &source, shown.clone());
         if case.coercion_class() == CoercionClass::Iso {
-            assert_eq!(outcome.ok(), Some(shown), "an Iso case puts every view back");
+            assert_eq!(
+                outcome.ok(),
+                Some(shown),
+                "an Iso case puts every view back"
+            );
         }
     }
     assert_eq!(
@@ -271,12 +280,17 @@ fn a_case_claims_iso_only_where_put_inverts_every_edit()
 #[test]
 fn a_case_the_view_shows_puts_back_every_view_its_inverses_reach() -> Result<(), LensError> {
     let case = FieldTransform::Case {
-        branches: vec![when_kind("a", vec![shift(1)]), when_kind("b", vec![shift(10)])],
+        branches: vec![
+            when_kind("a", vec![shift(1)]),
+            when_kind("b", vec![shift(10)]),
+        ],
     };
     assert_eq!(case.coercion_class(), CoercionClass::Iso);
-    assert_round_trips(&lens(vec![case]).map_err(|e| LensError::ComplementMismatch {
-        detail: e.to_string(),
-    })?)
+    assert_round_trips(
+        &lens(vec![case]).map_err(|e| LensError::ComplementMismatch {
+            detail: e.to_string(),
+        })?,
+    )
 }
 
 #[test]
@@ -291,13 +305,16 @@ fn otherwise_runs_where_no_branch_holds_and_round_trips() -> Result<(), LensErro
     let lens = lens(vec![case]).map_err(|e| LensError::ComplementMismatch {
         detail: e.to_string(),
     })?;
-    assert_eq!(views(&lens, &kinded(Some("c"), 1))?[0], kinded(Some("c"), 101));
+    assert_eq!(
+        views(&lens, &kinded(Some("c"), 1))?[0],
+        kinded(Some("c"), 101)
+    );
     assert_round_trips(&lens)
 }
 
 #[test]
-fn the_first_branch_whose_predicate_holds_runs_and_no_match_passes_through()
--> Result<(), LensError> {
+fn the_first_branch_whose_predicate_holds_runs_and_no_match_passes_through() -> Result<(), LensError>
+{
     // Both predicates hold of a rating above 2; the first wins. A rating of
     // at most 0 matches neither and passes through.
     let above = |bound: i64, transforms| CaseBranch {
@@ -311,7 +328,10 @@ fn the_first_branch_whose_predicate_holds_runs_and_no_match_passes_through()
         detail: e.to_string(),
     })?;
     for (rating, shown) in [(3, 4), (1, 11), (0, 0), (-3, -3)] {
-        assert_eq!(views(&lens, &kinded(None, rating))?, [kinded(None, shown), kinded(None, shown)]);
+        assert_eq!(
+            views(&lens, &kinded(None, rating))?,
+            [kinded(None, shown), kinded(None, shown)]
+        );
     }
     // The predicates read the field the branches rewrite: put cannot read the
     // branch off the view, and the case claims no more than Opaque.
@@ -414,7 +434,10 @@ fn nested_cases_are_recognized_from_the_view_at_every_level() -> Result<(), Lens
         branches: vec![positive(vec![shift(1000)])],
     };
     let case = FieldTransform::Case {
-        branches: vec![when_kind("a", vec![shift(1), inner]), when_kind("b", vec![shift(10)])],
+        branches: vec![
+            when_kind("a", vec![shift(1), inner]),
+            when_kind("b", vec![shift(10)]),
+        ],
     };
     assert_eq!(case.coercion_class(), CoercionClass::Iso);
     let lens = lens(vec![case]).map_err(|e| LensError::ComplementMismatch {
@@ -455,7 +478,11 @@ fn a_case_after_a_transform_writing_its_discriminator_keeps_the_recorded_branch(
     let case = FieldTransform::Case {
         branches: vec![when_kind("a", vec![shift(1)])],
     };
-    assert_eq!(case.coercion_class(), CoercionClass::Iso, "alone, the case is recognized");
+    assert_eq!(
+        case.coercion_class(),
+        CoercionClass::Iso,
+        "alone, the case is recognized"
+    );
     let program = vec![rename, case.clone()];
     assert_eq!(case.coercion_class_in(&program), CoercionClass::Opaque);
     let lens = lens(program).map_err(|e| LensError::ComplementMismatch {
@@ -495,6 +522,9 @@ fn a_predicate_that_fails_refuses_get_at_the_node() -> Result<(), Box<dyn std::e
         branches: vec![when_kind("a", vec![shift(1)])],
     }])?;
     let outcome = asymmetric::get(&lens, &record(kinded(None, 1)));
-    assert!(outcome.is_err(), "a predicate reading an absent field refuses: {outcome:?}");
+    assert!(
+        outcome.is_err(),
+        "a predicate reading an absent field refuses: {outcome:?}"
+    );
     Ok(())
 }

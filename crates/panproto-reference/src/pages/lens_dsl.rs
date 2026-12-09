@@ -1144,11 +1144,7 @@ impl FieldTransform {
     /// runs only such cases.
     fn is_identity(&self) -> bool {
         matches!(self, Self::Case { .. })
-            && self
-                .arms()
-                .into_iter()
-                .flatten()
-                .all(Self::is_identity)
+            && self.arms().into_iter().flatten().all(Self::is_identity)
     }
 
     /// Whether the transform loses nothing when it runs within `program`,

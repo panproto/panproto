@@ -45,7 +45,13 @@ fn stage_transforms(compiled: &CompiledLens, anchor: &str) -> Vec<Vec<FieldTrans
     compiled
         .stages
         .iter()
-        .map(|stage| stage.field_transforms.get(anchor).cloned().unwrap_or_default())
+        .map(|stage| {
+            stage
+                .field_transforms
+                .get(anchor)
+                .cloned()
+                .unwrap_or_default()
+        })
         .collect()
 }
 
@@ -82,20 +88,30 @@ const REVIEW: &str = r#"{"case": {"branches": [
 ], "otherwise": [{"compute_field": {"target": "reviewed", "expr": "False"}}]}}"#;
 
 #[test]
-fn a_case_compiles_to_one_stage_holding_one_case_at_the_body_anchor()
--> Result<(), LensDslError> {
+fn a_case_compiles_to_one_stage_holding_one_case_at_the_body_anchor() -> Result<(), LensDslError> {
     let compiled = compile(&doc(REVIEW))?;
     assert_eq!(compiled.stages.len(), 1);
-    assert!(compiled.stages[0].chain.steps.is_empty(), "a case adds no protolens");
+    assert!(
+        compiled.stages[0].chain.steps.is_empty(),
+        "a case adds no protolens"
+    );
     let stages = stage_transforms(&compiled, "b");
     let found = branches(&stages[0]);
     let names: Vec<&[&str]> = found.iter().map(|(_, names)| names.as_slice()).collect();
     assert_eq!(
         names,
-        [&["apply_expr", "compute_field"][..], &[], &["compute_field"]],
+        [
+            &["apply_expr", "compute_field"][..],
+            &[],
+            &["compute_field"]
+        ],
         "the branches in order, then otherwise"
     );
-    assert_eq!(found[2].0, Expr::Lit(Literal::Bool(true)), "otherwise always holds");
+    assert_eq!(
+        found[2].0,
+        Expr::Lit(Literal::Bool(true)),
+        "otherwise always holds"
+    );
     Ok(())
 }
 
@@ -111,7 +127,10 @@ fn an_absent_or_empty_otherwise_adds_no_branch() -> Result<(), LensDslError> {
     }
     let compiled = compile(&doc(r#"{"case": {"branches": []}}"#))?;
     let stages = stage_transforms(&compiled, "b");
-    assert!(branches(&stages[0]).is_empty(), "a case with no branch is the identity");
+    assert!(
+        branches(&stages[0]).is_empty(),
+        "a case with no branch is the identity"
+    );
     Ok(())
 }
 
@@ -142,10 +161,17 @@ fn a_case_composes_with_the_steps_around_it_in_order() -> Result<(), LensDslErro
     );
     let compiled = compile(&doc(&steps))?;
     assert_eq!(compiled.stages.len(), 3, "one stage per step");
-    let flat = compiled.field_transforms.get("b").cloned().unwrap_or_default();
+    let flat = compiled
+        .field_transforms
+        .get("b")
+        .cloned()
+        .unwrap_or_default();
     assert!(matches!(
         flat.as_slice(),
-        [FieldTransform::ApplyExpr { .. }, FieldTransform::Case { .. }]
+        [
+            FieldTransform::ApplyExpr { .. },
+            FieldTransform::Case { .. }
+        ]
     ));
     assert_eq!(compiled.stages[2].chain.steps.len(), 1);
     Ok(())
@@ -194,13 +220,22 @@ fn a_case_refuses_its_predicate_and_branch_steps_in_document_order() {
     ));
     assert_eq!(path.as_deref(), Some("/steps/0/case/branches/0/when"));
     assert_eq!(pointed.as_deref(), Some(r#""(""#));
-    assert!(matches!(error.unlocated(), LensDslError::ExprParse { .. }), "{error:?}");
+    assert!(
+        matches!(error.unlocated(), LensDslError::ExprParse { .. }),
+        "{error:?}"
+    );
 
     let (error, path, _) = refusal(&doc(
         r#"{"case": {"branches": [{"when": "a", "then": [{"apply_expr": {"field": "x", "expr": ")"}}]}]}}"#,
     ));
-    assert_eq!(path.as_deref(), Some("/steps/0/case/branches/0/then/0/apply_expr/expr"));
-    assert!(matches!(error.unlocated(), LensDslError::ExprParse { .. }), "{error:?}");
+    assert_eq!(
+        path.as_deref(),
+        Some("/steps/0/case/branches/0/then/0/apply_expr/expr")
+    );
+    assert!(
+        matches!(error.unlocated(), LensDslError::ExprParse { .. }),
+        "{error:?}"
+    );
 }
 
 #[test]

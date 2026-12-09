@@ -816,10 +816,7 @@ impl GraphLens<'_> {
         let mut errs = Vec::new();
         for (id, refused) in refusals {
             let elem = ViewRef::Node(*id);
-            if let Some(switch) = refused
-                .iter()
-                .find(|refusal| refusal.field().is_none())
-            {
+            if let Some(switch) = refused.iter().find(|refusal| refusal.field().is_none()) {
                 errs.push(field_refusal(elem, switch.clone()));
                 continue;
             }

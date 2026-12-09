@@ -670,7 +670,10 @@ fn first_lossy_element(compiled: &CompiledLens) -> Option<String> {
         let mut anchors: Vec<&Name> = stage.field_transforms.keys().collect();
         anchors.sort();
         for vertex in anchors {
-            let program = stage.field_transforms.get(vertex).map_or(&[][..], Vec::as_slice);
+            let program = stage
+                .field_transforms
+                .get(vertex)
+                .map_or(&[][..], Vec::as_slice);
             for transform in program {
                 let class = transform.coercion_class_in(program);
                 if !class.is_lossless() {

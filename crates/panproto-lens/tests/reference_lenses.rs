@@ -11870,7 +11870,14 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             Some(8),
             true,
         ),
-        ("default left by a discriminator edit", 0, None, 1, Some(0), true),
+        (
+            "default left by a discriminator edit",
+            0,
+            None,
+            1,
+            Some(0),
+            true,
+        ),
         ("replay default appears", 1, None, 0, None, false),
     ];
     let mut accepted = [0_usize; 3];
@@ -12129,8 +12136,7 @@ impl ValueLayer for ConditionalDefaultWithResidue {
             domain: "panproto-reference/conditional-default-with-residue",
             version: 2,
             canonical_payload:
-                b"a:drop(hidden);if(g=0):default(f,0);baseline-g-from-view-pullback-replay"
-                    .to_vec(),
+                b"a:drop(hidden);if(g=0):default(f,0);baseline-g-from-view-pullback-replay".to_vec(),
         }
     }
 
@@ -19716,8 +19722,7 @@ impl ValueStepContext {
     ) -> ElementaryApplication {
         let (target, migration, program) = &self.terms[&(kind, schema)];
         let plan =
-            match panproto_reference::restrict::compile(&self.schemas[schema], target, migration)
-            {
+            match panproto_reference::restrict::compile(&self.schemas[schema], target, migration) {
                 Ok(plan) => plan,
                 Err(error) => {
                     return ElementaryApplication::Refused(format!(

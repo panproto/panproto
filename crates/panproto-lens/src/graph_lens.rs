@@ -1921,7 +1921,9 @@ fn replay_violations(
         );
         found.extend(crate::asymmetric::branch_switch_or(
             ViewRef::Node(id),
-            baseline.as_ref().map_or(&[][..], |trace| trace.choices.as_slice()),
+            baseline
+                .as_ref()
+                .map_or(&[][..], |trace| trace.choices.as_slice()),
             &replay.choices,
             disagreements,
         ));

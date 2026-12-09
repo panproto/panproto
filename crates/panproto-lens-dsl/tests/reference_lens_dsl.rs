@@ -353,18 +353,25 @@ fn same_transform(production: &FieldTransform, reference: &rd::FieldTransform) -
             let expected: Vec<_> = expected
                 .iter()
                 .map(|(predicate, transforms)| (expr(predicate), transforms))
-                .chain(otherwise.iter().map(|transforms| (Some(always.clone()), transforms)))
+                .chain(
+                    otherwise
+                        .iter()
+                        .map(|transforms| (Some(always.clone()), transforms)),
+                )
                 .collect();
             branches.len() == expected.len()
-                && branches.iter().zip(expected).all(|(branch, (predicate, transforms))| {
-                    predicate.as_ref() == Some(&branch.predicate)
-                        && branch.transforms.len() == transforms.len()
-                        && branch
-                            .transforms
-                            .iter()
-                            .zip(transforms)
-                            .all(|(p, r)| same_transform(p, r))
-                })
+                && branches
+                    .iter()
+                    .zip(expected)
+                    .all(|(branch, (predicate, transforms))| {
+                        predicate.as_ref() == Some(&branch.predicate)
+                            && branch.transforms.len() == transforms.len()
+                            && branch
+                                .transforms
+                                .iter()
+                                .zip(transforms)
+                                .all(|(p, r)| same_transform(p, r))
+                    })
         }
         _ => false,
     }
