@@ -316,9 +316,9 @@ const RATINGS_CASE: &str = r#"{"case": {"branches": [
         "expr": "rating + 10", "inverse": "rating - 10", "coercion": "iso"}}]}
 ]}}"#;
 
-/// Get `source` through `compiled` at [`labelled_schema`], check GetPut,
+/// Get `source` through `compiled` at [`labelled_schema`], check `GetPut`,
 /// and put back each of `edits` with the source it must restore, checking
-/// PutGet on each.
+/// `PutGet` on each.
 fn assert_round_trips(
     compiled: &CompiledLens,
     source: &serde_json::Value,

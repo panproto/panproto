@@ -1506,6 +1506,49 @@ fn is_inserted_row(complement: &TableComplement, id: RowId) -> bool {
             .any(|(row, _)| *row == id)
 }
 
+/// The baseline source row of a view row that is a source row: each source
+/// column takes its dropped or overwritten cell from the complement, else the
+/// view's cell, and stays absent where the source had none. A case
+/// discriminator takes the view's cell, so the baseline run selects the
+/// branch the view shows.
+fn baseline_row(
+    complement: &TableComplement,
+    id: RowId,
+    columns: &BTreeMap<String, Edge>,
+    view_row: &Row,
+    transforms: &[FieldTransform],
+) -> Row {
+    let mut row = Row::new();
+    for column in columns.keys() {
+        let key = (id, column.clone());
+        if complement.original_absent_cells.contains(&key) {
+            continue;
+        }
+        if let Some(value) = complement
+            .dropped_cells
+            .get(&key)
+            .or_else(|| complement.original_cells.get(&key))
+            .or_else(|| view_row.get(column))
+        {
+            row.insert(column.clone(), value.clone());
+        }
+    }
+    for key in FieldTransform::case_discriminators(transforms) {
+        if !columns.contains_key(&key) {
+            continue;
+        }
+        match view_row.get(&key) {
+            Some(value) => {
+                row.insert(key, value.clone());
+            }
+            None => {
+                row.remove(&key);
+            }
+        }
+    }
+    row
+}
+
 fn restore_rows(
     lens: &Lens,
     view: &FInstance,
@@ -1581,37 +1624,7 @@ fn restore_rows(
             row.retain(|key, _| columns.contains_key(key));
             row
         } else {
-            let mut row = Row::new();
-            for column in columns.keys() {
-                let key = (id, column.clone());
-                if complement.original_absent_cells.contains(&key) {
-                    continue;
-                }
-                if let Some(value) = complement
-                    .dropped_cells
-                    .get(&key)
-                    .or_else(|| complement.original_cells.get(&key))
-                    .or_else(|| view_row.get(column))
-                {
-                    row.insert(column.clone(), value.clone());
-                }
-            }
-            // A case discriminator takes the view's cell, so the baseline
-            // run selects the branch the view shows.
-            for key in FieldTransform::case_discriminators(&transforms) {
-                if !columns.contains_key(&key) {
-                    continue;
-                }
-                match view_row.get(&key) {
-                    Some(value) => {
-                        row.insert(key, value.clone());
-                    }
-                    None => {
-                        row.remove(&key);
-                    }
-                }
-            }
-            row
+            baseline_row(complement, id, columns, view_row, &transforms)
         };
         if source.insert_row(source_table, id, row).is_err() {
             errors.push(PutDomainError::IdCollision {

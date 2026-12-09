@@ -312,7 +312,6 @@ impl FieldTransform {
         use panproto_gat::CoercionClass;
         match self {
             Self::RenameField { .. } => CoercionClass::Iso,
-            Self::DropField { .. } | Self::KeepFields { .. } => CoercionClass::Opaque,
             Self::AddField { .. } | Self::MapReferences { .. } => CoercionClass::Retraction,
             Self::ApplyExpr { coercion_class, .. } | Self::ComputeField { coercion_class, .. } => {
                 *coercion_class
@@ -337,7 +336,9 @@ impl FieldTransform {
                 .fold(CoercionClass::Iso, |class, transform| {
                     class.compose(transform.coercion_class_in(program))
                 }),
-            Self::Case { .. } => CoercionClass::Opaque,
+            Self::DropField { .. } | Self::KeepFields { .. } | Self::Case { .. } => {
+                CoercionClass::Opaque
+            }
         }
     }
 
@@ -2369,10 +2370,10 @@ pub fn apply_field_transforms_chosen(
     transforms: &[FieldTransform],
     ctx: &TransformContext<'_>,
 ) -> Result<(Vec<FieldTransform>, Vec<CaseChoice>), RestrictError> {
-    let mut trace = Vec::new();
-    let mut track = KeyTrack::default();
-    apply_transforms_observed(node, transforms, ctx, &mut track, Some(&mut trace))?;
-    Ok((trace, track.choices))
+    let mut executed = Vec::new();
+    let mut written = KeyTrack::default();
+    apply_transforms_observed(node, transforms, ctx, &mut written, Some(&mut executed))?;
+    Ok((executed, written.choices))
 }
 
 /// The keys of a node's `extra_fields` that a run of transforms wrote: the keys the run's coercion

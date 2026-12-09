@@ -43,7 +43,7 @@ fn var(name: &str) -> Expr {
     Expr::Var(name.into())
 }
 
-fn int(value: i64) -> Expr {
+const fn int(value: i64) -> Expr {
     Expr::Lit(Literal::Int(value))
 }
 
@@ -51,7 +51,7 @@ fn text(value: &str) -> Expr {
     Expr::Lit(Literal::Str(value.into()))
 }
 
-fn op(op: BuiltinOp, arguments: Vec<Expr>) -> Expr {
+const fn op(op: BuiltinOp, arguments: Vec<Expr>) -> Expr {
     Expr::Builtin(op, arguments)
 }
 
@@ -215,7 +215,7 @@ fn sources() -> Vec<Fields> {
         .collect()
 }
 
-/// GetPut in both shapes on every source, and PutGet on every view that sets
+/// `GetPut` in both shapes on every source, and `PutGet` on every view that sets
 /// the kind and the rating to any values of the carrier: the unedited view,
 /// edits within the selected branch, and every discriminator edit.
 fn assert_round_trips(lens: &Lens) -> Result<(), LensError> {
