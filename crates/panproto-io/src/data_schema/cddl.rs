@@ -304,7 +304,9 @@ enum Mark {
 }
 
 /// The first construct, in document order, that the ABNF admits and the
-/// grammar does not parse, with its offset: an upper-case number or byte
+/// grammar does not parse, with its offset.
+///
+/// The constructs are an upper-case number or byte
 /// string prefix, a tag number not in decimal, or an empty alternative of a
 /// group choice. Strings and comments are skipped.
 fn grammar_gap(src: &str) -> Option<(usize, NotRead)> {
@@ -396,7 +398,7 @@ fn grammar_gap(src: &str) -> Option<(usize, NotRead)> {
 
 /// The offset just past the string opening at `start`, honouring
 /// backslash escapes.
-fn string_end(b: &[u8], start: usize) -> usize {
+const fn string_end(b: &[u8], start: usize) -> usize {
     let quote = b[start];
     let mut i = start + 1;
     while i < b.len() {
@@ -507,7 +509,7 @@ fn lexical(src: &str, root: Node<'_>) -> R<()> {
 
 /// Check that `b[from..to]` is CDDL whitespace (space, LF, CR LF), giving
 /// the offset of the first byte that is not.
-fn space(b: &[u8], from: usize, to: usize) -> Result<(), usize> {
+const fn space(b: &[u8], from: usize, to: usize) -> Result<(), usize> {
     let mut i = from;
     while i < to {
         match b[i] {
@@ -520,25 +522,23 @@ fn space(b: &[u8], from: usize, to: usize) -> Result<(), usize> {
 }
 
 /// Whether `ch` is a `PCHAR` of the ABNF.
-fn pchar(ch: char) -> bool {
+const fn pchar(ch: char) -> bool {
     matches!(ch, '\x20'..='\x7e') || nonascii(ch)
 }
 
 /// Whether `ch` is a `NONASCII` of the ABNF.
-fn nonascii(ch: char) -> bool {
+const fn nonascii(ch: char) -> bool {
     matches!(ch, '\u{a0}'..='\u{d7ff}' | '\u{e000}'..='\u{10fffd}')
 }
 
 /// Whether `t` is a `uint` of the ABNF.
 fn uint_ok(t: &str) -> bool {
-    if let Some(hex) = t.strip_prefix("0x") {
-        !hex.is_empty() && hex.bytes().all(|c| c.is_ascii_hexdigit())
-    } else if let Some(bin) = t.strip_prefix("0b") {
-        !bin.is_empty() && bin.bytes().all(|c| c == b'0' || c == b'1')
-    } else {
-        t == "0"
-            || (t.starts_with(|c: char| ('1'..='9').contains(&c))
-                && t.bytes().all(|c| c.is_ascii_digit()))
+    match t.as_bytes() {
+        [b'0', b'x', hex @ ..] => !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit),
+        [b'0', b'b', bin @ ..] => !bin.is_empty() && bin.iter().all(|c| matches!(c, b'0' | b'1')),
+        [b'0'] => true,
+        [first, rest @ ..] => (b'1'..=b'9').contains(first) && rest.iter().all(u8::is_ascii_digit),
+        [] => false,
     }
 }
 
@@ -655,7 +655,7 @@ fn bytes_fault(token: &str) -> Option<usize> {
     }
     let content = qualified_content(body);
     let valid = match prefix {
-        "h" => content.len() % 2 == 0 && content.bytes().all(|c| c.is_ascii_hexdigit()),
+        "h" => content.len().is_multiple_of(2) && content.bytes().all(|c| c.is_ascii_hexdigit()),
         "b64" => base64_ok(&content),
         _ => true,
     };
@@ -698,7 +698,7 @@ fn base64_ok(content: &str) -> bool {
     if data.len() % 4 == 1 {
         return false;
     }
-    padding == 0 || (padding <= 2 && content.len() % 4 == 0)
+    padding == 0 || (padding <= 2 && content.len().is_multiple_of(4))
 }
 
 /// The lexical checks that look at more than one token: tags, generic
@@ -855,7 +855,7 @@ enum Op {
 
 /// A name as written, with its offset and generic arguments.
 #[derive(Clone, Debug)]
-struct Name {
+struct NameUse {
     name: String,
     offset: usize,
     args: Vec<Type1>,
@@ -868,13 +868,13 @@ type Group = Vec<Vec<Entry>>;
 #[derive(Clone, Debug)]
 enum Type2 {
     Value(String),
-    Name(Name),
+    Name(NameUse),
     Paren(Group, usize),
     Map(Group),
     Array(Group),
-    Unwrap(Name),
+    Unwrap(NameUse),
     ChoiceFromGroup(Group),
-    ChoiceFromName(Name),
+    ChoiceFromName(NameUse),
     Tag {
         major: Option<char>,
         number: Option<String>,
@@ -900,15 +900,14 @@ fn rules(src: &str, root: Node<'_>) -> R<Vec<Rule>> {
             offset,
             kind,
         };
-        let params = match node.child_by_field_name("parameters") {
-            Some(p) => {
+        let params = node
+            .child_by_field_name("parameters")
+            .map_or_else(Vec::new, |p| {
                 let mut c = p.walk();
                 p.named_children(&mut c)
                     .map(|n| text(src, n).to_owned())
                     .collect()
-            }
-            None => Vec::new(),
-        };
+            });
         let assign = match node.child_by_field_name("operator").map(|n| text(src, n)) {
             Some("/=") => Assign::Types,
             Some("//=") => Assign::Groups,
@@ -994,7 +993,7 @@ impl TreeReader<'_> {
         Ok(depth + 1)
     }
 
-    fn named<'t>(node: Node<'t>) -> Vec<Node<'t>> {
+    fn named(node: Node<'_>) -> Vec<Node<'_>> {
         let mut c = node.walk();
         node.named_children(&mut c)
             .filter(|n| n.kind() != "comment")
@@ -1068,7 +1067,7 @@ impl TreeReader<'_> {
         Ok(Type1 { left, op })
     }
 
-    fn name(&mut self, node: Node<'_>, depth: usize) -> R<Name> {
+    fn name(&mut self, node: Node<'_>, depth: usize) -> R<NameUse> {
         let parts = Self::named(node);
         let args = match parts.get(1) {
             Some(args) => Self::named(*args)
@@ -1077,7 +1076,7 @@ impl TreeReader<'_> {
                 .collect::<R<_>>()?,
             None => Vec::new(),
         };
-        Ok(Name {
+        Ok(NameUse {
             name: text(self.src, parts[0]).to_owned(),
             offset: node.start_byte(),
             args,
@@ -1085,10 +1084,10 @@ impl TreeReader<'_> {
     }
 
     fn group_of(&mut self, node: Node<'_>, depth: usize) -> R<Group> {
-        match Self::named(node).into_iter().find(|n| n.kind() == "group") {
-            Some(group) => self.group(group, depth),
-            None => Ok(vec![Vec::new()]),
-        }
+        Self::named(node)
+            .into_iter()
+            .find(|n| n.kind() == "group")
+            .map_or_else(|| Ok(vec![Vec::new()]), |group| self.group(group, depth))
     }
 
     fn group(&mut self, node: Node<'_>, depth: usize) -> R<Group> {
@@ -1184,7 +1183,7 @@ enum Shape {
 
 /// The alternatives of the group an entry stands for, when it is a lone
 /// parenthesised group with no occurrence or key.
-fn lone_group(entry: &Entry) -> Option<&Group> {
+const fn lone_group(entry: &Entry) -> Option<&Group> {
     if entry.occurrence.is_some() || entry.key.is_some() {
         return None;
     }
@@ -1204,8 +1203,9 @@ const fn plain(entry: &Entry) -> bool {
     entry.occurrence.is_none() && entry.key.is_none()
 }
 
-/// The shape of a group, its parentheses unwrapped: a group of one
-/// alternative of one entry with no occurrence or key is that entry's type,
+/// The shape of a group, its parentheses unwrapped.
+///
+/// A group of one alternative of one entry with no occurrence or key is that entry's type,
 /// unless that type is itself a parenthesised group, which is unwrapped in
 /// turn.
 fn shape_of_group(group: &Group) -> Shape {
@@ -1225,10 +1225,7 @@ fn shape_of_group(group: &Group) -> Shape {
 /// entry with no key.
 fn shape_of_entry(entry: &Entry) -> Shape {
     if plain(entry) {
-        match lone_group(entry) {
-            Some(group) => shape_of_group(group),
-            None => Shape::Type(entry.ty.0.clone()),
-        }
+        lone_group(entry).map_or_else(|| Shape::Type(entry.ty.0.clone()), shape_of_group)
     } else {
         Shape::Group(vec![vec![entry.clone()]])
     }
@@ -1260,6 +1257,46 @@ enum Target {
     Prelude,
     /// An undefined socket.
     Socket,
+}
+
+/// The shape of the rules of one name, in rule order: the type choice of
+/// all their types when one is a `/=`, the group choice of all their
+/// groups when one is a `//=`, else the one rule's shape.
+fn merged_shape(name: &str, rules: &[Rule]) -> R<Shape> {
+    let types = rules.iter().any(|r| r.assign == Assign::Types);
+    let groups = rules.iter().any(|r| r.assign == Assign::Groups);
+    if types {
+        let mut alts = Vec::new();
+        for rule in rules {
+            match shape_of_entry(&rule.entry) {
+                Shape::Type(t) => alts.extend(t),
+                Shape::Group(_) => {
+                    return Err(CddlError {
+                        rule: name.to_owned(),
+                        offset: rule.offset,
+                        kind: CddlErrorKind::Extension(
+                            "a type choice extended by a group is not read",
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(Shape::Type(alts))
+    } else if groups {
+        let mut alts: Group = Vec::new();
+        for rule in rules {
+            match lone_group(&rule.entry) {
+                Some(group) => alts.extend(group.iter().cloned()),
+                None => alts.push(vec![rule.entry.clone()]),
+            }
+        }
+        Ok(shape_of_group(&alts))
+    } else {
+        Ok(rules.first().map_or_else(
+            || Shape::Group(vec![Vec::new()]),
+            |rule| shape_of_entry(&rule.entry),
+        ))
+    }
 }
 
 /// Builds the schema from the merged rules.
@@ -1312,15 +1349,12 @@ impl Reader {
                     "a name extended with both /= and //= is not read",
                 )));
             }
-            if earlier.iter().any(|r| !r.params.is_empty()) && rule.assign != Assign::Define {
-                return Err(fault(CddlErrorKind::Extension(
-                    "an extension of a generic rule is not read",
-                )));
-            }
-            if rule.assign == Assign::Define
+            let extends_generic =
+                earlier.iter().any(|r| !r.params.is_empty()) && rule.assign != Assign::Define;
+            let generic_after_extension = rule.assign == Assign::Define
                 && !rule.params.is_empty()
-                && earlier.iter().any(|r| r.assign != Assign::Define)
-            {
+                && earlier.iter().any(|r| r.assign != Assign::Define);
+            if extends_generic || generic_after_extension {
                 return Err(fault(CddlErrorKind::Extension(
                     "an extension of a generic rule is not read",
                 )));
@@ -1330,38 +1364,8 @@ impl Reader {
         let mut merged = Vec::new();
         for name in order {
             let rules = by_name.remove(&name).unwrap_or_default();
-            let types = rules.iter().any(|r| r.assign == Assign::Types);
-            let groups = rules.iter().any(|r| r.assign == Assign::Groups);
             let params = rules.first().map(|r| r.params.clone()).unwrap_or_default();
-            let shape = if types {
-                let mut alts = Vec::new();
-                for rule in &rules {
-                    match shape_of_entry(&rule.entry) {
-                        Shape::Type(t) => alts.extend(t),
-                        Shape::Group(_) => {
-                            return Err(CddlError {
-                                rule: name.clone(),
-                                offset: rule.offset,
-                                kind: CddlErrorKind::Extension(
-                                    "a type choice extended by a group is not read",
-                                ),
-                            });
-                        }
-                    }
-                }
-                Shape::Type(alts)
-            } else if groups {
-                let mut alts: Group = Vec::new();
-                for rule in &rules {
-                    match lone_group(&rule.entry) {
-                        Some(group) => alts.extend(group.iter().cloned()),
-                        None => alts.push(vec![rule.entry.clone()]),
-                    }
-                }
-                shape_of_group(&alts)
-            } else {
-                shape_of_entry(&rules[0].entry)
-            };
+            let shape = merged_shape(&name, &rules)?;
             merged.push(Merged {
                 name,
                 params,
@@ -1507,7 +1511,7 @@ impl Reader {
 
     /// What `name` refers to, refusing an undefined name and a wrong number
     /// of generic arguments.
-    fn resolve(&mut self, name: &Name) -> R<Target> {
+    fn resolve(&mut self, name: &NameUse) -> R<Target> {
         let target = if let Some(id) = self.params.get(&name.name) {
             Target::Param(id.clone())
         } else if let Some(&n) = self.arity.get(&name.name) {
@@ -2104,7 +2108,7 @@ mod tests {
             "; people\nperson = {\n  name: tstr  ; the name\n  ? age: 0..120\n}\nid = person\n";
         let reading = read_cddl(source.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(reading.schema.protocol, "cddl");
-        let entries: Vec<&str> = reading.schema.entries.iter().map(|e| e.as_ref()).collect();
+        let entries: Vec<&str> = reading.schema.entries.iter().map(AsRef::as_ref).collect();
         assert_eq!(entries, ["person", "id"]);
         let text = write_cddl(&reading.schema).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(

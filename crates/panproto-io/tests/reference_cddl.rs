@@ -56,7 +56,7 @@ fn production_reading(schema: &Schema) -> Reading {
 
 /// The reference's class of a production refusal, or `None` for a
 /// refusal the page has no class for.
-fn class(error: &CddlError) -> Option<Class> {
+const fn class(error: &CddlError) -> Option<Class> {
     Some(match &error.kind {
         CddlErrorKind::NotRead(n) => Class::NotRead(match n {
             NotRead::UpperCase => "upper-case",

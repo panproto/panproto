@@ -7,8 +7,10 @@
 //! CDDL, and its schema dispatches refuse the protocol and name that reader.
 //! The constants here name what such a schema holds: each rule is a vertex
 //! named by the rule, every other type or group a vertex whose kind is one of
-//! [`KINDS`] or a prelude type of [`PRELUDE`], joined by the edges of
-//! [`EDGES`] and annotated by the constraints of [`SORTS`].
+//! [`KINDS`](crate::data_schema::cddl::KINDS) or a prelude type of
+//! [`PRELUDE`](crate::data_schema::cddl::PRELUDE), joined by the edges of
+//! [`EDGES`](crate::data_schema::cddl::EDGES) and annotated by the
+//! constraints of [`SORTS`](crate::data_schema::cddl::SORTS).
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -144,7 +146,9 @@ pub const EDGES: &[(&str, &[&str])] = &[
     ("parameter", &[]),
 ];
 
-/// The constraint sorts: a value's literal text (`value`), an entry's
+/// The constraint sorts.
+///
+/// They are a value's literal text (`value`), an entry's
 /// occurrence indicator, bareword or literal key and cut (`occurrence`,
 /// `key`, `cut`), a range's operator (`range`), a control operator
 /// (`operator`), and a major type and its number (`major`, `argument`).

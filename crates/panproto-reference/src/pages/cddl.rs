@@ -1,7 +1,8 @@
-//! The CDDL page's reference: a CDDL document read as the page states, by
-//! a tokenizer and a recursive-descent parser written from the ABNF of
-//! RFC 8610 as RFC 9682 updates it, with its own merging of rules, its own
-//! schema model and its own canonical text.
+//! The CDDL page's reference: a CDDL document read as the page states.
+//!
+//! A tokenizer and a recursive-descent parser are written from the ABNF of
+//! RFC 8610 as RFC 9682 updates it, with their own merging of rules, schema
+//! model and canonical text.
 //!
 //! [`read`] reads a document into a [`Reading`] or the first [`Refusal`],
 //! and [`canonical_text`] is the canonical text of what it reads as.
@@ -143,13 +144,13 @@ struct Token {
     at: usize,
 }
 
-fn is_ealpha(c: u8) -> bool {
+const fn is_ealpha(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'@' || c == b'_' || c == b'$'
 }
 
 /// The end of the identifier starting at `i`: `EALPHA *(*("-" / ".")
 /// (EALPHA / DIGIT))`.
-fn ident_end(b: &[u8], i: usize) -> usize {
+const fn ident_end(b: &[u8], i: usize) -> usize {
     let mut end = i + 1;
     loop {
         let mut j = end;
@@ -705,7 +706,7 @@ fn is_uint(t: &str) -> bool {
 fn number_admitted(t: &str) -> bool {
     let u = t.strip_prefix('-').unwrap_or(t);
     if let Some(h) = u.strip_prefix("0x") {
-        return !(h.contains('.') && !h.contains('p'));
+        return !h.contains('.') || h.contains('p');
     }
     if u.starts_with("0b") {
         return true;
@@ -747,7 +748,7 @@ fn sesc(rest: &[char], quote: bool) -> Option<usize> {
                 let ok = sig.is_empty()
                     || (sig.len() <= 6
                         && u32::from_str_radix(sig, 16)
-                            .is_ok_and(|v| v <= 0x10ffff && !(0xd800..0xe000).contains(&v)));
+                            .is_ok_and(|v| v <= 0x0010_ffff && !(0xd800..0xe000).contains(&v)));
                 return ok.then_some(close + 1);
             }
             let v = hex4(&rest[1..])?;
@@ -816,20 +817,20 @@ fn bytes_admitted(token: &str) -> bool {
             return false;
         }
     }
+    // The content of h'' and b64'': white space and comments left out.
     let mut content = String::new();
     let mut comment = false;
     for c in body {
-        if c == '\n' {
-            comment = false;
-        } else if comment {
-        } else if c == ';' {
-            comment = true;
-        } else if c != ' ' && c != '\r' {
-            content.push(c);
+        match c {
+            '\n' => comment = false,
+            _ if comment => {}
+            ';' => comment = true,
+            ' ' | '\r' => {}
+            _ => content.push(c),
         }
     }
     match prefix {
-        "h" => content.len() % 2 == 0 && content.chars().all(|c| c.is_ascii_hexdigit()),
+        "h" => content.len().is_multiple_of(2) && content.chars().all(|c| c.is_ascii_hexdigit()),
         "b64" => {
             let data = content.trim_end_matches('=');
             let pad = content.len() - data.len();
@@ -840,7 +841,7 @@ fn bytes_admitted(token: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "+/-_".contains(c))
                 && data.len() % 4 != 1
-                && (pad == 0 || (pad <= 2 && content.len() % 4 == 0))
+                && (pad == 0 || (pad <= 2 && content.len().is_multiple_of(4)))
         }
         _ => true,
     }
@@ -884,73 +885,87 @@ fn tag_admitted(tag: &str, head: bool, content: bool) -> bool {
 // Reading.
 // ---------------------------------------------------------------------------
 
+/// Whether an upper-case number or byte string prefix the grammar does not
+/// parse (`0X`, `0B`, a hexadecimal exponent `P`, `H'`, `B64'`) starts at
+/// `at`, the start of a word.
+fn upper_case_at(src: &str, at: usize) -> bool {
+    let bytes = src.as_bytes();
+    let byte = bytes[at];
+    if is_ealpha(byte) {
+        let end = ident_end(bytes, at);
+        let word = &src[at..end];
+        if bytes.get(end) == Some(&b'\'')
+            && (word == "H" || (word.eq_ignore_ascii_case("b64") && word != "b64"))
+        {
+            return true;
+        }
+    }
+    let digits = if byte == b'-' { at + 1 } else { at };
+    if bytes.get(digits) != Some(&b'0') {
+        return false;
+    }
+    match bytes.get(digits + 1) {
+        Some(b'X' | b'B') => true,
+        Some(b'x') => {
+            let end = run(bytes, digits + 2, |x| x.is_ascii_hexdigit() || x == b'.');
+            bytes.get(end) == Some(&b'P')
+        }
+        _ => false,
+    }
+}
+
+/// Whether a tag whose number is written in hexadecimal or binary starts
+/// at `at`.
+fn tag_number_base_at(bytes: &[u8], at: usize) -> bool {
+    bytes[at] == b'#'
+        && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+        && bytes.get(at + 2) == Some(&b'.')
+        && bytes.get(at + 3) == Some(&b'0')
+        && bytes.get(at + 4).is_some_and(|x| b"xXbB".contains(x))
+}
+
 /// The first construct the grammar does not parse, if the text has one.
 fn gap(src: &str) -> Option<&'static str> {
-    let b = src.as_bytes();
-    let mut sig: Vec<String> = Vec::new();
-    let mut i = 0;
-    let word = |c: u8| c.is_ascii_alphanumeric() || b"@_$-.".contains(&c);
-    while i < b.len() {
-        let c = b[i];
-        let fresh = i == 0 || !word(b[i - 1]);
-        if c == b';' {
-            i = run(b, i, |x| x != b'\n');
+    let bytes = src.as_bytes();
+    let mut marks: Vec<String> = Vec::new();
+    let mut at = 0;
+    let in_word = |byte: u8| byte.is_ascii_alphanumeric() || b"@_$-.".contains(&byte);
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b';' {
+            at = run(bytes, at, |x| x != b'\n');
             continue;
         }
-        if c == b'"' || c == b'\'' {
-            sig.push("x".into());
-            i = quote_end(b, i).unwrap_or(b.len());
+        if byte == b'"' || byte == b'\'' {
+            marks.push("x".into());
+            at = quote_end(bytes, at).unwrap_or(bytes.len());
             continue;
         }
-        if c.is_ascii_whitespace() {
-            i += 1;
+        if byte.is_ascii_whitespace() {
+            at += 1;
             continue;
         }
-        if fresh && is_ealpha(c) {
-            let e = ident_end(b, i);
-            let w = &src[i..e];
-            if b.get(e) == Some(&b'\'')
-                && (w == "H" || (w.eq_ignore_ascii_case("b64") && w != "b64"))
-            {
-                return Some("upper-case");
-            }
+        let fresh = at == 0 || !in_word(bytes[at - 1]);
+        if fresh && upper_case_at(src, at) {
+            return Some("upper-case");
         }
-        if fresh {
-            let d = if c == b'-' { i + 1 } else { i };
-            if b.get(d) == Some(&b'0') {
-                if matches!(b.get(d + 1), Some(b'X' | b'B')) {
-                    return Some("upper-case");
-                }
-                if b.get(d + 1) == Some(&b'x') {
-                    let e = run(b, d + 2, |x| x.is_ascii_hexdigit() || x == b'.');
-                    if b.get(e) == Some(&b'P') {
-                        return Some("upper-case");
-                    }
-                }
-            }
-        }
-        if c == b'#'
-            && b.get(i + 1).is_some_and(u8::is_ascii_digit)
-            && b.get(i + 2) == Some(&b'.')
-            && b.get(i + 3) == Some(&b'0')
-            && b.get(i + 4).is_some_and(|x| b"xXbB".contains(x))
-        {
+        if tag_number_base_at(bytes, at) {
             return Some("tag-number-base");
         }
-        if b[i..].starts_with(b"//") && !b[i..].starts_with(b"//=") {
-            sig.push("//".into());
-            i += 2;
+        if bytes[at..].starts_with(b"//") && !bytes[at..].starts_with(b"//=") {
+            marks.push("//".into());
+            at += 2;
             continue;
         }
-        sig.push(char::from(c).to_string());
-        i += 1;
+        marks.push(char::from(byte).to_string());
+        at += 1;
     }
-    for k in 0..sig.len() {
-        if sig[k] != "//" {
+    for (k, mark) in marks.iter().enumerate() {
+        if mark != "//" {
             continue;
         }
-        let before = k.checked_sub(1).map(|p| sig[p].as_str());
-        let after = sig.get(k + 1).map(String::as_str);
+        let before = k.checked_sub(1).map(|p| marks[p].as_str());
+        let after = marks.get(k + 1).map(String::as_str);
         if matches!(before, Some("(" | "{" | "[" | "//"))
             || matches!(after, Some(")" | "}" | "]" | "//"))
         {
@@ -985,9 +1000,11 @@ fn refuse<T>(rule: &str, class: Class) -> Res<T> {
 /// Parse `src`, run the lexical checks, merge the rules and read them,
 /// returning the reading and its canonical text.
 fn document(src: &str) -> Res<(Reading, String)> {
-    let syntax = || match gap(src) {
-        Some(g) => refuse("", Class::NotRead(g)),
-        None => refuse("", Class::Syntax),
+    let syntax = || {
+        gap(src).map_or_else(
+            || refuse("", Class::Syntax),
+            |construct| refuse("", Class::NotRead(construct)),
+        )
     };
     let Some(all) = tokens(src) else {
         return syntax();
@@ -1125,10 +1142,8 @@ fn lexical_checks(src: &str, all: &[Token], sig: &[Token], rules: &[Rl]) -> Res<
                     note(n.at, "generic");
                 }
             }
-            Tk::Punct if t.text == "^" => {
-                if next.is_some_and(|n| n.text == ":") {
-                    note(t.at, "cut");
-                }
+            Tk::Punct if t.text == "^" && next.is_some_and(|n| n.text == ":") => {
+                note(t.at, "cut");
             }
             _ => {}
         }
@@ -1173,7 +1188,7 @@ struct Merged {
 }
 
 /// The entry as a type alone: no occurrence and no key.
-fn bare(e: &Ent) -> bool {
+const fn bare(e: &Ent) -> bool {
     e.occur.is_none() && e.key.is_none()
 }
 
@@ -1191,16 +1206,11 @@ fn paren_group(e: &Ent) -> Option<&Grp> {
 /// A group, its parentheses removed while it is one alternative of one
 /// bare entry.
 fn unparen(g: &Grp) -> Def {
-    let mut g = g.clone();
-    loop {
-        if g.len() == 1 && g[0].len() == 1 && bare(&g[0][0]) {
-            if let Some(inner) = paren_group(&g[0][0]) {
-                g = inner.clone();
-                continue;
-            }
-            return Def::Ty(g[0][0].ty.clone());
+    match g.as_slice() {
+        [alt] if alt.len() == 1 && bare(&alt[0]) => {
+            paren_group(&alt[0]).map_or_else(|| Def::Ty(alt[0].ty.clone()), unparen)
         }
-        return Def::Gr(g);
+        _ => Def::Gr(g.clone()),
     }
 }
 
@@ -1208,10 +1218,7 @@ fn def_of(e: &Ent) -> Def {
     if !bare(e) {
         return Def::Gr(vec![vec![e.clone()]]);
     }
-    match paren_group(e) {
-        Some(g) => unparen(g),
-        None => Def::Ty(e.ty.clone()),
-    }
+    paren_group(e).map_or_else(|| Def::Ty(e.ty.clone()), unparen)
 }
 
 fn merge(rules: &[Rl]) -> Res<Vec<Merged>> {
@@ -1228,13 +1235,13 @@ fn merge(rules: &[Rl]) -> Res<Vec<Merged>> {
         if before.is_empty() {
             names.push(r.name.clone());
         }
-        if r.op == "=" {
-            if let Some(d) = before.iter().find(|x| x.op == "=") {
-                if d.words != r.words || d.params != r.params {
-                    return refuse(&r.name, Class::Redefined);
-                }
-                continue;
+        if r.op == "="
+            && let Some(d) = before.iter().find(|x| x.op == "=")
+        {
+            if d.words != r.words || d.params != r.params {
+                return refuse(&r.name, Class::Redefined);
             }
+            continue;
         }
         let has = |op: &str| before.iter().any(|x| x.op == op);
         if (r.op == "/=" && has("//=")) || (r.op == "//=" && has("/=")) {
@@ -1369,13 +1376,11 @@ impl Builder {
         };
         match (&m.def, alias) {
             (_, Some(target)) => {
-                self.vertex(&id, "choice");
-                self.params_of(m);
+                self.made(&id, "choice", Some(m));
                 self.edge(&id, &target, "variant", Some("0".into()));
             }
             (Def::Gr(g), None) => {
-                self.vertex(&id, "group");
-                self.params_of(m);
+                self.made(&id, "group", Some(m));
                 self.group(g, &id)?;
             }
             (Def::Ty(t), None) => {
@@ -1393,14 +1398,19 @@ impl Builder {
         }
     }
 
+    /// Make the vertex `id` of `kind`, then, for a rule, its parameters.
+    fn made(&mut self, id: &str, kind: &str, rule: Option<&Merged>) {
+        self.vertex(id, kind);
+        if let Some(m) = rule {
+            self.params_of(m);
+        }
+    }
+
     /// Make the vertex `id` for the type `t` and fill it; for a rule, its
     /// parameters come first.
     fn typed(&mut self, t: &[T1], id: &str, rule: Option<&Merged>) -> Res<()> {
         if t.len() > 1 {
-            self.vertex(id, "choice");
-            if let Some(m) = rule {
-                self.params_of(m);
-            }
+            self.made(id, "choice", rule);
             for (k, alt) in t.iter().enumerate() {
                 let to = self.at1(alt, &format!("{id}/{k}"))?;
                 self.edge(id, &to, "variant", Some(k.to_string()));
@@ -1410,10 +1420,7 @@ impl Builder {
         let one = &t[0];
         if let Some((op, right)) = &one.op {
             let range = op == ".." || op == "...";
-            self.vertex(id, if range { "range" } else { "control" });
-            if let Some(m) = rule {
-                self.params_of(m);
-            }
+            self.made(id, if range { "range" } else { "control" }, rule);
             if range {
                 self.note(id, "range", op);
                 let lo = self.at2(&one.left, &format!("{id}/min"))?;
@@ -1432,28 +1439,38 @@ impl Builder {
             }
             return Ok(());
         }
-        match &one.left {
-            T2::Paren(g) => match unparen(g) {
+        if let T2::Paren(g) = &one.left {
+            return match unparen(g) {
                 Def::Ty(inner) => {
                     if inner.len() == 1
                         && let Some(target) = self.named(&inner[0])?
                     {
-                        self.vertex(id, "choice");
-                        if let Some(m) = rule {
-                            self.params_of(m);
-                        }
+                        self.made(id, "choice", rule);
                         self.edge(id, &target, "variant", Some("0".into()));
                         return Ok(());
                     }
                     self.typed(&inner, id, rule)
                 }
                 Def::Gr(_) => refuse(&self.rule, Class::GroupAsType),
-            },
+            };
+        }
+        self.typed2(&one.left, id, rule)
+    }
+
+    /// Make the vertex `id` for a `type2` other than a parenthesised one
+    /// and fill it.
+    fn typed2(&mut self, left: &T2, id: &str, rule: Option<&Merged>) -> Res<()> {
+        match left {
+            T2::Paren(_) => self.typed(
+                &[T1 {
+                    left: left.clone(),
+                    op: None,
+                }],
+                id,
+                rule,
+            ),
             T2::Lit(v) => {
-                self.vertex(id, "value");
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+                self.made(id, "value", rule);
                 self.note(id, "value", v);
                 Ok(())
             }
@@ -1464,16 +1481,10 @@ impl Builder {
                         Meaning::Prelude(p) => p,
                         _ => "choice",
                     };
-                    self.vertex(id, kind);
-                    if let Some(m) = rule {
-                        self.params_of(m);
-                    }
+                    self.made(id, kind, rule);
                     return Ok(());
                 }
-                self.vertex(id, "generic");
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+                self.made(id, "generic", rule);
                 self.edge(id, &n.name, "generic", None);
                 for (k, a) in n.args.iter().enumerate() {
                     let to = self.at1(a, &format!("{id}<{k}>"))?;
@@ -1481,43 +1492,28 @@ impl Builder {
                 }
                 Ok(())
             }
-            T2::Map(g) | T2::Arr(g) => {
-                self.vertex(
-                    id,
-                    if matches!(one.left, T2::Map(_)) {
-                        "map"
-                    } else {
-                        "array"
-                    },
-                );
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+            T2::Map(g) => {
+                self.made(id, "map", rule);
+                self.group(g, id)
+            }
+            T2::Arr(g) => {
+                self.made(id, "array", rule);
                 self.group(g, id)
             }
             T2::Unwrap(n) => {
-                self.vertex(id, "unwrap");
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+                self.made(id, "unwrap", rule);
                 let to = self.at2(&T2::Name(n.clone()), &format!("{id}/content"))?;
                 self.edge(id, &to, "content", None);
                 Ok(())
             }
             T2::FromName(n) => {
-                self.vertex(id, "choice-from");
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+                self.made(id, "choice-from", rule);
                 let to = self.at2(&T2::Name(n.clone()), &format!("{id}/group"))?;
                 self.edge(id, &to, "group", None);
                 Ok(())
             }
             T2::FromGroup(g) => {
-                self.vertex(id, "choice-from");
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+                self.made(id, "choice-from", rule);
                 let gid = format!("{id}/group");
                 self.vertex(&gid, "group");
                 self.group(g, &gid)?;
@@ -1530,10 +1526,7 @@ impl Builder {
                 head,
                 content,
             } => {
-                self.vertex(id, if content.is_some() { "tagged" } else { "major" });
-                if let Some(m) = rule {
-                    self.params_of(m);
-                }
+                self.made(id, if content.is_some() { "tagged" } else { "major" }, rule);
                 if content.is_none()
                     && let Some(d) = major
                 {
@@ -1670,7 +1663,9 @@ fn canonical_rule(m: &Merged) -> String {
 }
 
 /// The text of a type at a level: 2 for a whole type, 1 for a `type1`
-/// place, 0 for a `type2` place. A choice below level 2 and an operator
+/// place, 0 for a `type2` place.
+///
+/// A choice below level 2 and an operator
 /// below level 1 are parenthesised; parentheses the type was written with
 /// are dropped and put back only where the level needs them.
 fn type_text(t: &[T1], level: u8) -> String {

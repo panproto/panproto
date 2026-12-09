@@ -40,7 +40,7 @@ pub struct Node {
     /// The tag on a mapping or sequence as written (`!Join`, `!!map`),
     /// which only [`read_yaml_tagged`] reads; `None` on every other node.
     /// A scalar's tag is part of its value
-    /// ([`Value::Opaque`](panproto_inst::Value::Opaque)).
+    /// ([`Value::Opaque`]).
     pub tag: Option<String>,
 }
 
@@ -229,9 +229,11 @@ pub fn read_yaml(source: &[u8]) -> Result<Node, ParseInstanceError> {
     read_through(&codec, &open_schema(YAML, "Yaml")?, source)
 }
 
-/// Read `source` through the shared YAML route into its tree, as
-/// [`read_yaml`] does, but keep a tag on a mapping or sequence on its node
-/// ([`Node::tag`]) rather than refuse it. A reader that calls this states
+/// Read `source` through the shared YAML route into its tree, keeping the
+/// tags of mappings and sequences.
+///
+/// It reads as [`read_yaml`] does, but keeps a tag on a mapping or sequence
+/// on its node ([`Node::tag`]) rather than refuse it. A reader that calls this states
 /// what each tag means or refuses it.
 ///
 /// # Errors
