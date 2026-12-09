@@ -2399,7 +2399,7 @@ mod tests {
         let graph = crate::graph_lens::put(&lens, &view, &complement);
         assert!(
             matches!(&graph, Err(LensError::PutDomain(violation))
-                if matches!(**violation, panproto_inst::PutDomainError::TransformNotInvertible { .. })),
+                if matches!(**violation, panproto_inst::PutDomainError::ViewNotReproduced { .. })),
             "{graph:?}"
         );
         let dispatched = graph_put_via_tree(&lens, &view, &complement);

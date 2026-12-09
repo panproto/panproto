@@ -243,6 +243,39 @@ pub enum PutDomainError {
         /// The source anchor of the view node.
         found: Name,
     },
+    /// Get of every source put found shows a view other than the one put
+    /// was given, so put returns none of them: the gate that ends put
+    /// refuses the view, at the first node and part at which the view get
+    /// shows of the last source put tried, the view restored as it holds
+    /// it, differs from it.
+    ///
+    /// The part is a field of the node, a part of it (`__value__`,
+    /// `__anchor__`, `__children__` and the other parts the law equivalence
+    /// of the view's shape compares), or, on a route that puts JSON, the
+    /// JSON path at which the two serializations differ.
+    ///
+    /// ```
+    /// use panproto_inst::{PutDomainError, ViewRef};
+    ///
+    /// let e = PutDomainError::ViewNotReproduced {
+    ///     elem: ViewRef::Node(0),
+    ///     part: "__schema_root__".into(),
+    /// };
+    /// let json = serde_json::to_string(&e).unwrap();
+    /// assert_eq!(
+    ///     json,
+    ///     r#"{"view_not_reproduced":{"elem":{"node":0},"part":"__schema_root__"}}"#,
+    /// );
+    /// assert_eq!(serde_json::from_str::<PutDomainError>(&json).unwrap(), e);
+    /// assert_eq!(e.variant_index(), 15);
+    /// ```
+    #[error("get of the source put found shows view element {elem:?} otherwise at {part}")]
+    ViewNotReproduced {
+        /// The view node at which the view get shows first differs.
+        elem: ViewRef,
+        /// The part of the node that differs.
+        part: String,
+    },
 }
 
 /// Why the keying kernel refuses a declared key: the serializable form of
@@ -366,6 +399,7 @@ impl PutDomainError {
             Self::PlanCompilation { .. } => 12,
             Self::KeyRefused { .. } => 13,
             Self::ResidueEndpointMoved { .. } => 14,
+            Self::ViewNotReproduced { .. } => 15,
         }
     }
 
@@ -421,7 +455,8 @@ impl PutDomainError {
             | Self::TransformNotInvertible { elem, .. }
             | Self::MissingRequiredCell { elem, .. }
             | Self::SurvivalPredicateRefused { elem, .. }
-            | Self::ResidueEndpointMoved { elem, .. } => Some(elem.clone()),
+            | Self::ResidueEndpointMoved { elem, .. }
+            | Self::ViewNotReproduced { elem, .. } => Some(elem.clone()),
             Self::DuplicateKey { elems, .. } => elems.iter().min().cloned(),
             Self::MalformedFan { node, .. } => Some(ViewRef::Node(*node)),
             Self::KeyRefused { .. } | Self::PlanCompilation { .. } => None,

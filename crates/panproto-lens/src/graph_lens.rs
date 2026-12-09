@@ -2642,7 +2642,7 @@ mod tests {
             });
         assert!(
             matches!(&corrupted, Err(LensError::PutDomain(violation))
-                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
+                if matches!(**violation, PutDomainError::ViewNotReproduced { .. })),
             "{corrupted:?}"
         );
     }

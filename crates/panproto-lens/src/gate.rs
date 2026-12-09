@@ -151,9 +151,9 @@ pub(crate) fn tree_refusal(
 /// The refusal of a candidate whose view shows `difference`, at the node it
 /// is at, or at `whole` for a difference of the view as a whole.
 pub(crate) fn refusal(whole: u32, difference: Difference) -> LensError {
-    crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+    crate::asymmetric::put_domain(PutDomainError::ViewNotReproduced {
         elem: ViewRef::Node(difference.node.unwrap_or(whole)),
-        field: difference.part,
+        part: difference.part,
     })
 }
 
@@ -221,9 +221,9 @@ pub(crate) fn json_divergence_of(
     };
     if again.schema_root.as_str() != root {
         return Some(crate::asymmetric::put_domain(
-            PutDomainError::TransformNotInvertible {
+            PutDomainError::ViewNotReproduced {
                 elem: ViewRef::Node(read.root),
-                field: "__schema_root__".to_owned(),
+                part: "__schema_root__".to_owned(),
             },
         ));
     }
@@ -237,9 +237,9 @@ pub(crate) fn json_divergence_of(
         }
     };
     first_difference(view, &shown, String::new()).map(|at| {
-        crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+        crate::asymmetric::put_domain(PutDomainError::ViewNotReproduced {
             elem: ViewRef::Node(read.root),
-            field: at,
+            part: at,
         })
     })
 }

@@ -731,6 +731,9 @@ fn put_domain_reason(error: &PutDomainError) -> String {
         PutDomainError::PlanCompilation { detail } => {
             format!("PlanCompilation {detail}")
         }
+        PutDomainError::ViewNotReproduced { elem, part } => {
+            format!("ViewNotReproduced {} {part}", view_ref(elem))
+        }
     }
 }
 

@@ -5517,8 +5517,8 @@ mod tests {
                     Err(LensError::PutDomain(error))
                         if matches!(
                             error.as_ref(),
-                            PutDomainError::TransformNotInvertible { elem: ViewRef::Node(0), field }
-                                if field == "f"
+                            PutDomainError::ViewNotReproduced { elem: ViewRef::Node(0), part }
+                                if part == "f"
                         )
                 ),
                 "{result:?}"
