@@ -29,7 +29,7 @@ use std::fmt::{Debug, Write as _};
 use std::path::{Path, PathBuf};
 
 use panproto_io::config::{ansible, cloudformation, k8s_crd, tree};
-use panproto_io::data_schema::json_schema;
+use panproto_io::data_schema::{cddl, json_schema};
 use panproto_io::rdf::RdfReadErrorKind;
 use panproto_io::{ParseInstanceError, ProtocolRegistry, default_registry};
 use panproto_io::{api, postgresql};
@@ -494,18 +494,25 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
-        id: "cddl-control-operator",
-        reader: "panproto_protocols::data_schema::cddl::parse_cddl",
-        input: "a `.size` control operator",
+        id: "cddl-empty-group-choice",
+        reader: "panproto_io::data_schema::cddl::read_cddl",
+        input: "an empty group choice `[int // // tstr]`",
+        refusal: "NotRead",
+        run: || {
+            refused(cddl::read_cddl(b"a = [int // // tstr]\n"), |e| {
+                variant(&e.kind)
+            })
+        },
+    },
+    Probe {
+        id: "cddl-unregistered-control",
+        reader: "panproto_io::data_schema::cddl::read_cddl",
+        input: "a control operator `.pattern`",
         refusal: "ControlOperator",
         run: || {
-            refused(
-                panproto_protocols::data_schema::cddl::parse_cddl("a = tstr .size 3\n"),
-                |e| match e {
-                    panproto_protocols::ProtocolError::Cddl(error) => variant(&error.kind),
-                    other => format!("{other:?}"),
-                },
-            )
+            refused(cddl::read_cddl(b"a = tstr .pattern \"x\"\n"), |e| {
+                variant(&e.kind)
+            })
         },
     },
     Probe {

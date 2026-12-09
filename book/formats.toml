@@ -192,6 +192,16 @@ limits = ["json-schema-test-suite-limits.txt"]
 grammars = ["json"]
 
 [[format]]
+name = "CDDL"
+protocols = ["cddl"]
+standard = "CDDL (RFC 8610, as RFC 9682 updates it, with the control operators of RFC 9165)"
+pinned = "RFC 8610"
+pages = ["cddl"]
+corpora = ["cddl"]
+limits = ["cddl-limits.txt"]
+grammars = ["cddl"]
+
+[[format]]
 name = "BSON"
 protocols = ["bson"]
 standard = "BSON 1.1, and MongoDB Extended JSON version 2"
@@ -314,12 +324,16 @@ page = "json-schema"
 refusals = ["json-schema-draft-07"]
 
 [[excluded]]
-name = "CDDL under the format contract"
-reason = "No tree-sitter CDDL grammar is vendored; the `cddl` protocol keeps its earlier reader, outside the contract, which reads a subset of RFC 8610 exactly and refuses every other construct by name"
-page = "json-schema"
-protocol = "cddl"
-ungrammared = ["cddl"]
-refusals = ["cddl-control-operator"]
+name = "CDDL constructs the bundled grammar does not parse: upper-case number and byte string prefixes, tag numbers not in decimal, empty group choices"
+reason = "The ABNF admits them and the zed-cddl grammar does not parse them; the reader refuses each by name rather than as a syntax error"
+page = "cddl"
+refusals = ["cddl-empty-group-choice"]
+
+[[excluded]]
+name = "CDDL control operators outside RFC 8610 and RFC 9165"
+reason = "An operator registered later, or a document's own, has no meaning the reader can keep"
+page = "cddl"
+refusals = ["cddl-unregistered-control"]
 
 [[excluded]]
 name = "XML Schema"

@@ -30,10 +30,10 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .values()
         .flat_map(|page| &page.laws)
         .collect();
-    assert_eq!(laws.len(), 282);
+    assert_eq!(laws.len(), 284);
     assert_eq!(
         laws.iter().map(|law| law.references.len()).sum::<usize>(),
-        512
+        514
     );
 
     let value_io_cst_presentation = manifest.pages["value-io"]
@@ -73,8 +73,8 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .cloned()
         .collect();
     let documented = documented_table_functions();
-    assert_eq!(expected.len(), 369);
-    assert_eq!(documented.len(), 369);
+    assert_eq!(expected.len(), 371);
+    assert_eq!(documented.len(), 371);
     assert_eq!(documented, expected);
 }
 

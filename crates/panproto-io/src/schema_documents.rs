@@ -38,7 +38,7 @@ use crate::api::{asyncapi, graphql, openapi};
 #[cfg(feature = "tree-sitter")]
 use crate::config::{ansible, cloudformation, k8s_crd};
 #[cfg(feature = "tree-sitter")]
-use crate::data_schema::json_schema;
+use crate::data_schema::{cddl, json_schema};
 
 /// What a reader needs that a document does not state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +89,10 @@ pub enum SchemaReadError {
     #[cfg(feature = "tree-sitter")]
     #[error(transparent)]
     JsonSchema(#[from] json_schema::JsonSchemaError),
+    /// The `cddl` reader refused the document.
+    #[cfg(feature = "tree-sitter")]
+    #[error(transparent)]
+    Cddl(#[from] cddl::CddlError),
     /// The `k8s-crd` reader refused the document.
     #[cfg(feature = "tree-sitter")]
     #[error(transparent)]
@@ -193,6 +197,12 @@ const GRAMMAR_READERS: &[GrammarReader] = &[
         json: false,
         read: |source, _| Ok(graphql::read_graphql(source.as_bytes())?.schema),
         bundle: Some(read_graphql_bundle),
+    },
+    GrammarReader {
+        reader: "panproto_io::data_schema::cddl::read_cddl",
+        json: false,
+        read: |source, _| Ok(cddl::read_cddl(source.as_bytes())?.schema),
+        bundle: None,
     },
     GrammarReader {
         reader: "panproto_io::postgresql::read_ddl",
@@ -686,6 +696,13 @@ mod tests {
         let err = parse_schema_document_text("postgresql", api, &options)
             .expect_err("DDL is not a JSON document");
         assert!(matches!(err, SchemaReadError::Protocol(_)), "{err}");
+
+        let rules = "person = {name: tstr, ? age: uint}\n";
+        let schema = parse_schema_source("cddl", rules, &options).unwrap();
+        assert!(same(
+            &schema,
+            &cddl::read_cddl(rules.as_bytes()).unwrap().schema
+        ));
 
         let sdl = "type Query { pet: String }";
         let schema = parse_schema_source("graphql", sdl, &options).unwrap();

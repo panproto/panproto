@@ -123,6 +123,7 @@
   - [CloudFormation](./correctness/cloudformation.md)
   - [Ansible](./correctness/ansible.md)
   - [JSON Schema](./correctness/json-schema.md)
+  - [CDDL](./correctness/cddl.md)
   - [OpenAPI](./correctness/openapi.md)
   - [AsyncAPI](./correctness/asyncapi.md)
   - [GraphQL](./correctness/graphql.md)

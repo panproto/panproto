@@ -8238,6 +8238,86 @@
         }
       ]
     },
+    "cddl": {
+      "reference_files": [
+        "crates/panproto-reference/src/pages/cddl.rs",
+        "crates/panproto-reference/src/enumerate/cddl.rs"
+      ],
+      "laws": [
+        {
+          "id": "cddl.reading",
+          "anchor": "L-cddl-1",
+          "references": [
+            "panproto_reference::pages::cddl::read"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_cddl",
+              "test": "cddl_reading_and_canonical_writing_match_the_reference_on_every_bounded_document"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_cddl",
+              "test": "randomized_cddl_documents_read_and_write_as_the_reference"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::cddl",
+              "test": "a_document_reads_as_its_rules_vertices_edges_and_constraints"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::cddl",
+              "test": "every_breaking_form_is_refused_by_its_rule"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::cddl",
+              "test": "lexical_refusals_follow_the_abnf"
+            }
+          ]
+        },
+        {
+          "id": "cddl.canonical-writing",
+          "anchor": "L-cddl-2",
+          "references": [
+            "panproto_reference::pages::cddl::canonical_text"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_cddl",
+              "test": "cddl_reading_and_canonical_writing_match_the_reference_on_every_bounded_document"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_cddl",
+              "test": "randomized_cddl_documents_read_and_write_as_the_reference"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::cddl",
+              "test": "the_canonical_text_of_every_read_document_reads_as_it"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::cddl",
+              "test": "the_cddl_document_scope_has_its_closed_form_count"
+            }
+          ]
+        }
+      ]
+    },
     "lens-dsl": {
       "reference_files": [
         "crates/panproto-reference/src/pages/lens_dsl.rs",

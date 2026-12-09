@@ -8,6 +8,7 @@
 pub mod ansible;
 pub mod asyncapi;
 pub mod bson;
+pub mod cddl;
 pub mod cloudformation;
 pub mod edge_lists;
 pub mod edits;

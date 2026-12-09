@@ -1,0 +1,1 @@
+audio_sample = uint .size 3 ; 24-bit, equivalent to 0...16777216

@@ -286,7 +286,9 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     ProtocolDescriptor {
         name: "cddl",
         aliases: &[],
-        parser: Parser::Source(data_schema::cddl::parse_cddl),
+        parser: Parser::Grammar {
+            reader: "panproto_io::data_schema::cddl::read_cddl",
+        },
         protocol: data_schema::cddl::protocol,
         register_theories: |r| {
             data_schema::cddl::register_theories(r);
