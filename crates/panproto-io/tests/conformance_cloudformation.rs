@@ -156,11 +156,25 @@ fn cloudformation_corpus_cases_pass_or_are_declared_limits() {
     );
 }
 
+/// A short-form tag on a sequence or a mapping reads as its full form, the
+/// core tags `!!seq` and `!!map` change nothing, and a tag that names no
+/// short form is refused by name and offset.
 #[test]
-fn a_short_form_tag_on_a_sequence_is_refused_by_name_and_offset() {
-    let source = b"Resources:\n  T:\n    Type: AWS::SNS::Topic\n    Properties:\n      A: !Join [\"\", [x]]\n";
+fn short_forms_on_sequences_and_mappings_read_as_their_full_forms() {
+    let short = b"Resources:\n  T:\n    Type: AWS::SNS::Topic\n    Properties:\n      A: !Join [\"\", [x, !Ref T]]\n      B: !Base64 {x: !!seq [z1]}\n      C: !!map {z: 1}\n";
+    let full = b"{\"Resources\":{\"T\":{\"Type\":\"AWS::SNS::Topic\",\"Properties\":{\"A\":{\"Fn::Join\":[\"\",[\"x\",{\"Ref\":\"T\"}]]},\"B\":{\"Fn::Base64\":{\"x\":[\"z1\"]}},\"C\":{\"z\":1}}}}}";
+    let short = read_template(short).unwrap();
+    let full = read_template(full).unwrap();
+    assert_eq!(rendering(&short.schema), rendering(&full.schema));
+    let source = b"Resources:\n  T:\n    Type: AWS::SNS::Topic\n    Properties:\n      A: !Joint [\"\", [x]]\n";
     let error = read_template(source).unwrap_err();
-    assert_eq!(error.kind, CfnErrorKind::TaggedCollection("!Join".into()));
+    assert_eq!(
+        (error.path.as_str(), error.kind),
+        (
+            "Resources.T.Properties.A",
+            CfnErrorKind::UnknownTag("Joint".into())
+        )
+    );
     assert_eq!(error.offset, 67);
 }
 

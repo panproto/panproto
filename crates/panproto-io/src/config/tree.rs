@@ -18,7 +18,9 @@ use std::fmt::Write as _;
 use panproto_inst::{FieldPresence, NodeShape, Value, WInstance};
 use panproto_schema::{Edge, Protocol, Schema, SchemaBuilder};
 
-use crate::cst_extract::{CstComplement, cst_byte_offset, find_json_pair_value};
+use crate::cst_extract::{
+    CstComplement, YamlCollectionTags, cst_byte_offset, find_json_pair_value,
+};
 use crate::error::ParseInstanceError;
 use crate::unified_codec::UnifiedCodec;
 
@@ -35,6 +37,11 @@ pub struct Node {
     pub content: Content,
     /// The byte offset at which the node starts in the source.
     pub offset: usize,
+    /// The tag on a mapping or sequence as written (`!Join`, `!!map`),
+    /// which only [`read_yaml_tagged`] reads; `None` on every other node.
+    /// A scalar's tag is part of its value
+    /// ([`Value::Opaque`](panproto_inst::Value::Opaque)).
+    pub tag: Option<String>,
 }
 
 /// What a node holds.
@@ -57,6 +64,8 @@ pub enum JsonTextError {
     BinaryScalar,
     /// A scalar with a local tag, or any other value JSON has no form for.
     TaggedScalar,
+    /// A mapping or sequence with a tag.
+    TaggedCollection,
 }
 
 impl JsonTextError {
@@ -67,6 +76,7 @@ impl JsonTextError {
             Self::NonFiniteNumber => "a non-finite number",
             Self::BinaryScalar => "a binary scalar",
             Self::TaggedScalar => "a tagged scalar",
+            Self::TaggedCollection => "a tagged sequence or mapping",
         }
     }
 }
@@ -124,6 +134,9 @@ impl Node {
     }
 
     fn write_json(&self, out: &mut String) -> Result<(), JsonTextError> {
+        if self.tag.is_some() {
+            return Err(JsonTextError::TaggedCollection);
+        }
         match &self.content {
             Content::Scalar(value) => write_scalar(value, out)?,
             Content::Sequence(items) => {
@@ -216,6 +229,26 @@ pub fn read_yaml(source: &[u8]) -> Result<Node, ParseInstanceError> {
     read_through(&codec, &open_schema(YAML, "Yaml")?, source)
 }
 
+/// Read `source` through the shared YAML route into its tree, as
+/// [`read_yaml`] does, but keep a tag on a mapping or sequence on its node
+/// ([`Node::tag`]) rather than refuse it. A reader that calls this states
+/// what each tag means or refuses it.
+///
+/// # Errors
+///
+/// Returns the YAML route's [`ParseInstanceError`] for a document the route
+/// refuses, or [`ParseInstanceError::Parse`] if the YAML grammar is not
+/// compiled in.
+pub fn read_yaml_tagged(source: &[u8]) -> Result<Node, ParseInstanceError> {
+    let codec = UnifiedCodec::yaml(YAML).map_err(|error| ParseInstanceError::Parse {
+        protocol: YAML.into(),
+        message: error.to_string(),
+    })?;
+    let (instance, complement, tags) =
+        codec.parse_yaml_keeping_tags(&open_schema(YAML, "Yaml")?, source)?;
+    Ok(tree_of(&instance, &complement, &tags))
+}
+
 /// Read `source` through the shared JSON route into its tree.
 ///
 /// # Errors
@@ -237,27 +270,45 @@ fn read_through(
     source: &[u8],
 ) -> Result<Node, ParseInstanceError> {
     let (instance, complement) = codec.parse_wtype_preserving(schema, source)?;
+    Ok(tree_of(&instance, &complement, &YamlCollectionTags::new()))
+}
+
+/// The tree of a route's instance, with `tags` on the collections they key.
+fn tree_of(instance: &WInstance, complement: &CstComplement, tags: &YamlCollectionTags) -> Node {
     let mut children: HashMap<u32, Vec<(u32, &Edge)>> = HashMap::new();
     for (parent, child, edge) in &instance.arcs {
         children.entry(*parent).or_default().push((*child, edge));
     }
     let start = usize::from(complement.byte_order_mark) * 3;
-    Ok(build(
-        &instance,
-        &complement,
-        &children,
+    build(
+        &Tree {
+            instance,
+            complement,
+            children: &children,
+            tags,
+            start,
+        },
         instance.root,
-        start,
-    ))
+    )
 }
 
-fn build(
-    instance: &WInstance,
-    complement: &CstComplement,
-    children: &HashMap<u32, Vec<(u32, &Edge)>>,
-    id: u32,
+/// What [`build`] reads a node from.
+struct Tree<'a> {
+    instance: &'a WInstance,
+    complement: &'a CstComplement,
+    children: &'a HashMap<u32, Vec<(u32, &'a Edge)>>,
+    tags: &'a YamlCollectionTags,
     start: usize,
-) -> Node {
+}
+
+fn build(tree: &Tree<'_>, id: u32) -> Node {
+    let Tree {
+        instance,
+        complement,
+        children,
+        start,
+        ..
+    } = *tree;
     let offset = complement
         .node_to_cst_value
         .get(&id)
@@ -271,17 +322,15 @@ fn build(
     let content = match &node.value {
         Some(FieldPresence::Present(value)) => Content::Scalar(value.clone()),
         Some(FieldPresence::Null | FieldPresence::Absent) => Content::Scalar(Value::Null),
-        None if node.shape == NodeShape::List => Content::Sequence(
-            kids()
-                .map(|(child, _)| build(instance, complement, children, *child, start))
-                .collect(),
-        ),
+        None if node.shape == NodeShape::List => {
+            Content::Sequence(kids().map(|(child, _)| build(tree, *child)).collect())
+        }
         None => {
             let mut entries: Vec<(String, Node)> = kids()
                 .map(|(child, edge)| {
                     (
                         edge.name.as_deref().unwrap_or_default().to_owned(),
-                        build(instance, complement, children, *child, start),
+                        build(tree, *child),
                     )
                 })
                 .collect();
@@ -291,7 +340,21 @@ fn build(
             Content::Mapping(entries)
         }
     };
-    Node { content, offset }
+    // A tagged collection starts at its tag.
+    match tree.tags.get(&id) {
+        Some((tag, tag_offset)) => Node {
+            content,
+            offset: tag_offset
+                .and_then(|o| usize::try_from(o).ok())
+                .map_or(offset, |o| o + start),
+            tag: Some(tag.clone()),
+        },
+        None => Node {
+            content,
+            offset,
+            tag: None,
+        },
+    }
 }
 
 /// Put back the `$type` member that the JSON route's extraction keeps as
@@ -320,6 +383,7 @@ fn insert_discriminator(
             Node {
                 content: Content::Scalar(Value::Str(discriminator.to_owned())),
                 offset: value_offset,
+                tag: None,
             },
         ),
     );

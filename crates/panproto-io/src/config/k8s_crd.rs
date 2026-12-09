@@ -415,6 +415,7 @@ pub fn read_document(document: &Node) -> Result<CrdReading, CrdError> {
         let node = Node {
             content: Content::Mapping(rest),
             offset: metadata.offset,
+            tag: None,
         };
         reader.constraint(&name, "metadata", &node, "metadata")?;
     }

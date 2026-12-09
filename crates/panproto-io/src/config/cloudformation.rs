@@ -28,7 +28,7 @@ use crate::registry::ProtocolCodec;
 use crate::traits::{InstanceEmitter, InstanceParser, NativeRepr};
 use crate::unified_codec::UnifiedCodec;
 
-use super::tree::{Content, JsonTextError, Node, json_string, read_json, read_yaml};
+use super::tree::{Content, JsonTextError, Node, json_string, read_json, read_yaml_tagged};
 use super::yaml11;
 
 /// The protocol the reader and the instance codec serve.
@@ -205,10 +205,6 @@ pub enum CfnErrorKind {
     /// The arguments of an intrinsic function do not have its form.
     #[error("the arguments of {0} do not have its form")]
     Arguments(String),
-    /// A short-form tag on a sequence or mapping (`!Join [..]`), which the
-    /// shared YAML route carries on scalars only.
-    #[error("the short-form tag {0} on a sequence or mapping is not supported")]
-    TaggedCollection(String),
     /// A local tag that names no short form.
     #[error("the tag !{0} names no short form")]
     UnknownTag(String),
@@ -466,46 +462,43 @@ pub fn read_template(source: &[u8]) -> Result<CfnReading, CfnError> {
     let document = if is_json(source) {
         read_json(source)
     } else {
-        read_yaml(source)
+        read_yaml_tagged(source)
     }
-    .map_err(|e| match e {
-        ParseInstanceError::UnsupportedTaggedContainer {
-            tag, byte_offset, ..
-        } => error(
-            String::new(),
-            byte_offset
-                .and_then(|o| usize::try_from(o).ok())
-                .unwrap_or_default(),
-            CfnErrorKind::TaggedCollection(tag),
-        ),
-        e => error(String::new(), 0, CfnErrorKind::Syntax(e.to_string())),
-    })?;
+    .map_err(|e| error(String::new(), 0, CfnErrorKind::Syntax(e.to_string())))?;
     let yaml = (!is_json(source)).then_some(source);
     let document = full_form(&document, "", yaml)?;
     read_document(&document)
 }
 
-/// The document with every short-form tag replaced by its full form: a
-/// scalar `!Ref x` by the mapping `{Ref: x}`, `!Condition x` by
-/// `{Condition: x}`, and `!F x` by `{Fn::F: x}` for the other short forms.
-/// For a YAML template, whose text is `yaml`, a plain scalar that YAML 1.1
-/// reads as another value than the YAML route is refused.
+/// The key of the full form of the short-form tag `tag` (written without
+/// its `!`), or the refusal of a tag that names no short form.
+fn full_form_key(tag: &str, path: &str, offset: usize) -> R<String> {
+    if !SHORT_FORMS.contains(&tag) {
+        return Err(error(
+            path.to_owned(),
+            offset,
+            CfnErrorKind::UnknownTag(tag.to_owned()),
+        ));
+    }
+    Ok(if matches!(tag, "Ref" | "Condition") {
+        tag.to_owned()
+    } else {
+        format!("Fn::{tag}")
+    })
+}
+
+/// The document with every short-form tag replaced by its full form: `!Ref
+/// x` by the mapping `{Ref: x}`, `!Condition x` by `{Condition: x}`, and
+/// `!F x` by `{Fn::F: x}` for the other short forms, on a scalar, a
+/// sequence (`!Join [",", [a, b]]`) or a mapping alike. The core tags `!!map`
+/// on a mapping and `!!seq` on a sequence, which YAML resolves untagged
+/// collections to, change nothing. For a YAML template, whose text is
+/// `yaml`, a plain scalar that YAML 1.1 reads as another value than the YAML
+/// route is refused.
 fn full_form(node: &Node, path: &str, yaml: Option<&[u8]>) -> R<Node> {
     let content = match &node.content {
         Content::Scalar(Value::Opaque { type_, fields }) => {
-            let tag = type_.trim_start_matches('!');
-            if !SHORT_FORMS.contains(&tag) {
-                return Err(error(
-                    path.to_owned(),
-                    node.offset,
-                    CfnErrorKind::UnknownTag(tag.to_owned()),
-                ));
-            }
-            let key = if matches!(tag, "Ref" | "Condition") {
-                tag.to_owned()
-            } else {
-                format!("Fn::{tag}")
-            };
+            let key = full_form_key(type_.trim_start_matches('!'), path, node.offset)?;
             let payload = match fields.get("value") {
                 Some(Value::Str(text)) => text.clone(),
                 _ => String::new(),
@@ -513,6 +506,7 @@ fn full_form(node: &Node, path: &str, yaml: Option<&[u8]>) -> R<Node> {
             let argument = Node {
                 content: Content::Scalar(Value::Str(payload)),
                 offset: node.offset,
+                tag: None,
             };
             Content::Mapping(vec![(key, argument)])
         }
@@ -542,10 +536,27 @@ fn full_form(node: &Node, path: &str, yaml: Option<&[u8]>) -> R<Node> {
                 .collect::<R<_>>()?,
         ),
     };
-    Ok(Node {
+    let untagged = Node {
         content,
         offset: node.offset,
-    })
+        tag: None,
+    };
+    let core = matches!(
+        (node.tag.as_deref(), &node.content),
+        (Some("!!map"), Content::Mapping(_)) | (Some("!!seq"), Content::Sequence(_))
+    );
+    match node.tag.as_deref() {
+        Some(tag) if !core => {
+            let name = tag.strip_prefix('!').unwrap_or(tag);
+            let key = full_form_key(name, path, node.offset)?;
+            Ok(Node {
+                content: Content::Mapping(vec![(key, untagged)]),
+                offset: node.offset,
+                tag: None,
+            })
+        }
+        _ => Ok(untagged),
+    }
 }
 
 /// The sections that declare logical IDs, with the vertex kind each

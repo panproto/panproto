@@ -548,6 +548,10 @@ struct ExtractState {
     /// The decoded lexeme of each YAML scalar, keyed by the CST vertex the
     /// extractor reads it from, as the whole document decodes it.
     yaml_scalars: HashMap<Name, (String, LexClass)>,
+    /// The tag of each tagged YAML mapping or sequence and the byte offset
+    /// of the tag, keyed by its node, when the extraction keeps such tags;
+    /// `None` when it refuses them.
+    collection_tags: Option<BTreeMap<u32, (String, Option<u64>)>>,
 }
 
 impl ExtractState {
@@ -561,6 +565,7 @@ impl ExtractState {
             depth: 0,
             fidelity: Vec::new(),
             yaml_scalars: HashMap::new(),
+            collection_tags: None,
         }
     }
 
@@ -5016,6 +5021,46 @@ pub fn extract_yaml_cst_with_protocol(
     protocol: &Protocol,
     root_vertex: &str,
 ) -> Result<(WInstance, CstComplement), CstCodecError> {
+    let mut state = ExtractState::new();
+    extract_yaml_into(cst, domain_schema, protocol, root_vertex, &mut state)
+}
+
+/// The tag of each tagged YAML collection and its byte offset, by node.
+pub(crate) type YamlCollectionTags = BTreeMap<u32, (String, Option<u64>)>;
+
+/// Extract a YAML CST as [`extract_yaml_cst_with_protocol`] does, but keep
+/// a tag on a mapping or sequence rather than refuse it: the instance holds
+/// the collection as it would untagged, and the third result maps its node
+/// to the tag as written (`!Join`, `!!map`) and the tag's byte offset. The instance alone does not
+/// carry the tags, so only a reader that consumes the map may call this.
+///
+/// # Errors
+///
+/// Returns `CstCodecError` if the CST is invalid.
+pub(crate) fn extract_yaml_cst_keeping_tags(
+    cst: &Schema,
+    domain_schema: &Schema,
+    protocol: &Protocol,
+    root_vertex: &str,
+) -> Result<(WInstance, CstComplement, YamlCollectionTags), CstCodecError> {
+    let mut state = ExtractState::new();
+    state.collection_tags = Some(BTreeMap::new());
+    let (instance, complement) =
+        extract_yaml_into(cst, domain_schema, protocol, root_vertex, &mut state)?;
+    Ok((
+        instance,
+        complement,
+        state.collection_tags.take().unwrap_or_default(),
+    ))
+}
+
+fn extract_yaml_into(
+    cst: &Schema,
+    domain_schema: &Schema,
+    protocol: &Protocol,
+    root_vertex: &str,
+    state: &mut ExtractState,
+) -> Result<(WInstance, CstComplement), CstCodecError> {
     validate_cst_has_no_recovery_markers(cst, "YAML")?;
     // The first alias in document order is the one refused.
     if let Some(byte_offset) = cst
@@ -5033,7 +5078,6 @@ pub fn extract_yaml_cst_with_protocol(
         )));
     }
 
-    let mut state = ExtractState::new();
     let doc_vertex = find_unique_yaml_document(cst)?;
     check_yaml_directives(cst, &doc_vertex)?;
 
@@ -5083,10 +5127,10 @@ pub fn extract_yaml_cst_with_protocol(
         &top_value,
         root_vertex,
         root_id,
-        &mut state,
+        state,
     )?;
 
-    finish_fidelity(&mut state)?;
+    finish_fidelity(state)?;
     if let Err(error) = decoded
         && !yaml_scalars_read_alone(cst)
     {
@@ -5097,16 +5141,16 @@ pub fn extract_yaml_cst_with_protocol(
     let complement = CstComplement {
         format: "yaml".into(),
         cst_schema: cst.clone(),
-        node_to_cst_value: state.node_to_cst_value,
-        node_to_cst_struct: state.node_to_cst_struct,
+        node_to_cst_value: std::mem::take(&mut state.node_to_cst_value),
+        node_to_cst_struct: std::mem::take(&mut state.node_to_cst_struct),
         cell_to_cst_value: HashMap::new(),
         source_vertex: Some(Name::from(root_vertex)),
         byte_order_mark: false,
     };
 
     let instance = WInstance::new(
-        state.nodes,
-        state.arcs,
+        std::mem::take(&mut state.nodes),
+        std::mem::take(&mut state.arcs),
         Vec::new(),
         root_id,
         Name::from(root_vertex),
@@ -5270,6 +5314,35 @@ fn unwrap_yaml_node(cst: &Schema, vertex: &Name) -> Name {
     current
 }
 
+/// Refuse a tag on the YAML mapping or sequence at `vertex`, or, when the
+/// extraction keeps collection tags, record it for `node_id`.
+fn take_yaml_container_tag(
+    cst: &Schema,
+    vertex: &Name,
+    node_id: Option<u32>,
+    state: &mut ExtractState,
+) -> Result<(), CstCodecError> {
+    let Err(CstCodecError::UnsupportedTaggedContainer {
+        tag,
+        container_kind,
+        byte_offset,
+    }) = reject_tagged_yaml_container(cst, vertex)
+    else {
+        return Ok(());
+    };
+    match (node_id, state.collection_tags.as_mut()) {
+        (Some(id), Some(tags)) => {
+            tags.insert(id, (tag, byte_offset));
+            Ok(())
+        }
+        _ => Err(CstCodecError::UnsupportedTaggedContainer {
+            tag,
+            container_kind,
+            byte_offset,
+        }),
+    }
+}
+
 fn reject_tagged_yaml_container(cst: &Schema, vertex: &Name) -> Result<(), CstCodecError> {
     let mut current = vertex.clone();
     for _ in 0..YAML_WRAPPER_DEPTH {
@@ -5393,7 +5466,7 @@ fn extract_yaml_value_open(
     node_id: u32,
     state: &mut ExtractState,
 ) -> Result<(), CstCodecError> {
-    reject_tagged_yaml_container(cst, cst_vertex)?;
+    take_yaml_container_tag(cst, cst_vertex, Some(node_id), state)?;
     state.enter()?;
     let source_vertex = cst_vertex.clone();
     let semantic_vertex = unwrap_yaml_node(cst, cst_vertex);
@@ -5645,7 +5718,7 @@ fn extract_yaml_value(
     node_id: u32,
     state: &mut ExtractState,
 ) -> Result<(), CstCodecError> {
-    reject_tagged_yaml_container(cst, cst_vertex)?;
+    take_yaml_container_tag(cst, cst_vertex, Some(node_id), state)?;
     state.enter()?;
     let source_vertex = cst_vertex.clone();
     let semantic_vertex = unwrap_yaml_node(cst, cst_vertex);
@@ -6461,7 +6534,7 @@ fn extract_yaml_generic_value(
     domain_vertex: &str,
     state: &mut ExtractState,
 ) -> Result<Value, CstCodecError> {
-    reject_tagged_yaml_container(cst, cst_vertex)?;
+    take_yaml_container_tag(cst, cst_vertex, None, state)?;
     state.enter()?;
     let source_vertex = cst_vertex;
     let semantic_vertex = unwrap_yaml_node(cst, cst_vertex);

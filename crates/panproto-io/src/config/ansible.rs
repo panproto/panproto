@@ -386,6 +386,7 @@ fn untag(node: &Node, path: &str, source: &[u8]) -> R<Node> {
             let argument = Node {
                 content: Content::Scalar(Value::Str(payload)),
                 offset: node.offset,
+                tag: None,
             };
             Content::Mapping(vec![(key.to_owned(), argument)])
         }
@@ -407,6 +408,7 @@ fn untag(node: &Node, path: &str, source: &[u8]) -> R<Node> {
     Ok(Node {
         content,
         offset: node.offset,
+        tag: None,
     })
 }
 
@@ -820,6 +822,7 @@ fn read_role(reader: &mut Reader, play: &str, role: &Node, path: &str) -> R<()> 
         let node = Node {
             content: Content::Mapping(params),
             offset: role.offset,
+            tag: None,
         };
         read_variables(reader, &id, &node, path, "param")?;
     }

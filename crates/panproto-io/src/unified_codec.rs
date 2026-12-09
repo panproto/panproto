@@ -245,6 +245,49 @@ impl UnifiedCodec {
         Ok((instance, complement))
     }
 
+    /// Parse YAML as [`parse_wtype_preserving`](Self::parse_wtype_preserving)
+    /// does, but keep a tag on a mapping or sequence rather than refuse it,
+    /// returning with the instance and complement the tag of each tagged
+    /// collection and its byte offset, by node. The instance alone does not
+    /// carry those tags.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseInstanceError`] if the codec is not a YAML codec, or
+    /// if parsing or extraction fails.
+    pub(crate) fn parse_yaml_keeping_tags(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<
+        (
+            WInstance,
+            CstComplement,
+            crate::cst_extract::YamlCollectionTags,
+        ),
+        ParseInstanceError,
+    > {
+        if self.format != FormatKind::Yaml {
+            return Err(ParseInstanceError::Parse {
+                protocol: self.protocol.clone(),
+                message: "collection tags are kept only by a YAML codec".into(),
+            });
+        }
+        let root = resolve_entry_vertex(None, schema).ok_or_else(|| {
+            ParseInstanceError::SchemaMismatch {
+                protocol: self.protocol.clone(),
+                message: missing_entry_message(None, schema),
+            }
+        })?;
+        let cst_schema = self.parse_to_cst(input)?;
+        let protocol = protocol_definition(&self.protocol);
+        let (instance, mut complement, tags) =
+            crate::cst_extract::extract_yaml_cst_keeping_tags(&cst_schema, schema, &protocol, root)
+                .map_err(|error| map_cst_parse_error(error, &self.protocol))?;
+        complement.byte_order_mark = self.keeps_byte_order_mark(input);
+        Ok((instance, complement, tags))
+    }
+
     /// Emit bytes from a `WInstance` using the CST complement for format preservation.
     ///
     /// If the complement is available, the instance data is injected back into
