@@ -1341,6 +1341,7 @@ impl<'a> Search<'a> {
                 value: run.value,
                 columns: self.columns.get(&id).cloned().unwrap_or_default(),
                 refused,
+                choices: run.case_choices,
             };
             // A run that refuses carries no edit back: the node keeps its
             // baseline payload, and the replay alone decides it.

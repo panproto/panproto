@@ -925,6 +925,15 @@ fn table_domain_in_graph(
                 found,
             }
         }
+        PutDomainError::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => PutDomainError::CaseBranchSwitched {
+            elem: table_ref_in_graph(elem, pair_ids)?,
+            inverted,
+            selected,
+        },
     })
 }
 

@@ -217,6 +217,17 @@ pub enum PutDomainError {
         /// The node's restored anchor.
         found: Name,
     },
+    /// Put pulled the element back through one branch of a case and the
+    /// restored source selects another, on which get does not show the view;
+    /// the branches of the first case at which the runs differ.
+    CaseBranchSwitched {
+        /// The element.
+        elem: ViewRef,
+        /// The branch put pulled the element back through.
+        inverted: Option<usize>,
+        /// The branch get selects on the restored source.
+        selected: Option<usize>,
+    },
 }
 
 /// The clause on restored residue: each dropped edge of `complement` that the
@@ -275,6 +286,7 @@ impl PutDomainError {
             Self::SurvivalPredicateRefused { elem, .. } => (11, Some(elem.clone())),
             Self::KeyRefused { .. } => (12, None),
             Self::ResidueEndpointMoved { elem, .. } => (13, Some(elem.clone())),
+            Self::CaseBranchSwitched { elem, .. } => (14, Some(elem.clone())),
         }
     }
 

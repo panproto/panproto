@@ -1269,6 +1269,7 @@ const fn domain_name(error: &PutDomainError) -> &'static str {
         PutDomainError::SurvivalPredicateRefused { .. } => "SurvivalPredicateRefused",
         PutDomainError::KeyRefused { .. } => "KeyRefused",
         PutDomainError::ResidueEndpointMoved { .. } => "ResidueEndpointMoved",
+        PutDomainError::CaseBranchSwitched { .. } => "CaseBranchSwitched",
     }
 }
 
@@ -1329,12 +1330,17 @@ fn put_domain_vocabulary_is_exactly_fourteen_variants() {
             reason: panproto_reference::keys::KeyingError::NoCanonicalBytes,
         },
         PutDomainError::ResidueEndpointMoved {
-            elem: row,
+            elem: row.clone(),
             edge: Box::new(SEdge::new("a", "b", "fk", Some("b"))),
             found: "c".to_owned(),
         },
+        PutDomainError::CaseBranchSwitched {
+            elem: row,
+            inverted: Some(0),
+            selected: None,
+        },
     ];
-    assert_eq!(variants.len(), 14);
+    assert_eq!(variants.len(), 15);
     assert_eq!(
         variants.iter().map(domain_name).collect::<Vec<_>>(),
         [
@@ -1352,6 +1358,7 @@ fn put_domain_vocabulary_is_exactly_fourteen_variants() {
             "SurvivalPredicateRefused",
             "KeyRefused",
             "ResidueEndpointMoved",
+            "CaseBranchSwitched",
         ]
     );
     assert_eq!(
@@ -1359,7 +1366,7 @@ fn put_domain_vocabulary_is_exactly_fourteen_variants() {
             .iter()
             .map(|variant| variant.order_key().0)
             .collect::<Vec<_>>(),
-        (0..14).collect::<Vec<_>>()
+        (0..15).collect::<Vec<_>>()
     );
 }
 

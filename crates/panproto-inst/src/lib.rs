@@ -231,10 +231,10 @@ pub use value::{FidelityReason, ValueFidelityError, ValueSite};
 pub use value::{FieldPresence, Value};
 pub use view_ref::{IdFloor, RowId, SynthIndex, SynthKey, ViewRef};
 pub use wtype::{
-    CaseBranch, CompiledMigration, FanResolver, FanShape, FieldFootprint, FieldTransform,
+    CaseBranch, CaseChoice, CompiledMigration, FanResolver, FanShape, FieldFootprint, FieldTransform,
     HyperResolverEntry, HyperResolverTable, ReadsById, TermAssignment, TermBranch, TermScope,
     TransformContext, WInstance, ancestor_contraction, anchor_surviving,
-    apply_field_transforms_traced, apply_term_assignments_to_row, build_env_from_extra_fields,
+    apply_field_transforms_chosen, apply_field_transforms_traced, apply_term_assignments_to_row, build_env_from_extra_fields,
     build_env_with_children, canonical_label_shape, collect_child_values,
     collect_scalar_child_values, expr_literal_to_value, extend_env_from_extra_fields,
     node_to_value, reads_the_instance, reconstruct_fans, referenced_names, resolve_edge,

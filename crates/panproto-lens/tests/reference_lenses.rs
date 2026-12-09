@@ -728,6 +728,14 @@ fn put_domain_reason(error: &PutDomainError) -> String {
             edge.kind,
             edge.name.as_deref()
         ),
+        PutDomainError::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => format!(
+            "CaseBranchSwitched {} {inverted:?} {selected:?}",
+            view_ref(elem)
+        ),
         PutDomainError::PlanCompilation { detail } => {
             format!("PlanCompilation {detail}")
         }
@@ -830,6 +838,14 @@ fn ref_put_domain_reason_with(
             edge.tgt,
             edge.kind,
             edge.name.as_deref()
+        ),
+        R::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => format!(
+            "CaseBranchSwitched {} {inverted:?} {selected:?}",
+            elem_reason(elem)
         ),
     }
 }
@@ -11854,7 +11870,7 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             Some(8),
             true,
         ),
-        ("baseline default disappears", 0, None, 1, Some(0), false),
+        ("default left by a discriminator edit", 0, None, 1, Some(0), true),
         ("replay default appears", 1, None, 0, None, false),
     ];
     let mut accepted = [0_usize; 3];
@@ -11916,10 +11932,10 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             refused[1] += 1;
         }
     }
-    assert_eq!(accepted, [3, 3, 3]);
-    assert_eq!(refused, [2, 2]);
+    assert_eq!(accepted, [4, 4, 4]);
+    assert_eq!(refused, [1, 1]);
     println!(
-        "conditional default edits: graph=5, tree=5, table=3, accepted=9, refused=4, total=13"
+        "conditional default edits: graph=5, tree=5, table=4, accepted=12, refused=2, total=14"
     );
 }
 
@@ -12096,7 +12112,9 @@ fn declared_transform_conditional_absent_cells_agree_at_table_get() {
 
 /// Fixed independent layer for Drop(hidden); Case(g=0, Default(f,0)).
 /// Its baseline and replay inspect actual default insertion, not the set
-/// of fields named by either syntactic branch.
+/// of fields named by either syntactic branch. The case's predicate reads
+/// `g` alone, which no operation writes, so the baseline takes `g` from the
+/// view and selects the branch the view shows.
 struct ConditionalDefaultWithResidue;
 
 impl ConditionalDefaultWithResidue {
@@ -12109,9 +12127,10 @@ impl ValueLayer for ConditionalDefaultWithResidue {
     fn canonical_semantics(&self) -> ValueLayerSemantics {
         ValueLayerSemantics {
             domain: "panproto-reference/conditional-default-with-residue",
-            version: 1,
-            canonical_payload: b"a:drop(hidden);if(g=0):default(f,0);baseline-pullback-replay"
-                .to_vec(),
+            version: 2,
+            canonical_payload:
+                b"a:drop(hidden);if(g=0):default(f,0);baseline-g-from-view-pullback-replay"
+                    .to_vec(),
         }
     }
 
@@ -12143,8 +12162,12 @@ impl ValueLayer for ConditionalDefaultWithResidue {
         if view.anchor != "a" {
             return RefRestored::admitted(view.fields.clone(), view.value.clone());
         }
-        let baseline = original_fields.unwrap_or(&view.fields);
-        let baseline_writes_f = Self::inserts_default(baseline);
+        let mut baseline = original_fields.unwrap_or(&view.fields).clone();
+        match view.fields.get("g") {
+            Some(g) => baseline.insert("g".to_owned(), g.clone()),
+            None => baseline.remove("g"),
+        };
+        let baseline_writes_f = Self::inserts_default(&baseline);
         let mut restored = view.fields.clone();
         match baseline.get("hidden") {
             Some(hidden) => restored.insert("hidden".to_owned(), hidden.clone()),

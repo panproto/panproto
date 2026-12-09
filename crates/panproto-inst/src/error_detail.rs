@@ -243,6 +243,43 @@ pub enum PutDomainError {
         /// The source anchor of the view node.
         found: Name,
     },
+    /// Put pulled the view element back through one branch of a case, and
+    /// the restored source selects another, on which get does not show the
+    /// view. The branch put inverted is the one the view shows when the
+    /// case's predicates read only fields the program leaves as they are,
+    /// and the one get selected on the recorded source otherwise.
+    ///
+    /// The branches are those of the first case at which the two runs
+    /// differ, `None` standing for no branch.
+    ///
+    /// ```
+    /// use panproto_inst::{PutDomainError, ViewRef};
+    ///
+    /// let e = PutDomainError::CaseBranchSwitched {
+    ///     elem: ViewRef::Node(2),
+    ///     inverted: Some(0),
+    ///     selected: None,
+    /// };
+    /// let json = serde_json::to_string(&e).unwrap();
+    /// assert_eq!(
+    ///     json,
+    ///     r#"{"case_branch_switched":{"elem":{"node":2},"inverted":0,"selected":null}}"#,
+    /// );
+    /// assert_eq!(serde_json::from_str::<PutDomainError>(&json).unwrap(), e);
+    /// assert_eq!(e.variant_index(), 15);
+    /// ```
+    #[error(
+        "view element {elem:?} was put back through case branch {inverted:?}, but the restored \
+         source selects branch {selected:?}"
+    )]
+    CaseBranchSwitched {
+        /// The element.
+        elem: ViewRef,
+        /// The branch put pulled the element back through.
+        inverted: Option<usize>,
+        /// The branch get selects on the restored source.
+        selected: Option<usize>,
+    },
 }
 
 /// Why the keying kernel refuses a declared key: the serializable form of
@@ -366,6 +403,7 @@ impl PutDomainError {
             Self::PlanCompilation { .. } => 12,
             Self::KeyRefused { .. } => 13,
             Self::ResidueEndpointMoved { .. } => 14,
+            Self::CaseBranchSwitched { .. } => 15,
         }
     }
 
@@ -421,7 +459,8 @@ impl PutDomainError {
             | Self::TransformNotInvertible { elem, .. }
             | Self::MissingRequiredCell { elem, .. }
             | Self::SurvivalPredicateRefused { elem, .. }
-            | Self::ResidueEndpointMoved { elem, .. } => Some(elem.clone()),
+            | Self::ResidueEndpointMoved { elem, .. }
+            | Self::CaseBranchSwitched { elem, .. } => Some(elem.clone()),
             Self::DuplicateKey { elems, .. } => elems.iter().min().cloned(),
             Self::MalformedFan { node, .. } => Some(ViewRef::Node(*node)),
             Self::KeyRefused { .. } | Self::PlanCompilation { .. } => None,

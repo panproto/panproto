@@ -2227,7 +2227,7 @@ fn replay_violations(
         if run.error.is_some() {
             continue;
         }
-        found.extend(replay_disagreements(
+        let disagreements = replay_disagreements(
             id,
             below.get(&id).map_or(&[], Vec::as_slice),
             shown,
@@ -2241,6 +2241,17 @@ fn replay_violations(
                 ..TransformTrace::default()
             },
             replay.on_children.get(&id).unwrap_or(&none),
+        );
+        let inverted = if baseline.refused {
+            &[][..]
+        } else {
+            baseline.choices.as_slice()
+        };
+        found.extend(branch_switch_or(
+            ViewRef::Node(id),
+            inverted,
+            &run.case_choices,
+            disagreements,
         ));
     }
     found
@@ -2938,11 +2949,17 @@ pub(crate) struct TransformTrace {
     /// carries no edit back: the node keeps its baseline payload, and the
     /// replay alone decides it.
     pub(crate) refused: bool,
+    /// The branch each case of the run selected, in evaluation order.
+    pub(crate) choices: Vec<panproto_inst::CaseChoice>,
 }
 
 /// Inputs newly supplied by the edited view can seed a baseline when no
 /// operation in the current program can write or erase them. Existing
-/// snapshot inputs retain their baseline values until the pullback step.
+/// snapshot inputs retain their baseline values until the pullback step,
+/// except the program's case discriminators
+/// ([`FieldTransform::case_discriminators`](panproto_inst::FieldTransform::case_discriminators)):
+/// those take the view's presence and value, so the baseline run selects the
+/// branch the view shows and the pullback runs that branch's inverses.
 pub(crate) fn seed_new_baseline_inputs(
     node: &mut Node,
     shown: &Node,
@@ -2955,6 +2972,40 @@ pub(crate) fn seed_new_baseline_inputs(
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
         }
+    }
+    for key in panproto_inst::FieldTransform::case_discriminators(transforms) {
+        match shown.extra_fields.get(&key) {
+            Some(value) => {
+                node.extra_fields.insert(key, value.clone());
+            }
+            None => {
+                node.extra_fields.remove(&key);
+            }
+        }
+    }
+}
+
+/// The violations `found` of view element `elem`, whose replay disagrees
+/// with the view, or [`PutDomainError::CaseBranchSwitched`] in their place
+/// when the replay selected another branch than the baseline run that put
+/// pulled the element back through: `inverted` and `selected` are the two
+/// runs' case choices, compared where both evaluated a case.
+pub(crate) fn branch_switch_or(
+    elem: ViewRef,
+    inverted: &[panproto_inst::CaseChoice],
+    selected: &[panproto_inst::CaseChoice],
+    found: Vec<PutDomainError>,
+) -> Vec<PutDomainError> {
+    if found.is_empty() {
+        return found;
+    }
+    match inverted.iter().zip(selected).find(|(put, get)| put != get) {
+        Some((&inverted, &selected)) => vec![PutDomainError::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        }],
+        None => found,
     }
 }
 
@@ -3778,29 +3829,7 @@ pub(crate) fn transforms_node_value(transform: &panproto_inst::FieldTransform) -
 /// rewritten key, including inside a `Case` branch or under a path), drops
 /// it, or leaves it outside a `KeepFields` retain set.
 fn untouched_by(transforms: &[panproto_inst::FieldTransform]) -> impl Fn(&str) -> bool + '_ {
-    use panproto_inst::FieldTransform;
-
-    fn touches(transform: &FieldTransform, key: &str) -> bool {
-        match transform {
-            FieldTransform::RenameField { old_key, new_key } => old_key == key || new_key == key,
-            FieldTransform::ApplyExpr { key: k, .. } if k == "__value__" => false,
-            FieldTransform::DropField { key: k }
-            | FieldTransform::AddField { key: k, .. }
-            | FieldTransform::ApplyExpr { key: k, .. }
-            | FieldTransform::ComputeField { target_key: k, .. }
-            | FieldTransform::MapReferences { field: k, .. } => k == key,
-            FieldTransform::KeepFields { keys } => !keys.iter().any(|k| k == key),
-            FieldTransform::PathTransform { path, inner } => path
-                .first()
-                .map_or_else(|| touches(inner, key), |first| first == key),
-            FieldTransform::Case { branches } => branches
-                .iter()
-                .flat_map(|branch| branch.transforms.iter())
-                .any(|t| touches(t, key)),
-        }
-    }
-
-    move |key| !transforms.iter().any(|t| touches(t, key))
+    move |key| !transforms.iter().any(|t| t.touches(key))
 }
 
 /// Apply inverse field transforms to a node, undoing the forward coercion.

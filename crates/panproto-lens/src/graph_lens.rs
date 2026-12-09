@@ -1284,18 +1284,18 @@ fn graph_transform_trace(
     };
     let mut node = node.clone();
     let transforms = lens.compiled.value_transforms(&node.anchor);
-    let operations = if node.shape != panproto_inst::NodeShape::HyperEdge && !transforms.is_empty()
-    {
-        let ctx = panproto_inst::TransformContext::for_graph(
-            Some(&lens.src_schema),
-            source,
-            id,
-            &transforms,
-        );
-        panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?
-    } else {
-        Vec::new()
-    };
+    let (operations, choices) =
+        if node.shape != panproto_inst::NodeShape::HyperEdge && !transforms.is_empty() {
+            let ctx = panproto_inst::TransformContext::for_graph(
+                Some(&lens.src_schema),
+                source,
+                id,
+                &transforms,
+            );
+            panproto_inst::apply_field_transforms_chosen(&mut node, &transforms, &ctx)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let columns = source
         .out_edges(id)
         .iter()
@@ -1313,6 +1313,7 @@ fn graph_transform_trace(
         value: node.value,
         columns,
         refused: false,
+        choices,
     })
 }
 
@@ -1910,13 +1911,19 @@ fn replay_violations(
                 Some((&edge.edge, view.node(edge.tgt)?))
             })
             .collect();
-        found.extend(crate::asymmetric::replay_disagreements(
+        let disagreements = crate::asymmetric::replay_disagreements(
             id,
             &children,
             shown,
             baseline.as_ref().map(|trace| trace.operations.as_slice()),
             &replay,
             &BTreeMap::new(),
+        );
+        found.extend(crate::asymmetric::branch_switch_or(
+            ViewRef::Node(id),
+            baseline.as_ref().map_or(&[][..], |trace| trace.choices.as_slice()),
+            &replay.choices,
+            disagreements,
         ));
     }
     found
