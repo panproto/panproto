@@ -22,7 +22,7 @@ The **Single-Step Basis** of a view is the finite set of one-step edits a law ch
 
 Every finite claim below is checked by an exhaustive differential test over a stated scope and by a property-based test that perturbs its operational families. For small fixed boundary families, the property test traverses every case that the shared scope assigns to it. Such a test reports that no counterexample was found through its printed bound; it does not prove the law, which the proof does.
 
-The twenty-eight laws proceed in six groups: L1–L4 fix lens identity, graph complements, graph operations and the graph put domain; L5–L12 extend these results to trees, tables, complement merging and the five law gates; L13–L16 establish the lens path category and fusion; L17–L18 state the graph/tree and graph/table commuting squares; L19–L27 cover protolens instantiation and application, the elementary protolens kinds, fused chains, scoped protolenses, sequential composites, sort coercions, sort merges and the value-level steps; and L28 states what removing a field does.
+The twenty-nine laws proceed in seven groups: L1–L4 fix lens identity, graph complements, graph operations and the graph put domain; L5–L12 extend these results to trees, tables, complement merging and the five law gates; L13–L16 establish the lens path category and fusion; L17–L18 state the graph/tree and graph/table commuting squares; L19–L27 cover protolens instantiation and application, the elementary protolens kinds, fused chains, scoped protolenses, sequential composites, sort coercions, sort merges and the value-level steps; L28 states what removing a field does; and L29 states how a case step puts a view back.
 
 ## One lens value drives every shape {#L-lenses-1}
 
@@ -1377,3 +1377,52 @@ A structural migration, its get on graphs and the words kept, realized and regio
 - File: `crates/panproto-lens/src/diff_to_protolens.rs`
 - File: `crates/panproto-lens/src/auto_lens.rs`
 - File: `crates/panproto-lens/src/asymmetric.rs`
+
+## A case step puts a view back through the branch the view shows {#L-lenses-29}
+
+### Statement
+
+The lens DSL compiles a `case` step to one case transform at the body vertex: ordered branches, each a predicate and the value-level steps of [L-lenses-27](#L-lenses-27) it runs, and an `otherwise` list compiled as a last branch whose predicate is `true`. At every node of the vertex, get evaluates the predicates in order on the node's full fiber (its own fields and the values of its schema children), runs the steps of the first branch whose predicate is `true` and leaves a node no predicate selects as it is; a predicate that is `false` or not a boolean passes to the next branch, and one whose evaluation fails refuses get with `FieldTransformFailed` naming `<case branch i>`. Call the case *recognized* in the program of its vertex when its predicates read only fields of the node and no transform of that program writes, drops or renames a field they read.
+
+Put follows the baseline-and-pullback rule of [L-lenses-27](#L-lenses-27), with one change to the baseline and one to the replay check:
+
+1. *Recognition.* For a recognized case, the fields its predicates read take their presence and value from the view in the baseline, so the baseline run selects the branch the view shows; for any other case the baseline is the recorded source, and the run selects the branch get selected.
+2. *Pullback.* An edited output is taken back through the inverses of the steps of the branch the baseline run selected, the latest first.
+3. *Switch.* When the replay of the restored source selects another branch than the baseline run and does not show the view, put refuses the node with `CaseBranchSwitched`, naming the branch it inverted and the branch the replay selects, in place of the node's field refusals. A replay that selects another branch and shows the view is accepted.
+
+GetPut holds on every source whose get succeeds, and PutGet on every view in $D(c)$. A view that edits a recognized discriminator moves the node to the branch the view shows, and put accepts every edit that branch's inverses reach; the coercion class of a recognized case is thus the composite of its branches' classes, that of a case whose branches are all the identity is `Iso`, and that of any other case is `Opaque`.
+
+The carrier runs five case steps at the vertex `p` of the two schemas of [L-lenses-27](#L-lenses-27), over its sources and views: branches on `d = 0` and `d = 1` rewriting `n` by successor and by predecessor, each with the other as inverse; a branch on `n = 0` rewriting `n` by successor before an unconditional branch rewriting it by predecessor; a branch on `d = 0` rewriting `n` twice by successor before an unconditional branch rewriting it by successor with no inverse; a branch on `n = 0` computing `d` as the successor of `n` with no inverse; and a branch on `d = 0` computing `d` with predecessor as its inverse. The first, third and fourth are recognized; the second and fifth read a field one of their branches writes. These give 910 applications and 37,008 puts.
+
+### Outside the domain
+
+A branch that computes `d` at the schema without `d` is refused at instantiation with `UndeclaredTransformField`: two of the carrier's ten pairs. A source with a node whose first evaluated predicate reads an absent field, or whose selected branch computes from an absent field, is refused by get: 396 sources of the carrier. A view outside the put domain is refused with `CaseBranchSwitched` at a node whose replay selects another branch and differs from the view, with `DerivedCellEdited` or `TransformNotInvertible` at a node whose replay selects the same branch and does not reproduce a written field, or with the first other violation of [L-lenses-4](#L-lenses-4).
+
+### Definitions used
+
+The value layer, the baseline-and-pullback rule and the value-level steps are those of [L-lenses-4](#L-lenses-4) and [L-lenses-27](#L-lenses-27). The reference's `CaseProgram` takes each branch as a guard, the fields it reads and a `FieldProgram`, its guards and maps written as functions on the reference's values and not evaluated by the expression language; the expression evaluator is the trusted boundary for an arbitrary predicate, as in [L-lenses-27](#L-lenses-27). Recognition in production reads a predicate's footprint, which refuses to name fields for a predicate that reads other elements or the instance; such a case is not recognized. A case under a path, at a child of the node, is `Opaque`.
+
+### Proof
+
+1. Production compiles the step to a `FieldTransform::Case` appended at the body vertex, as a compiled stage is instantiated; the reference's `CaseStepTerm::at` builds the same target and migration with a `CaseProgram`. The differential compares the targets, views, complements, puts and domain reports.
+2. GetPut: get records the source fields of every node it changes. On the unedited view a recognized case's discriminators equal the recorded ones, so in either case the baseline is the source's fields and selects the recorded branch; every output is unchanged, nothing is pulled back, and the replay reproduces the view.
+3. PutGet: on a view in the domain the replay either selects the baseline's branch and reproduces every written field by the refusal clause of [L-lenses-27](#L-lenses-27), or selects another branch and shows the view by the switch clause; every other field is the view's, so get of the restored source returns the view.
+4. Refusals: a node whose replay disagrees with the view has no restored source through the inverted branch whose get shows the view, so put refuses it rather than return a source whose view differs; reporting the switch in place of the field refusals names the cause, a branch the pullback did not invert.
+5. Class: for a recognized case every view determines the branch the baseline selects, and the pullback runs that branch's inverses, so put accepts what the branch's class admits and the case's class is the composite of its branches' classes; for an unrecognized case put inverts only the recorded branch and refuses a switch the replay does not reproduce, so no class finer than `Opaque` holds of every branch it may meet.
+6. The certificate's counts are derived without the generators. Each kind has 182 sources over the two schemas, so five kinds give 910 applications. A view node has 2 alternatives (unchanged or removed) and, for each of its two fields, the choices among absent, `0`, `1` and `2` other than the one it shows, three when it shows one of them and four when an arm wrote a value outside them; a view has twice the product of its nodes' alternatives. Summed over the sources whose get succeeds, the five kinds give 9,804, 9,412, 9,804, 4,706 and 3,282 puts, 37,008 in all. Get refuses the 48 sources per schema with a node lacking the first guard's field for each of the three kinds at both schemas and for the fourth at the schema with `d`, and the 60 sources with a node lacking `d` or holding `d = 0` without `n` for the fifth: $3 \cdot 96 + 48 + 60 = 396$. $\blacksquare$
+
+### Executable counterpart
+
+- Law ID: `lenses.case-step-instances`
+- Reference: `panproto_reference::lens::CaseProgram::output_fields`
+- Enumerator: `panproto_reference::enumerate::lenses::case_step_count_certificate; bound: kinds=5, schemas=2, source_states=182, get_cases=910, inapplicable=2, identifying=0, instantiated=8, get_refusals=396, put_cases=37008`
+- Exhaustive differential test: `case_steps_agree_with_the_reference_exhaustively; command: cargo nextest run --locked -p panproto-lens --test reference_lenses --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=case_steps_agree_with_the_reference_exhaustively)'`
+- Fixed differential test: `a_case_the_view_shows_puts_back_every_view_its_inverses_reach; command: cargo nextest run --locked -p panproto-lens --test case_transforms_round_trip --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=a_case_the_view_shows_puts_back_every_view_its_inverses_reach)'`
+- Fixed differential test: `the_first_branch_whose_predicate_holds_runs_and_no_match_passes_through; command: cargo nextest run --locked -p panproto-lens --test case_transforms_round_trip --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=the_first_branch_whose_predicate_holds_runs_and_no_match_passes_through)'`
+- Fixed differential test: `a_table_case_puts_a_discriminator_edit_back_through_the_branch_the_view_shows; command: cargo nextest run --locked -p panproto-lens --test table_lens_laws --cargo-profile ci-test --profile ci --no-tests=fail -E 'test(=a_table_case_puts_a_discriminator_edit_back_through_the_branch_the_view_shows)'`
+- File: `crates/panproto-inst/src/wtype.rs`
+- File: `crates/panproto-lens/src/asymmetric.rs`
+- File: `crates/panproto-lens/src/graph_lens.rs`
+- File: `crates/panproto-lens/src/table_lens.rs`
+- File: `crates/panproto-reference/src/pages/lenses/field_program.rs`
+- File: `crates/panproto-reference/src/enumerate/lenses.rs`

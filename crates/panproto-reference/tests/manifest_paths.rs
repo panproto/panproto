@@ -30,10 +30,10 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .values()
         .flat_map(|page| &page.laws)
         .collect();
-    assert_eq!(laws.len(), 281);
+    assert_eq!(laws.len(), 282);
     assert_eq!(
         laws.iter().map(|law| law.references.len()).sum::<usize>(),
-        511
+        512
     );
 
     let value_io_cst_presentation = manifest.pages["value-io"]
@@ -55,15 +55,15 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .flat_map(|law| &law.references)
         .cloned()
         .collect();
-    assert_eq!(lens_laws.len(), 28);
+    assert_eq!(lens_laws.len(), 29);
     assert_eq!(
         lens_laws
             .iter()
             .map(|law| law.references.len())
             .sum::<usize>(),
-        97,
+        98,
     );
-    assert_eq!(lens_paths.len(), 59);
+    assert_eq!(lens_paths.len(), 60);
 
     let expected: std::collections::BTreeSet<_> = manifest
         .pages
@@ -73,8 +73,8 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .cloned()
         .collect();
     let documented = documented_table_functions();
-    assert_eq!(expected.len(), 368);
-    assert_eq!(documented.len(), 368);
+    assert_eq!(expected.len(), 369);
+    assert_eq!(documented.len(), 369);
     assert_eq!(documented, expected);
 }
 
@@ -156,6 +156,10 @@ const LENSES_INCIDENCES: &[(&str, &[&str])] = &[
         "lenses.remove-field",
         &["panproto_reference::lens::tree_component_view"],
     ),
+    (
+        "lenses.case-step-instances",
+        &["panproto_reference::lens::CaseProgram::output_fields"],
+    ),
 ];
 
 #[test]
@@ -167,20 +171,20 @@ fn lenses_law_to_public_path_incidences_are_exact() {
         let law = page.laws.iter().find(|law| law.id == id).unwrap();
         assert_eq!(law.references, references, "unexpected references for {id}");
     }
-    assert_eq!(page.laws.len(), 28);
+    assert_eq!(page.laws.len(), 29);
     assert_eq!(
         page.laws
             .iter()
             .map(|law| law.references.len())
             .sum::<usize>(),
-        97,
+        98,
     );
     let unique_paths = page
         .laws
         .iter()
         .flat_map(|law| &law.references)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(unique_paths.len(), 59);
+    assert_eq!(unique_paths.len(), 60);
 }
 
 /// The validation page's laws and their reference paths, in manifest order.
@@ -528,8 +532,8 @@ fn block_named_tests_are_exactly_the_manifest_consumers() {
         }
     }
     assert_eq!(
-        strict_laws, 28,
-        "the lenses page registers twenty-eight laws"
+        strict_laws, 29,
+        "the lenses page registers twenty-nine laws"
     );
     assert!(
         strict_drift.is_empty(),

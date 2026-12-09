@@ -341,3 +341,218 @@ impl ValueLayer for FieldProgram {
         }
     }
 }
+
+/// The guard of a case arm: whether the arm is taken, given the fields of
+/// the node, `None` where the guard is undefined on them.
+pub type Guard = fn(&BTreeMap<String, Value>) -> Option<bool>;
+
+/// One arm of a [`CaseProgram`].
+#[derive(Clone, Debug)]
+pub struct CaseArm {
+    /// The fields the guard reads; the guard looks at no other.
+    pub reads: Vec<&'static str>,
+    /// The guard.
+    pub guard: Guard,
+    /// The field steps the arm runs.
+    pub steps: Vec<FieldStep>,
+}
+
+/// The value layer of one case step at a set of vertices: ordered arms,
+/// each a guard and a field program.
+#[derive(Clone, Debug)]
+pub struct CaseProgram {
+    /// Name of the program, recorded in the layer's canonical descriptor.
+    pub name: &'static str,
+    /// The vertices whose nodes the case runs on.
+    pub vertices: Vec<String>,
+    /// The arms, in order.
+    pub arms: Vec<CaseArm>,
+}
+
+impl CaseProgram {
+    /// Definition: The fields the case may write at each of its vertices,
+    /// arm by arm in step order.
+    ///
+    /// Book anchors: `L-lenses-29`.
+    #[must_use]
+    pub fn output_fields(&self) -> Vec<String> {
+        self.arms
+            .iter()
+            .flat_map(|arm| arm.steps.iter().map(|step| step.written().to_owned()))
+            .collect()
+    }
+
+    fn runs_at(&self, anchor: &str) -> bool {
+        !self.arms.is_empty() && self.vertices.iter().any(|vertex| vertex == anchor)
+    }
+
+    /// The field program of arm `arm`, none for no arm.
+    fn program(&self, arm: Option<usize>) -> FieldProgram {
+        FieldProgram {
+            name: self.name,
+            vertices: self.vertices.clone(),
+            steps: arm.map_or_else(Vec::new, |arm| self.arms[arm].steps.clone()),
+        }
+    }
+
+    /// The arm the case takes on `fields`: the first whose guard holds, or
+    /// none; the index of the first guard that is undefined refuses.
+    fn select(&self, fields: &BTreeMap<String, Value>) -> Result<Option<usize>, usize> {
+        for (index, arm) in self.arms.iter().enumerate() {
+            match (arm.guard)(fields) {
+                Some(true) => return Ok(Some(index)),
+                Some(false) => {}
+                None => return Err(index),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether some step of some arm writes `key`.
+    fn writes(&self, key: &str) -> bool {
+        self.arms
+            .iter()
+            .flat_map(|arm| &arm.steps)
+            .any(|step| step.written() == key)
+    }
+
+    /// Whether put reads the arm off the view: no step of any arm writes a
+    /// field a guard reads.
+    fn recognized(&self) -> bool {
+        self.arms
+            .iter()
+            .flat_map(|arm| &arm.reads)
+            .all(|read| !self.writes(read))
+    }
+
+    /// The baseline source fields of a view node: the recorded source fields
+    /// with every view field no step of any arm writes, the guards' fields
+    /// taken from the view when the case is recognized, or the view's
+    /// fields when get recorded none.
+    fn baseline(
+        &self,
+        shown: &BTreeMap<String, Value>,
+        recorded: Option<&BTreeMap<String, Value>>,
+    ) -> BTreeMap<String, Value> {
+        let Some(recorded) = recorded else {
+            return shown.clone();
+        };
+        let mut fields = recorded.clone();
+        for (key, value) in shown {
+            if !self.writes(key) {
+                fields.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        if self.recognized() {
+            for read in self.arms.iter().flat_map(|arm| &arm.reads) {
+                match shown.get(*read) {
+                    Some(value) => fields.insert((*read).to_owned(), value.clone()),
+                    None => fields.remove(*read),
+                };
+            }
+        }
+        fields
+    }
+}
+
+impl ValueLayer for CaseProgram {
+    fn canonical_semantics(&self) -> ValueLayerSemantics {
+        ValueLayerSemantics {
+            domain: "panproto-reference/case-program",
+            version: 1,
+            canonical_payload: self.name.as_bytes().to_vec(),
+        }
+    }
+
+    fn survives(&self, _: &Graph, _: &Node) -> Result<bool, PredicateRefusal> {
+        Ok(true)
+    }
+
+    /// Definition: Get runs, on the fields of a node at one of the case's
+    /// vertices, the steps of the first arm whose guard holds, and leaves a
+    /// node no guard selects as it is. A guard that is undefined refuses as
+    /// `<case branch i>`, and a step of the arm refuses as in a field
+    /// program.
+    ///
+    /// Book anchors: `L-lenses-29`.
+    fn transform(
+        &self,
+        _: &Graph,
+        node: &Node,
+    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), LayerRefusal> {
+        if !self.runs_at(&node.anchor) {
+            return Ok((node.fields.clone(), node.value.clone()));
+        }
+        let refusal = |detail: String| LayerRefusal {
+            kind: "field_transform_failed".to_owned(),
+            detail,
+        };
+        let arm = self
+            .select(&node.fields)
+            .map_err(|index| refusal(format!("<case branch {index}>")))?;
+        let run = self
+            .program(arm)
+            .run(&node.fields)
+            .map_err(|field| refusal(field.to_owned()))?;
+        Ok((run.fields, node.value.clone()))
+    }
+
+    /// Definition: Put restores a node's fields through the arm the
+    /// baseline selects.
+    ///
+    /// The baseline is the recorded source fields together with every view
+    /// field no step of any arm writes; when no step writes a field a guard
+    /// reads, the guards' fields take their presence and value from the
+    /// view, so the baseline selects the arm the view shows. The view is
+    /// pulled back through that arm's field program as a field program
+    /// pulls back, and the case is replayed on the result. A replay that
+    /// selects another arm and does not show the view is refused as a
+    /// branch switch, in place of the node's field refusals; otherwise the
+    /// refusals are the arm's replay refusals. A baseline the case refuses
+    /// is kept as it is, and a replay that refuses is left to the get of
+    /// the restored source.
+    ///
+    /// Book anchors: `L-lenses-29`.
+    fn restore(
+        &self,
+        view: &Node,
+        original_fields: Option<&BTreeMap<String, Value>>,
+        _: Option<&Option<Presence>>,
+    ) -> Restored {
+        if !self.runs_at(&view.anchor) {
+            return Restored::admitted(
+                original_fields
+                    .cloned()
+                    .unwrap_or_else(|| view.fields.clone()),
+                view.value.clone(),
+            );
+        }
+        let baseline = self.baseline(&view.fields, original_fields);
+        let Ok(inverted) = self.select(&baseline) else {
+            return Restored::admitted(baseline, view.value.clone());
+        };
+        let program = self.program(inverted);
+        let Ok(run) = program.run(&baseline) else {
+            return Restored::admitted(baseline, view.value.clone());
+        };
+        let restored = program.pull_back(&view.fields, baseline, &run);
+        let Ok(selected) = self.select(&restored) else {
+            return Restored::admitted(restored, view.value.clone());
+        };
+        let Ok(replay) = self.program(selected).run(&restored) else {
+            return Restored::admitted(restored, view.value.clone());
+        };
+        let refusals = if selected == inverted {
+            program.replay_refusals(&view.fields, &run, &replay)
+        } else if replay.fields == view.fields {
+            Vec::new()
+        } else {
+            vec![PutFieldRefusal::CaseBranchSwitched { inverted, selected }]
+        };
+        Restored {
+            refusals,
+            fields: restored,
+            value: view.value.clone(),
+        }
+    }
+}

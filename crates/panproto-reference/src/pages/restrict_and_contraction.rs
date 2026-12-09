@@ -1168,7 +1168,8 @@ pub mod restrict {
     }
 
     /// A refusal of the value layer at put: an edited coordinate that has no
-    /// inverse.
+    /// inverse, or a node put back through one branch of a case whose
+    /// restored source selects another.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum PutFieldRefusal {
         /// A field written by a transform without an inverse.
@@ -1181,14 +1182,27 @@ pub mod restrict {
             /// The field.
             field: String,
         },
+        /// The node was put back through branch `inverted` of a case and the
+        /// restored source selects branch `selected`, on which get does not
+        /// show the view; it stands for every disagreement of the node.
+        CaseBranchSwitched {
+            /// The branch put pulled the node back through.
+            inverted: Option<usize>,
+            /// The branch get selects on the restored source.
+            selected: Option<usize>,
+        },
     }
 
     impl PutFieldRefusal {
-        /// The refused coordinate.
+        /// The refused coordinate, `None` for a branch switch, which refuses
+        /// the node.
         #[must_use]
-        pub fn field(&self) -> &str {
+        pub fn field(&self) -> Option<&str> {
             match self {
-                Self::TransformNotInvertible { field } | Self::DerivedCellEdited { field } => field,
+                Self::TransformNotInvertible { field } | Self::DerivedCellEdited { field } => {
+                    Some(field)
+                }
+                Self::CaseBranchSwitched { .. } => None,
             }
         }
     }
