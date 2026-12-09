@@ -7480,6 +7480,91 @@
         }
       ]
     },
+    "node-link-json": {
+      "reference_files": [
+        "crates/panproto-reference/src/pages/node_link_json.rs",
+        "crates/panproto-reference/src/enumerate/node_link_json.rs"
+      ],
+      "laws": [
+        {
+          "id": "node-link-json.reading",
+          "anchor": "L-node-link-json-1",
+          "references": [
+            "panproto_reference::pages::node_link_json::read"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "node_link_documents_read_as_the_reference_on_every_bounded_document"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "randomized_floats_and_strings_write_and_read_as_the_reference"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "node_link_refusals_follow_the_order_the_page_states"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "the_node_link_scopes_have_their_closed_form_counts"
+            }
+          ]
+        },
+        {
+          "id": "node-link-json.canonical-writing",
+          "anchor": "L-node-link-json-2",
+          "references": [
+            "panproto_reference::pages::node_link_json::canonical_text",
+            "panproto_reference::pages::node_link_json::write"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "canonical_node_link_text_matches_the_reference_on_every_bounded_graph"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "node_link_floats_and_strings_print_by_the_page_rule"
+            }
+          ]
+        },
+        {
+          "id": "node-link-json.round-trip",
+          "anchor": "L-node-link-json-3",
+          "references": [
+            "panproto_reference::pages::node_link_json::read",
+            "panproto_reference::pages::node_link_json::canonical_text"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "node_link_graphs_read_back_as_written_on_every_bounded_graph"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "canonical_node_link_text_reads_back_as_its_graph_on_every_bounded_graph"
+            }
+          ]
+        }
+      ]
+    },
     "migration-search": {
       "laws": [
         {

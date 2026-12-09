@@ -68,6 +68,7 @@ const DECLARED: &[(&str, InstanceShapeKind, InstanceShapeKind)] = &[
     ("naf", Tree, Graph),
     ("neo4j", Tree, Graph),
     ("nif", Tree, Graph),
+    ("nodelink", Graph, Graph),
     ("ntriples", Graph, Graph),
     ("odf", Tree, Graph),
     ("openapi", Tree, Tree),

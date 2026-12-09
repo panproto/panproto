@@ -243,6 +243,7 @@ fn a_protocol_without_schema_documents_is_refused_by_both_dispatches() {
             "edgelist-csv",
             "edgelist-tsv",
             "jsonld",
+            "nodelink",
             "ntriples",
             "toml",
             "tsv",

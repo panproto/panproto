@@ -1,4 +1,4 @@
-//! The generic text formats: YAML, TOML, CSV and TSV.
+//! The generic text formats: YAML, TOML, CSV, TSV and node-link JSON.
 //!
 //! These protocols name no application. Their files carry structured data
 //! and no schema of their own, so each reads no schema documents
@@ -9,6 +9,8 @@
 
 /// The CSV protocol.
 pub mod csv;
+/// The node-link JSON protocol.
+pub mod nodelink;
 /// The TOML protocol.
 pub mod toml;
 /// The TSV protocol.

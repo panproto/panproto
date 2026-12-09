@@ -15,6 +15,7 @@ pub mod lens_dsl;
 pub mod lenses;
 mod lexical_formats;
 pub mod migration_search;
+pub mod node_link_json;
 pub mod openapi;
 pub mod postgresql_data;
 pub mod postgresql_ddl;

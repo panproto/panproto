@@ -240,6 +240,16 @@ pub enum ParseInstanceError {
         error: crate::edgelist::EdgeListReadError,
     },
 
+    /// A node-link JSON document the protocol's reader refuses after
+    /// reading it as JSON.
+    #[error("protocol '{protocol}' refuses the node-link document: {error}")]
+    NodeLink {
+        /// The protocol name.
+        protocol: String,
+        /// The refusal.
+        error: crate::nodelink::NodeLinkReadError,
+    },
+
     /// A binary BSON document the decoder refuses, with the byte offset at
     /// fault.
     #[error("protocol '{protocol}' refuses the BSON document at {error}")]
@@ -336,6 +346,16 @@ pub enum EmitInstanceError {
         protocol: String,
         /// The refusal.
         error: crate::edgelist::EdgeListWriteError,
+    },
+
+    /// A graph the node-link writer refuses because it is not a graph of
+    /// the schema.
+    #[error("protocol '{protocol}' cannot write the graph: {error}")]
+    NodeLink {
+        /// The protocol name.
+        protocol: String,
+        /// The refusal.
+        error: crate::nodelink::NodeLinkSchemaFault,
     },
 
     /// An instance the BSON tree encoding refuses, with the node at fault.

@@ -4,11 +4,11 @@ The text formats carry most configuration and tabular data, and each one fixes, 
 
 | Format | Standard read | Syntax read as | Data read as |
 |---|---|---|---|
-| YAML | YAML 1.2.2, one document, core schema | tree | graph |
+| YAML | YAML 1.2.2, one document, core schema | tree | tree |
 | TOML | TOML 1.0.0 | tree | tree |
 | CSV | RFC 4180, with a header record | table | table |
 | TSV | IANA `text/tab-separated-values`, with a header record | table | table |
-| Node-link JSON | the node-link form of [`GInstance`](https://docs.rs/panproto-inst/latest/panproto_inst/ginstance/struct.GInstance.html) | graph | graph |
+| Node-link JSON | RFC 8259 JSON in the node-link vocabulary of [`GInstance`](https://docs.rs/panproto-inst/latest/panproto_inst/ginstance/struct.GInstance.html), stated with its laws on the [Node-link JSON](node-link-json.md) page | graph | graph |
 
 The shapes in the table are the ones each protocol declares in `panproto_protocols::semantics`; a YAML document is read as a tree and stays one, since the route refuses an alias, the one construct that would make it a graph, with [`ParseInstanceError::UnsupportedFeature`](https://docs.rs/panproto-io/latest/panproto_io/error/enum.ParseInstanceError.html) naming `YAML alias` and its byte offset. The CSV and TSV dialects are stated in full in the documentation of [`UnifiedCodec`](https://docs.rs/panproto-io/latest/panproto_io/unified_codec/struct.UnifiedCodec.html).
 
