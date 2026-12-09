@@ -13,10 +13,13 @@
 //!
 //! - contexts: an inline `@context` object, an array of them and `null`,
 //!   wherever a node object holds one; `@base`, `@vocab`, `@language`,
-//!   `@version` (which must be `1.1`); term definitions as a string, `null`
-//!   or a map with `@id`, `@reverse`, `@type` (an IRI, `@id`, `@vocab` or
-//!   `@none`), `@container` (`@list` or `@set`), `@language` and `@prefix`;
-//!   compact IRIs, keyword aliases and the `@type` term's `@set` container;
+//!   `@version` (which must be `1.1`), `@propagate` and `@protected`; term
+//!   definitions as a string, `null` or a map with `@id`, `@reverse`,
+//!   `@type` (an IRI, `@id`, `@vocab` or `@none`), `@container` (`@list` or
+//!   `@set`), `@context` (a property-scoped context, or a type-scoped one
+//!   for a term used as a type), `@language`, `@prefix` and `@protected`;
+//!   compact IRIs, keyword aliases and the `@type` term's `@set` container
+//!   and protection;
 //! - node objects with `@id`, `@type`, properties, `@reverse` and a
 //!   document's top-level `@graph`; value objects with `@value`, `@type`
 //!   and `@language`; `@list` (lists of lists included) and `@set`;
@@ -110,8 +113,14 @@ pub enum JsonLdErrorCode {
     InvalidReverseValue,
     /// `invalid @version value`.
     InvalidVersionValue,
+    /// `invalid @propagate value`.
+    InvalidPropagateValue,
+    /// `invalid @protected value`.
+    InvalidProtectedValue,
     /// `invalid base IRI`.
     InvalidBaseIri,
+    /// `invalid context nullification`.
+    InvalidContextNullification,
     /// `invalid container mapping`.
     InvalidContainerMapping,
     /// `invalid default language`.
@@ -134,6 +143,8 @@ pub enum JsonLdErrorCode {
     InvalidReversePropertyMap,
     /// `invalid reverse property value`.
     InvalidReversePropertyValue,
+    /// `invalid scoped context`.
+    InvalidScopedContext,
     /// `invalid set or list object`.
     InvalidSetOrListObject,
     /// `invalid term definition`.
@@ -152,6 +163,8 @@ pub enum JsonLdErrorCode {
     InvalidVocabMapping,
     /// `keyword redefinition`.
     KeywordRedefinition,
+    /// `protected term redefinition`.
+    ProtectedTermRedefinition,
 }
 
 impl JsonLdErrorCode {
@@ -165,7 +178,10 @@ impl JsonLdErrorCode {
             Self::InvalidPrefixValue => "invalid @prefix value",
             Self::InvalidReverseValue => "invalid @reverse value",
             Self::InvalidVersionValue => "invalid @version value",
+            Self::InvalidPropagateValue => "invalid @propagate value",
+            Self::InvalidProtectedValue => "invalid @protected value",
             Self::InvalidBaseIri => "invalid base IRI",
+            Self::InvalidContextNullification => "invalid context nullification",
             Self::InvalidContainerMapping => "invalid container mapping",
             Self::InvalidDefaultLanguage => "invalid default language",
             Self::InvalidIriMapping => "invalid IRI mapping",
@@ -177,6 +193,7 @@ impl JsonLdErrorCode {
             Self::InvalidReverseProperty => "invalid reverse property",
             Self::InvalidReversePropertyMap => "invalid reverse property map",
             Self::InvalidReversePropertyValue => "invalid reverse property value",
+            Self::InvalidScopedContext => "invalid scoped context",
             Self::InvalidSetOrListObject => "invalid set or list object",
             Self::InvalidTermDefinition => "invalid term definition",
             Self::InvalidTypeMapping => "invalid type mapping",
@@ -186,6 +203,7 @@ impl JsonLdErrorCode {
             Self::InvalidValueObjectValue => "invalid value object value",
             Self::InvalidVocabMapping => "invalid vocab mapping",
             Self::KeywordRedefinition => "keyword redefinition",
+            Self::ProtectedTermRedefinition => "protected term redefinition",
         }
     }
 }

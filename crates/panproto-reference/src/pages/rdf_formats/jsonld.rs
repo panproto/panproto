@@ -229,13 +229,56 @@ struct Def {
     iri: Option<String>,
     reverse: bool,
     ty: Option<String>,
-    list: bool,
+    container: Holder,
     language: LanguageMapping,
     prefix: bool,
+    /// The protected flag (API Sec 4.1.1).
+    protected: bool,
+    /// The term's local context and its pointer.
+    context: Option<(Value, String)>,
+}
+
+/// Whether two JSON values are equal, object members in any order.
+fn json_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && json_equal(v, v2)))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| json_equal(v, w))
+        }
+        _ => a == b,
+    }
+}
+
+/// API Sec 4.2.2 step 27.1: `a` is `b` but for the protected flag.
+fn same_but_protected(a: &Def, b: &Def) -> bool {
+    a.iri == b.iri
+        && a.reverse == b.reverse
+        && a.ty == b.ty
+        && a.container == b.container
+        && a.language == b.language
+        && a.prefix == b.prefix
+        && match (&a.context, &b.context) {
+            (None, None) => true,
+            (Some((x, _)), Some((y, _))) => json_equal(x, y),
+            _ => false,
+        }
+}
+
+/// A term definition's container mapping within the subset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Holder {
+    #[default]
+    Unset,
+    List,
+    Set,
 }
 
 /// A term definition's language mapping (JSON-LD 1.1 API Sec 4.2.2 step 22).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum LanguageMapping {
     /// The definition sets none, so the context's default language applies.
     #[default]
@@ -253,13 +296,19 @@ struct Ctx {
     vocab: Option<String>,
     language: Option<String>,
     defs: BTreeMap<String, Def>,
+    /// The previous context of API Sec 4.1.1, restored on entering a node
+    /// object when this context does not propagate.
+    previous: Option<Box<Self>>,
 }
 
-/// One context definition while its terms are defined.
+/// One context definition while its terms are defined, with the `protected`
+/// and `override protected` arguments of Create Term Definition.
 struct Local<'v> {
     entries: &'v [(String, Value)],
     pointer: String,
     defined: BTreeMap<String, bool>,
+    protected: bool,
+    override_protected: bool,
 }
 
 impl<'v> Local<'v> {
@@ -353,34 +402,58 @@ fn define(ctx: &mut Ctx, local: &mut Local<'_>, term: &str) -> R<()> {
         return Err(err("invalid term definition", &here));
     }
     local.defined.insert(term.to_owned(), false);
-    if term == "@type" {
+    // Step 6: the previous definition is removed before the new one is
+    // made; a keyword-form term returns before it (step 5).
+    let mut previous = None;
+    let made = if term == "@type" {
+        previous = ctx.defs.remove(term);
+        // Step 4: only `@container: @set` and `@protected`.
         let Value::Object(entries) = value else {
             return Err(err("keyword redefinition", &here));
         };
-        if entries.iter().any(|(k, _)| k == "@protected") {
-            return Err(unsupported("@protected", &below(&here, "@protected")));
-        }
-        if entries.is_empty()
-            || !entries
-                .iter()
-                .all(|(k, v)| k == "@container" && text(v) == Some("@set"))
-        {
+        let allowed = |(k, v): &(String, Value)| {
+            k == "@protected" || (k == "@container" && text(v) == Some("@set"))
+        };
+        if entries.is_empty() || !entries.iter().all(allowed) {
             return Err(err("keyword redefinition", &here));
         }
-        ctx.defs.insert(
-            "@type".into(),
-            Def {
-                iri: Some("@type".into()),
-                ..Def::default()
+        let mut def = Def {
+            iri: Some("@type".into()),
+            container: if entries.iter().any(|(k, _)| k == "@container") {
+                Holder::Set
+            } else {
+                Holder::Unset
             },
-        );
+            protected: local.protected,
+            ..Def::default()
+        };
+        if let Some((_, flag)) = entries.iter().find(|(k, _)| k == "@protected") {
+            let Value::Bool(flag) = flag else {
+                return Err(err("invalid @protected value", &below(&here, "@protected")));
+            };
+            def.protected = *flag;
+        }
+        Some(def)
     } else if keyword(term) {
         return Err(err("keyword redefinition", &here));
-    } else if !keyword_form(term) {
-        ctx.defs.remove(term);
-        if let Some(def) = definition(ctx, local, term, value, &here)? {
-            ctx.defs.insert(term.to_owned(), def);
+    } else if keyword_form(term) {
+        None
+    } else {
+        previous = ctx.defs.remove(term);
+        definition(ctx, local, term, value, &here)?
+    };
+    if let Some(mut def) = made {
+        // Step 27: a protected definition may only be redefined as itself.
+        if let Some(previous) = previous
+            && previous.protected
+            && !local.override_protected
+        {
+            if !same_but_protected(&def, &previous) {
+                return Err(err("protected term redefinition", &here));
+            }
+            def = previous;
         }
+        ctx.defs.insert(term.to_owned(), def);
     }
     local.defined.insert(term.to_owned(), true);
     Ok(())
@@ -410,9 +483,15 @@ fn definition(
         }
     };
     let get = |key: &str| map.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let mut def = Def::default();
-    if get("@protected").is_some() {
-        return Err(unsupported("@protected", &at("@protected")));
+    let mut def = Def {
+        protected: local.protected,
+        ..Def::default()
+    };
+    if let Some(flag) = get("@protected") {
+        let Value::Bool(flag) = flag else {
+            return Err(err("invalid @protected value", &at("@protected")));
+        };
+        def.protected = flag;
     }
     if let Some(ty) = get("@type") {
         let Some(t) = text(&ty) else {
@@ -472,7 +551,7 @@ fn definition(
     } else {
         return Err(err("invalid IRI mapping", here));
     }
-    definition_entries(&map, &mut def, term, here, &at)?;
+    definition_entries(ctx, &map, &mut def, term, here, &at)?;
     Ok(Some(def))
 }
 
@@ -522,6 +601,7 @@ fn id_mapping(
 /// The entries of a term definition after its IRI mapping (API Sec 4.2.2
 /// steps 19 to 27), within the subset, and the refusal of any other entry.
 fn definition_entries(
+    ctx: &Ctx,
     map: &[(String, Value)],
     def: &mut Def,
     term: &str,
@@ -532,10 +612,20 @@ fn definition_entries(
     if let Some(container) = get("@container") {
         container_mapping(&container, &at("@container"), def)?;
     }
-    for (key, feature) in [("@index", "@index"), ("@context", "scoped context")] {
-        if get(key).is_some() {
-            return Err(unsupported(feature, &at(key)));
+    if get("@index").is_some() {
+        return Err(unsupported("@index", &at("@index")));
+    }
+    // Step 21: the scoped context must process without error on the
+    // context being defined, protected terms overridden.
+    if let Some(scoped) = get("@context") {
+        let pointer = at("@context");
+        if let Err((code, place)) = process(ctx, &scoped, &pointer, true, true) {
+            if code.starts_with("error:") {
+                return Err(err("invalid scoped context", &pointer));
+            }
+            return Err((code, place));
         }
+        def.context = Some((scoped, pointer));
     }
     if get("@type").is_none()
         && let Some(language) = get("@language")
@@ -587,7 +677,10 @@ fn container_mapping(container: &Value, at: &str, def: &mut Def) -> R<()> {
     if def.reverse {
         return match text(container) {
             _ if *container == Value::Null => Ok(()),
-            Some("@set") => Ok(()),
+            Some("@set") => {
+                def.container = Holder::Set;
+                Ok(())
+            }
             Some("@index") => Err(unsupported("@container @index", at)),
             _ => Err(err("invalid reverse property", at)),
         };
@@ -624,8 +717,8 @@ fn container_mapping(container: &Value, at: &str, def: &mut Def) -> R<()> {
         return Err(err("invalid container mapping", at));
     }
     match words.as_slice() {
-        ["@list"] => def.list = true,
-        ["@set"] => {}
+        ["@list"] => def.container = Holder::List,
+        ["@set"] => def.container = Holder::Set,
         _ => {
             let first = words
                 .iter()
@@ -638,9 +731,27 @@ fn container_mapping(container: &Value, at: &str, def: &mut Def) -> R<()> {
     Ok(())
 }
 
-/// Context Processing (API Sec 4.1).
-fn process(active: &Ctx, local: &Value, pointer: &str) -> R<Ctx> {
+/// Context Processing (API Sec 4.1.2) with its `override protected` and
+/// `propagate` arguments.
+fn process(
+    active: &Ctx,
+    local: &Value,
+    pointer: &str,
+    override_protected: bool,
+    propagate: bool,
+) -> R<Ctx> {
     let mut result = active.clone();
+    // Steps 2 and 3.
+    let propagate = match local {
+        Value::Object(entries) => match entries.iter().find(|(k, _)| k == "@propagate") {
+            Some((_, Value::Bool(flag))) => *flag,
+            _ => propagate,
+        },
+        _ => propagate,
+    };
+    if !propagate && result.previous.is_none() {
+        result.previous = Some(Box::new(active.clone()));
+    }
     let contexts: Vec<(String, &Value)> = match local {
         Value::Array(items) => items
             .iter()
@@ -652,77 +763,110 @@ fn process(active: &Ctx, local: &Value, pointer: &str) -> R<Ctx> {
     for (here, context) in contexts {
         let entries = match context {
             Value::Null => {
+                // Step 5.1.
+                if !override_protected && result.defs.values().any(|d| d.protected) {
+                    return Err(err("invalid context nullification", &here));
+                }
+                let before = result;
                 result = Ctx {
                     base: active.original.clone(),
                     original: active.original.clone(),
                     ..Ctx::default()
                 };
+                if !propagate {
+                    result.previous = Some(Box::new(before));
+                }
                 continue;
             }
             Value::String(_) => return Err(unsupported("remote context", &here)),
             Value::Object(entries) => entries,
             _ => return Err(err("invalid local context", &here)),
         };
-        let get = |k: &str| entries.iter().find(|(key, _)| key == k).map(|(_, v)| v);
-        if let Some(version) = get("@version") {
-            let ok = matches!(version, Value::Number(n)
-                if numeral(n).is_some_and(|(q, _)| q == Rat::new(Int::from_i64(11), Nat::from_u64(10)).unwrap_or_else(Rat::zero)));
-            if !ok {
-                return Err(err("invalid @version value", &below(&here, "@version")));
-            }
-        }
-        for k in ["@import", "@direction", "@propagate", "@protected"] {
-            if get(k).is_some() {
-                return Err(unsupported(k, &below(&here, k)));
-            }
-        }
-        if let Some(base) = get("@base") {
-            result.base = match (base, &result.base) {
-                (Value::Null, _) => None,
-                (Value::String(s), _) if iri(s) => Some(s.clone()),
-                (Value::String(s), Some(current)) => Some(resolve(current, s)),
-                _ => return Err(err("invalid base IRI", &below(&here, "@base"))),
-            };
-        }
-        if let Some(vocab) = get("@vocab") {
-            result.vocab = match vocab {
-                Value::Null => None,
-                Value::String(s) => match expand_iri(&mut result, s, true, true, None)? {
-                    Some(v) if iri(&v) || v.starts_with("_:") => Some(v),
-                    _ => return Err(err("invalid vocab mapping", &below(&here, "@vocab"))),
-                },
-                _ => return Err(err("invalid vocab mapping", &below(&here, "@vocab"))),
-            };
-        }
-        if let Some(language) = get("@language") {
-            result.language = match language {
-                Value::Null => None,
-                Value::String(s) => Some(s.clone()),
-                _ => return Err(err("invalid default language", &below(&here, "@language"))),
-            };
-        }
-        let mut l = Local {
-            entries,
-            pointer: here,
-            defined: BTreeMap::new(),
-        };
-        let skipped = [
-            "@base",
-            "@direction",
-            "@import",
-            "@language",
-            "@propagate",
-            "@protected",
-            "@version",
-            "@vocab",
-        ];
-        for (key, _) in entries {
-            if !skipped.contains(&key.as_str()) {
-                define(&mut result, &mut l, key)?;
-            }
-        }
+        context_definition(&mut result, entries, here, override_protected)?;
     }
     Ok(result)
+}
+
+/// Context Processing steps 5.5 to 5.13 for the context definition
+/// `entries` at `here`, on `result`.
+fn context_definition(
+    result: &mut Ctx,
+    entries: &[(String, Value)],
+    here: String,
+    override_protected: bool,
+) -> R<()> {
+    let get = |k: &str| entries.iter().find(|(key, _)| key == k).map(|(_, v)| v);
+    if let Some(version) = get("@version") {
+        let ok = matches!(version, Value::Number(n)
+            if numeral(n).is_some_and(|(q, _)| q == Rat::new(Int::from_i64(11), Nat::from_u64(10)).unwrap_or_else(Rat::zero)));
+        if !ok {
+            return Err(err("invalid @version value", &below(&here, "@version")));
+        }
+    }
+    for k in ["@import", "@direction"] {
+        if get(k).is_some() {
+            return Err(unsupported(k, &below(&here, k)));
+        }
+    }
+    if let Some(base) = get("@base") {
+        result.base = match (base, &result.base) {
+            (Value::Null, _) => None,
+            (Value::String(s), _) if iri(s) => Some(s.clone()),
+            (Value::String(s), Some(current)) => Some(resolve(current, s)),
+            _ => return Err(err("invalid base IRI", &below(&here, "@base"))),
+        };
+    }
+    if let Some(vocab) = get("@vocab") {
+        result.vocab = match vocab {
+            Value::Null => None,
+            Value::String(s) => match expand_iri(result, s, true, true, None)? {
+                Some(v) if iri(&v) || v.starts_with("_:") => Some(v),
+                _ => return Err(err("invalid vocab mapping", &below(&here, "@vocab"))),
+            },
+            _ => return Err(err("invalid vocab mapping", &below(&here, "@vocab"))),
+        };
+    }
+    if let Some(language) = get("@language") {
+        result.language = match language {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => return Err(err("invalid default language", &below(&here, "@language"))),
+        };
+    }
+    // Step 5.11.
+    if let Some(flag) = get("@propagate")
+        && !matches!(flag, Value::Bool(_))
+    {
+        return Err(err("invalid @propagate value", &below(&here, "@propagate")));
+    }
+    let protected = match get("@protected") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err(err("invalid @protected value", &below(&here, "@protected"))),
+    };
+    let mut l = Local {
+        entries,
+        pointer: here,
+        defined: BTreeMap::new(),
+        protected,
+        override_protected,
+    };
+    let skipped = [
+        "@base",
+        "@direction",
+        "@import",
+        "@language",
+        "@propagate",
+        "@protected",
+        "@version",
+        "@vocab",
+    ];
+    for (key, _) in entries {
+        if !skipped.contains(&key.as_str()) {
+            define(result, &mut l, key)?;
+        }
+    }
+    Ok(())
 }
 
 // ── Expansion ───────────────────────────────────────────────────────
@@ -804,7 +948,7 @@ fn expand(ctx: &Ctx, prop: Prop<'_>, element: &Value, at: &str) -> R<Out> {
     match element {
         Value::Null => Ok(Out::Nothing),
         Value::Array(items) => {
-            let list = definition_of(ctx, prop).is_some_and(|d| d.list);
+            let list = definition_of(ctx, prop).is_some_and(|d| d.container == Holder::List);
             let mut out = Vec::new();
             for (i, item) in items.iter().enumerate() {
                 let here = below(at, &i.to_string());
@@ -823,7 +967,12 @@ fn expand(ctx: &Ctx, prop: Prop<'_>, element: &Value, at: &str) -> R<Out> {
             if floating(prop) {
                 return Err(kind("free-floating", at));
             }
-            value_expansion(&mut ctx.clone(), prop, scalar, at).map(Out::Single)
+            // Step 4.2: the active property's scoped context.
+            let mut active = match definition_of(ctx, prop).and_then(|d| d.context.clone()) {
+                Some((scoped, pointer)) => process(ctx, &scoped, &pointer, true, true)?,
+                None => ctx.clone(),
+            };
+            value_expansion(&mut active, prop, scalar, at).map(Out::Single)
         }
     }
 }
@@ -913,11 +1062,68 @@ fn reverse_value_check(items: &[Expanded]) -> R<()> {
     Ok(())
 }
 
+/// Expansion steps 3 and 7 to 11 for a map: the contexts that apply to it,
+/// left in `ctx`. Returns the context `@type` values expand in.
+fn enter_map(ctx: &mut Ctx, prop: Prop<'_>, entries: &[(String, Value)], at: &str) -> R<Ctx> {
+    // Step 3: the scoped context of the active property, as the incoming
+    // context defines it.
+    let scoped = definition_of(ctx, prop).and_then(|d| d.context.clone());
+    // Step 7: a context that does not propagate reverts, unless the map is
+    // a value object or holds only `@id`.
+    if ctx.previous.is_some() {
+        let mut expanded = Vec::new();
+        for (key, _) in entries {
+            expanded.push(expand_iri(ctx, key, false, true, None)?);
+        }
+        let value_object = expanded.iter().any(|e| e.as_deref() == Some("@value"));
+        let only_id = expanded.len() == 1 && expanded[0].as_deref() == Some("@id");
+        if !value_object
+            && !only_id
+            && let Some(previous) = ctx.previous.take()
+        {
+            *ctx = *previous;
+        }
+    }
+    // Step 8.
+    if let Some((scoped, pointer)) = scoped {
+        *ctx = process(ctx, &scoped, &pointer, true, true)?;
+    }
+    // Step 9.
+    if let Some((_, local)) = entries.iter().find(|(k, _)| k == "@context") {
+        *ctx = process(ctx, local, &below(at, "@context"), false, true)?;
+    }
+    // Steps 10 and 11: type-scoped contexts, by key and then by term in
+    // lexicographic order, each term's definition read in the context
+    // before any of them applied.
+    let mut type_scoped = ctx.clone();
+    let mut type_keys: Vec<&(String, Value)> = Vec::new();
+    for entry in entries {
+        if expand_iri(&mut type_scoped, &entry.0, false, true, None)?.as_deref() == Some("@type") {
+            type_keys.push(entry);
+        }
+    }
+    type_keys.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, value) in type_keys {
+        let mut names: Vec<&str> = match value {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(items) => items.iter().filter_map(text).collect(),
+            _ => vec![],
+        };
+        names.sort_unstable();
+        for name in names {
+            if let Some((local, pointer)) =
+                type_scoped.defs.get(name).and_then(|d| d.context.clone())
+            {
+                *ctx = process(ctx, &local, &pointer, false, false)?;
+            }
+        }
+    }
+    Ok(type_scoped)
+}
+
 /// Expansion steps 7 to 20 for a map.
 fn expand_map(ctx: &mut Ctx, prop: Prop<'_>, entries: &[(String, Value)], at: &str) -> R<Out> {
-    if let Some((_, local)) = entries.iter().find(|(k, _)| k == "@context") {
-        *ctx = process(ctx, local, &below(at, "@context"))?;
-    }
+    let mut type_scoped = enter_map(ctx, prop, entries, at)?;
     for (key, value) in entries {
         if key == "@context" || expand_iri(ctx, key, false, true, None)?.as_deref() != Some("@type")
         {
@@ -934,7 +1140,7 @@ fn expand_map(ctx: &mut Ctx, prop: Prop<'_>, entries: &[(String, Value)], at: &s
         };
         for (p, v) in values {
             if let Value::String(s) = v
-                && expand_iri(ctx, s, true, true, None)?.as_deref() == Some("@json")
+                && expand_iri(&mut type_scoped, s, true, true, None)?.as_deref() == Some("@json")
             {
                 return Err(unsupported("@json", &p));
             }
@@ -961,14 +1167,14 @@ fn expand_map(ctx: &mut Ctx, prop: Prop<'_>, entries: &[(String, Value)], at: &s
                 return Err(unsupported(&property, &here));
             }
             used.push(property.clone());
-            keyword_value(ctx, prop, &property, value, &here, &mut m)?;
+            keyword_value(ctx, &mut type_scoped, prop, &property, value, &here, &mut m)?;
         } else if property.contains(':') {
             let def = ctx.defs.get(key).cloned().unwrap_or_default();
             let out = expand(ctx, Some(key), value, &here)?;
             let items = match out {
                 Out::Nothing => continue,
                 Out::Single(list @ Expanded::List { .. }) => vec![list],
-                other if def.list => vec![Expanded::List {
+                other if def.container == Holder::List => vec![Expanded::List {
                     at: here.clone(),
                     items: other.all(),
                 }],
@@ -985,9 +1191,11 @@ fn expand_map(ctx: &mut Ctx, prop: Prop<'_>, entries: &[(String, Value)], at: &s
     classify(prop, m, at)
 }
 
-/// Expansion step 13.4 for one keyword entry.
+/// Expansion step 13.4 for one keyword entry; `@type` values expand in
+/// `type_scoped` (step 13.4.4.4).
 fn keyword_value(
     ctx: &mut Ctx,
+    type_scoped: &mut Ctx,
     prop: Prop<'_>,
     property: &str,
     value: &Value,
@@ -1022,7 +1230,7 @@ fn keyword_value(
             m.one_type_string = !m.typed && matches!(value, Value::String(_));
             m.typed = true;
             for (p, s) in values {
-                let Some(t) = expand_iri(ctx, s, true, true, None)? else {
+                let Some(t) = expand_iri(type_scoped, s, true, true, None)? else {
                     return Err(kind("reserved-keyword", &p));
                 };
                 m.types.push((t, p));

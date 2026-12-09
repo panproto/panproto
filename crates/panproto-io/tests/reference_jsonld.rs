@@ -111,13 +111,13 @@ fn assert_reads_agree(base: Option<&str>, text: &str) {
 #[test]
 fn jsonld_documents_read_as_the_reference_on_every_bounded_document() {
     let documents = jsonld_documents();
-    assert_eq!(documents.len(), 1538);
+    assert_eq!(documents.len(), 2314);
     let mut read = 0;
     for (base, text) in &documents {
         assert_reads_agree(*base, text);
         read += usize::from(reference::read_document(text, *base).is_ok());
     }
-    assert_eq!(read, 628, "documents of the scope that read");
+    assert_eq!(read, 1013, "documents of the scope that read");
 }
 
 proptest! {
@@ -300,5 +300,5 @@ fn preserving_edits_read_back_under_the_reference_on_every_bounded_document() {
             }
         }
     }
-    assert_eq!((documents, edits, written), (320, 2040, 900));
+    assert_eq!((documents, edits, written), (517, 3906, 1713));
 }

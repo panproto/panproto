@@ -182,7 +182,7 @@ enum TermLanguage {
 }
 
 /// A term definition (API Sec 4.1).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct TermDef {
     /// The IRI mapping; `None` for a term mapped to `null`.
     iri: Option<String>,
@@ -192,6 +192,51 @@ struct TermDef {
     /// The language mapping.
     language: TermLanguage,
     prefix: bool,
+    /// Whether the definition is protected (API Sec 4.1.1).
+    protected: bool,
+    /// The local context of the term: property-scoped where the term is a
+    /// key, type-scoped where it is a value of `@type`.
+    context: Option<Rc<Json>>,
+}
+
+impl TermDef {
+    /// Whether `self` is `other` apart from the protected flag, which a
+    /// protected term may be redefined as (API Sec 4.2.2 step 27.1).
+    fn same_apart_from_protection(&self, other: &Self) -> bool {
+        self.iri == other.iri
+            && self.reverse == other.reverse
+            && self.type_mapping == other.type_mapping
+            && self.container == other.container
+            && self.language == other.language
+            && self.prefix == other.prefix
+            && match (&self.context, &other.context) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same_json(a, b),
+                _ => false,
+            }
+    }
+}
+
+/// Whether `a` and `b` are the same JSON value, an object's members taken
+/// in any order and a number by its token.
+fn same_json(a: &Json, b: &Json) -> bool {
+    match (&a.kind, &b.kind) {
+        (Kind::Null, Kind::Null) => true,
+        (Kind::Bool(x), Kind::Bool(y)) => x == y,
+        (Kind::Number(x), Kind::Number(y)) | (Kind::Str(x), Kind::Str(y)) => x == y,
+        (Kind::Array(x), Kind::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json(x, y))
+        }
+        (Kind::Object(x), Kind::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|member| {
+                    y.iter()
+                        .find(|other| other.key == member.key)
+                        .is_some_and(|other| same_json(&member.value, &other.value))
+                })
+        }
+        _ => false,
+    }
 }
 
 /// An active context.
@@ -202,6 +247,9 @@ pub struct Context {
     vocab: Option<String>,
     language: Option<String>,
     terms: HashMap<String, TermDef>,
+    /// The context a non-propagated context reverts to when a new node
+    /// object is entered (API Sec 4.1.1).
+    previous: Option<Rc<Self>>,
 }
 
 impl Context {
@@ -216,10 +264,13 @@ impl Context {
 }
 
 /// The local context and `defined` map of one context definition, while it
-/// is processed.
+/// is processed, with the context's default protection and whether its
+/// definitions may override protected ones.
 struct Local<'j> {
     members: &'j [Member],
     defined: HashMap<String, bool>,
+    protected: bool,
+    override_protected: bool,
 }
 
 impl<'j> Local<'j> {
@@ -357,12 +408,16 @@ fn create_term_definition(active: &mut Context, local: &mut Local<'_>, term: &st
     }
     local.defined.insert(term.to_owned(), false);
     if term == "@type" {
-        type_term_definition(active, value)?;
+        let previous = active.terms.remove(term);
+        let def = type_term_definition(local, value)?;
+        let def = settle_protection(previous, def, local, value)?;
+        active.terms.insert(term.to_owned(), def);
     } else if is_keyword(term) {
         return Err(error(JsonLdErrorCode::KeywordRedefinition, value));
     } else if !has_keyword_form(term) {
-        active.terms.remove(term);
+        let previous = active.terms.remove(term);
         if let Some(def) = definition(active, local, term, value)? {
+            let def = settle_protection(previous, def, local, value)?;
             active.terms.insert(term.to_owned(), def);
         }
     }
@@ -370,34 +425,69 @@ fn create_term_definition(active: &mut Context, local: &mut Local<'_>, term: &st
     Ok(())
 }
 
+/// The definition a term ends with given its `previous` one (API Sec
+/// 4.2.2 step 27): a protected previous definition, unless protection is
+/// overridden, may only be redefined as itself, and keeps its flag.
+fn settle_protection(
+    previous: Option<TermDef>,
+    def: TermDef,
+    local: &Local<'_>,
+    value: &Json,
+) -> Res<TermDef> {
+    match previous {
+        Some(previous) if previous.protected && !local.override_protected => {
+            if def.same_apart_from_protection(&previous) {
+                Ok(previous)
+            } else {
+                Err(error(JsonLdErrorCode::ProtectedTermRedefinition, value))
+            }
+        }
+        _ => Ok(def),
+    }
+}
+
+/// The protected flag of a term definition: its `@protected` entry, which
+/// must be a boolean, or else the context's default (API Sec 4.2.2 steps
+/// 11 and 12).
+fn protection(entry: Option<&Json>, local: &Local<'_>) -> Res<bool> {
+    match entry.map(|value| (value, &value.kind)) {
+        None => Ok(local.protected),
+        Some((_, Kind::Bool(flag))) => Ok(*flag),
+        Some((value, _)) => Err(error(JsonLdErrorCode::InvalidProtectedValue, value)),
+    }
+}
+
 /// The definition of the `@type` term, which may only make `@type` a set
-/// (API Sec 4.2 step 4).
-fn type_term_definition(active: &mut Context, value: &Json) -> Res<()> {
+/// and protect it (API Sec 4.2.2 step 4).
+fn type_term_definition(local: &Local<'_>, value: &Json) -> Res<TermDef> {
     let Kind::Object(entries) = &value.kind else {
         return Err(error(JsonLdErrorCode::KeywordRedefinition, value));
     };
-    if let Some(protected) = entries.iter().find(|m| m.key == "@protected") {
-        return Err(unsupported("@protected", &protected.value));
-    }
-    let only_set = !entries.is_empty()
-        && entries
-            .iter()
-            .all(|m| m.key == "@container" && m.value.as_str() == Some("@set"));
-    if !only_set {
+    let shaped = !entries.is_empty()
+        && entries.iter().all(|m| {
+            m.key == "@protected" || (m.key == "@container" && m.value.as_str() == Some("@set"))
+        });
+    if !shaped {
         return Err(error(JsonLdErrorCode::KeywordRedefinition, value));
     }
-    active.terms.insert(
-        "@type".to_owned(),
-        TermDef {
-            iri: Some("@type".to_owned()),
-            reverse: false,
-            type_mapping: None,
-            container: Container::Set,
-            language: TermLanguage::Unset,
-            prefix: false,
-        },
-    );
-    Ok(())
+    let protected = protection(
+        entries
+            .iter()
+            .find(|m| m.key == "@protected")
+            .map(|m| &m.value),
+        local,
+    )?;
+    let set = entries.iter().any(|m| m.key == "@container");
+    Ok(TermDef {
+        iri: Some("@type".to_owned()),
+        reverse: false,
+        type_mapping: None,
+        container: if set { Container::Set } else { Container::None },
+        language: TermLanguage::Unset,
+        prefix: false,
+        protected,
+        context: None,
+    })
 }
 
 /// The entries of a term definition's value: a string or `null` is read as
@@ -434,10 +524,9 @@ fn definition(
         container: Container::None,
         language: TermLanguage::Unset,
         prefix: false,
+        protected: protection(entry(&entries, "@protected"), local)?,
+        context: None,
     };
-    if let Some(protected) = entry(&entries, "@protected") {
-        return Err(unsupported("@protected", protected));
-    }
     if let Some(ty) = entry(&entries, "@type") {
         let Some(text) = ty.as_str() else {
             return Err(error(JsonLdErrorCode::InvalidTypeMapping, ty));
@@ -454,7 +543,7 @@ fn definition(
     if iri_mapping(active, local, term, value, &entries, simple, &mut def)?.is_none() {
         return Ok(None);
     }
-    other_entries(term, value, &entries, &mut def)?;
+    other_entries(active, term, value, &entries, &mut def)?;
     Ok(Some(def))
 }
 
@@ -582,6 +671,7 @@ fn container_entry(container: &Json, def: &mut TermDef) -> Res<()> {
 /// The entries of a term definition after its IRI mapping (API Sec 4.2
 /// steps 21 to 27).
 fn other_entries(
+    active: &Context,
     term: &str,
     value: &Json,
     entries: &[(&str, &Json)],
@@ -607,7 +697,18 @@ fn other_entries(
         return Err(unsupported("@index", index));
     }
     if let Some(context) = entry(entries, "@context") {
-        return Err(unsupported("scoped context", context));
+        // The scoped context is processed now only to find its errors
+        // (API Sec 4.2.2 step 21.3); expansion processes it again where it
+        // applies.
+        match process_context(active, context, true, true) {
+            Ok(_) => {}
+            Err(Fault {
+                refusal: JsonLdRefusal::Error { .. },
+                ..
+            }) => return Err(error(JsonLdErrorCode::InvalidScopedContext, context)),
+            Err(other) => return Err(other),
+        }
+        def.context = Some(Rc::new(context.clone()));
     }
     if entry(entries, "@type").is_none()
         && let Some(language) = entry(entries, "@language")
@@ -642,10 +743,34 @@ fn other_entries(
     Ok(())
 }
 
-/// Context Processing (API Sec 4.1) of the local context `local` on
-/// `active`.
-pub fn process_context(active: &Context, local: &Json) -> Res<Context> {
+/// Context Processing (API Sec 4.1.2) of the local context `local` on
+/// `active`, overriding protected terms when `override_protected`, and
+/// marking the result to revert on entering a node object unless
+/// `propagate` (which a `@propagate` entry of `local` replaces).
+pub fn process_context(
+    active: &Context,
+    local: &Json,
+    override_protected: bool,
+    propagate: bool,
+) -> Res<Context> {
     let mut result = active.clone();
+    let propagate = match &local.kind {
+        Kind::Object(members) => match members.iter().find(|m| m.key == "@propagate") {
+            Some(Member {
+                value:
+                    Json {
+                        kind: Kind::Bool(flag),
+                        ..
+                    },
+                ..
+            }) => *flag,
+            _ => propagate,
+        },
+        _ => propagate,
+    };
+    if !propagate && result.previous.is_none() {
+        result.previous = Some(Rc::new(active.clone()));
+    }
     let items: Vec<&Json> = match &local.kind {
         Kind::Array(items) => items.iter().collect(),
         _ => vec![local],
@@ -653,83 +778,115 @@ pub fn process_context(active: &Context, local: &Json) -> Res<Context> {
     for context in items {
         let members = match &context.kind {
             Kind::Null => {
-                result = Context::initial(active.original_base.clone());
+                if !override_protected && result.terms.values().any(|def| def.protected) {
+                    return Err(error(JsonLdErrorCode::InvalidContextNullification, context));
+                }
+                let before =
+                    std::mem::replace(&mut result, Context::initial(active.original_base.clone()));
+                if !propagate {
+                    result.previous = Some(Rc::new(before));
+                }
                 continue;
             }
             Kind::Str(_) => return Err(unsupported("remote context", context)),
             Kind::Object(members) => members,
             _ => return Err(error(JsonLdErrorCode::InvalidLocalContext, context)),
         };
-        let get = |key: &str| members.iter().find(|m| m.key == key).map(|m| &m.value);
-        if let Some(version) = get("@version") {
-            let is_one_one = matches!(&version.kind, Kind::Number(token)
-                if token.parse::<f64>().is_ok_and(|v| (v - 1.1).abs() < f64::EPSILON));
-            if !is_one_one {
-                return Err(error(JsonLdErrorCode::InvalidVersionValue, version));
-            }
-        }
-        for keyword in ["@import", "@direction", "@propagate", "@protected"] {
-            if let Some(value) = get(keyword) {
-                return Err(unsupported(keyword, value));
-            }
-        }
-        if let Some(value) = get("@base") {
-            match &value.kind {
-                Kind::Null => result.base = None,
-                Kind::Str(s) if is_iri(s) => result.base = Some(s.clone()),
-                Kind::Str(s)
-                    if let Some(resolved) = result
-                        .base
-                        .as_deref()
-                        .and_then(|base| resolve_uri_reference(base, s)) =>
-                {
-                    result.base = Some(resolved);
-                }
-                _ => return Err(error(JsonLdErrorCode::InvalidBaseIri, value)),
-            }
-        }
-        if let Some(value) = get("@vocab") {
-            match &value.kind {
-                Kind::Null => result.vocab = None,
-                Kind::Str(s) => {
-                    let expanded = expand_iri(&mut result, s, true, true, None)?;
-                    match expanded {
-                        Some(v) if is_iri(&v) || v.starts_with("_:") => result.vocab = Some(v),
-                        _ => return Err(error(JsonLdErrorCode::InvalidVocabMapping, value)),
-                    }
-                }
-                _ => return Err(error(JsonLdErrorCode::InvalidVocabMapping, value)),
-            }
-        }
-        if let Some(value) = get("@language") {
-            match &value.kind {
-                Kind::Null => result.language = None,
-                Kind::Str(s) => result.language = Some(s.clone()),
-                _ => return Err(error(JsonLdErrorCode::InvalidDefaultLanguage, value)),
-            }
-        }
-        let mut local = Local {
-            members,
-            defined: HashMap::new(),
-        };
-        for member in members {
-            if matches!(
-                member.key.as_str(),
-                "@base"
-                    | "@direction"
-                    | "@import"
-                    | "@language"
-                    | "@propagate"
-                    | "@protected"
-                    | "@version"
-                    | "@vocab"
-            ) {
-                continue;
-            }
-            create_term_definition(&mut result, &mut local, &member.key)?;
-        }
+        process_context_definition(&mut result, members, override_protected)?;
     }
     Ok(result)
+}
+
+/// Context Processing step 5 for one context definition, the map
+/// `members`, on `result` (API Sec 4.1.2 steps 5.5 to 5.13).
+fn process_context_definition(
+    result: &mut Context,
+    members: &[Member],
+    override_protected: bool,
+) -> Res<()> {
+    let get = |key: &str| members.iter().find(|m| m.key == key).map(|m| &m.value);
+    if let Some(version) = get("@version") {
+        let is_one_one = matches!(&version.kind, Kind::Number(token)
+            if token.parse::<f64>().is_ok_and(|v| (v - 1.1).abs() < f64::EPSILON));
+        if !is_one_one {
+            return Err(error(JsonLdErrorCode::InvalidVersionValue, version));
+        }
+    }
+    for keyword in ["@import", "@direction"] {
+        if let Some(value) = get(keyword) {
+            return Err(unsupported(keyword, value));
+        }
+    }
+    if let Some(value) = get("@base") {
+        match &value.kind {
+            Kind::Null => result.base = None,
+            Kind::Str(s) if is_iri(s) => result.base = Some(s.clone()),
+            Kind::Str(s)
+                if let Some(resolved) = result
+                    .base
+                    .as_deref()
+                    .and_then(|base| resolve_uri_reference(base, s)) =>
+            {
+                result.base = Some(resolved);
+            }
+            _ => return Err(error(JsonLdErrorCode::InvalidBaseIri, value)),
+        }
+    }
+    if let Some(value) = get("@vocab") {
+        match &value.kind {
+            Kind::Null => result.vocab = None,
+            Kind::Str(s) => {
+                let expanded = expand_iri(result, s, true, true, None)?;
+                match expanded {
+                    Some(v) if is_iri(&v) || v.starts_with("_:") => result.vocab = Some(v),
+                    _ => return Err(error(JsonLdErrorCode::InvalidVocabMapping, value)),
+                }
+            }
+            _ => return Err(error(JsonLdErrorCode::InvalidVocabMapping, value)),
+        }
+    }
+    if let Some(value) = get("@language") {
+        match &value.kind {
+            Kind::Null => result.language = None,
+            Kind::Str(s) => result.language = Some(s.clone()),
+            _ => return Err(error(JsonLdErrorCode::InvalidDefaultLanguage, value)),
+        }
+    }
+    if let Some(value) = get("@propagate")
+        && !matches!(value.kind, Kind::Bool(_))
+    {
+        return Err(error(JsonLdErrorCode::InvalidPropagateValue, value));
+    }
+    let protected = match get("@protected").map(|value| (value, &value.kind)) {
+        None => false,
+        Some((_, Kind::Bool(flag))) => *flag,
+        Some((value, _)) => {
+            return Err(error(JsonLdErrorCode::InvalidProtectedValue, value));
+        }
+    };
+    let mut local = Local {
+        members,
+        defined: HashMap::new(),
+        protected,
+        override_protected,
+    };
+    for member in members {
+        if matches!(
+            member.key.as_str(),
+            "@base"
+                | "@direction"
+                | "@import"
+                | "@language"
+                | "@propagate"
+                | "@protected"
+                | "@version"
+                | "@vocab"
+        ) {
+            continue;
+        }
+        create_term_definition(result, &mut local, &member.key)?;
+    }
+    Ok(())
 }
 
 // ── The expanded document ─────────────────────────────────────────────
@@ -943,6 +1100,12 @@ fn expand(context: &mut Context, active: Active<'_>, element: &Json) -> Res<Ex> 
             if active.free_floating() {
                 return Err(Fault::at(JsonLdRefusal::FreeFloating, element));
             }
+            // A property-scoped context applies to the value (API Sec 5.1.2
+            // step 4.2).
+            if let Some(scoped) = term(context, active).and_then(|def| def.context.clone()) {
+                let mut scoped_context = process_context(context, &scoped, true, true)?;
+                return expand_value(&mut scoped_context, active, element).map(Ex::One);
+            }
             expand_value(context, active, element).map(Ex::One)
         }
     }
@@ -984,9 +1147,11 @@ fn reserved(value: &str, json: &Json) -> Fault {
 }
 
 /// The entry of a map whose key expands to the keyword `property` (API
-/// Sec 5.1 step 13.4).
+/// Sec 5.1 step 13.4); a `@type` value is expanded in `type_scoped`, the
+/// context before any type-scoped context applied.
 fn keyword_entry(
     context: &mut Context,
+    type_scoped: &mut Context,
     active: Active<'_>,
     property: &str,
     value: &Json,
@@ -1013,7 +1178,7 @@ fn keyword_entry(
             c.has_type = true;
             for item in strings {
                 let text = item.as_str().unwrap_or_default();
-                let ty = expand_iri(context, text, true, true, None)?
+                let ty = expand_iri(type_scoped, text, true, true, None)?
                     .ok_or_else(|| reserved(text, item))?;
                 c.types.push((ty, Origin::token(item)));
             }
@@ -1064,8 +1229,13 @@ fn keyword_entry(
 }
 
 /// Refuse a map with a key expanding to `@type` and a value expanding to
-/// `@json`, a JSON literal, before any of its entries is expanded.
-fn refuse_json_type(context: &mut Context, members: &[Member]) -> Res<()> {
+/// `@json`, a JSON literal, before any of its entries is expanded; a value
+/// is expanded in `type_scoped`, as Expansion expands `@type` values.
+fn refuse_json_type(
+    context: &mut Context,
+    type_scoped: &mut Context,
+    members: &[Member],
+) -> Res<()> {
     for member in members {
         if member.key == "@context"
             || expand_iri(context, &member.key, false, true, None)?.as_deref() != Some("@type")
@@ -1078,7 +1248,7 @@ fn refuse_json_type(context: &mut Context, members: &[Member]) -> Res<()> {
         };
         for value in values {
             if let Some(text) = value.as_str()
-                && expand_iri(context, text, true, true, None)?.as_deref() == Some("@json")
+                && expand_iri(type_scoped, text, true, true, None)?.as_deref() == Some("@json")
             {
                 return Err(unsupported("@json", value));
             }
@@ -1087,17 +1257,77 @@ fn refuse_json_type(context: &mut Context, members: &[Member]) -> Res<()> {
     Ok(())
 }
 
-/// Expansion of a map `element` (API Sec 5.1 steps 7 to 20).
+/// Whether the map `members` is a value object or a lone `@id`, the maps a
+/// non-propagated context still applies to (API Sec 5.1.2 step 7).
+fn keeps_unpropagated_context(context: &mut Context, members: &[Member]) -> Res<bool> {
+    for member in members {
+        let expanded = expand_iri(context, &member.key, false, true, None)?;
+        if expanded.as_deref() == Some("@value")
+            || (members.len() == 1 && expanded.as_deref() == Some("@id"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Apply the type-scoped context of each term `members` writes as a type,
+/// keys and then terms in lexicographic order, each definition looked up in
+/// `type_scoped`, without propagation (API Sec 5.1.2 step 11).
+fn apply_type_scoped_contexts(
+    context: &mut Context,
+    type_scoped: &mut Context,
+    members: &[Member],
+) -> Res<()> {
+    let mut typed: Vec<&Member> = Vec::new();
+    for member in members {
+        if expand_iri(type_scoped, &member.key, false, true, None)?.as_deref() == Some("@type") {
+            typed.push(member);
+        }
+    }
+    typed.sort_by(|a, b| a.key.cmp(&b.key));
+    for member in typed {
+        let mut terms: Vec<&str> = match &member.value.kind {
+            Kind::Array(items) => items.iter().filter_map(Json::as_str).collect(),
+            Kind::Str(text) => vec![text.as_str()],
+            _ => Vec::new(),
+        };
+        terms.sort_unstable();
+        for name in terms {
+            if let Some(scoped) = type_scoped
+                .terms
+                .get(name)
+                .and_then(|def| def.context.clone())
+            {
+                *context = process_context(context, &scoped, false, false)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Expansion of a map `element` (API Sec 5.1.2 steps 7 to 20).
 fn expand_object(
     context: &mut Context,
     active: Active<'_>,
     element: &Json,
     members: &[Member],
 ) -> Res<Ex> {
-    if let Some(local) = members.iter().find(|m| m.key == "@context") {
-        *context = process_context(context, &local.value)?;
+    let property_scoped = term(context, active).and_then(|def| def.context.clone());
+    if let Some(previous) = context.previous.clone()
+        && !keeps_unpropagated_context(context, members)?
+    {
+        *context = (*previous).clone();
     }
-    refuse_json_type(context, members)?;
+    if let Some(scoped) = property_scoped {
+        *context = process_context(context, &scoped, true, true)?;
+    }
+    if let Some(local) = members.iter().find(|m| m.key == "@context") {
+        *context = process_context(context, &local.value, false, true)?;
+    }
+    let mut type_scoped = context.clone();
+    apply_type_scoped_contexts(context, &mut type_scoped, members)?;
+    refuse_json_type(context, &mut type_scoped, members)?;
     let mut c = Collected::default();
     let mut seen: Vec<String> = Vec::new();
     for member in members {
@@ -1122,7 +1352,7 @@ fn expand_object(
                 return Err(unsupported(&property, value));
             }
             seen.push(property.clone());
-            keyword_entry(context, active, &property, value, &mut c)?;
+            keyword_entry(context, &mut type_scoped, active, &property, value, &mut c)?;
             continue;
         }
         let def = context.terms.get(&member.key).cloned();
