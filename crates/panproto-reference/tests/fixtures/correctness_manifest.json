@@ -5682,6 +5682,12 @@
               "crate": "panproto-lens",
               "binary": "panproto-lens::reference_lenses",
               "test": "randomized_row_replay_differential"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-lens",
+              "binary": "panproto-lens",
+              "test": "table_put_ends_with_its_gate_under_an_injected_fault"
             }
           ]
         },
