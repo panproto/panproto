@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use super::json::{Json, Kind, Member};
 use super::{JsonLdErrorCode, JsonLdRefusal};
-use crate::rdf::turtle::resolve_iri;
 use crate::rdf::{is_absolute_iri, is_iri_excluded};
+use crate::resolution::resolve_uri_reference;
 
 /// Where a term or value of the expanded document comes from.
 #[derive(Clone, Debug)]
@@ -283,8 +283,13 @@ fn expand_iri(
     if vocab && let Some(mapping) = &active.vocab {
         return Ok(Some(format!("{mapping}{value}")));
     }
-    if document_relative && let Some(base) = &active.base {
-        return Ok(Some(resolve_iri(base, value)));
+    if document_relative
+        && let Some(resolved) = active
+            .base
+            .as_deref()
+            .and_then(|base| resolve_uri_reference(base, value))
+    {
+        return Ok(Some(resolved));
     }
     Ok(Some(value.to_owned()))
 }
@@ -672,9 +677,13 @@ pub fn process_context(active: &Context, local: &Json) -> Res<Context> {
             match &value.kind {
                 Kind::Null => result.base = None,
                 Kind::Str(s) if is_iri(s) => result.base = Some(s.clone()),
-                Kind::Str(s) if result.base.is_some() => {
-                    let base = result.base.clone().unwrap_or_default();
-                    result.base = Some(resolve_iri(&base, s));
+                Kind::Str(s)
+                    if let Some(resolved) = result
+                        .base
+                        .as_deref()
+                        .and_then(|base| resolve_uri_reference(base, s)) =>
+                {
+                    result.base = Some(resolved);
                 }
                 _ => return Err(error(JsonLdErrorCode::InvalidBaseIri, value)),
             }

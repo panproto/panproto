@@ -1,7 +1,8 @@
 //! Direct witnesses for the postgresql-ddl reference: column types on the names
 //! of `PostgreSQL` 17 Table 8.1, keys and foreign keys on the examples of
-//! the `CREATE TABLE` reference page, and the bounded scopes' closed-form
-//! counts.
+//! the `CREATE TABLE` reference page, foreign keys between column types on
+//! the casts and operator families the `PostgreSQL` catalogs declare, and
+//! the bounded scopes' closed-form counts.
 
 #![allow(clippy::expect_used)]
 
@@ -9,8 +10,9 @@ use panproto_reference::enumerate::postgresql_ddl::{
     TYPE_BASES, TYPE_SUFFIXES, ddl_scripts, ddl_scripts_count, type_spellings,
 };
 use panproto_reference::pages::postgresql_ddl::{
-    Column, ColumnConstraint, ScriptRefusal, Table, TableForeignKey, TableKey, TypeRefusal,
-    canonical_text, column_type, read_script, render,
+    Column, ColumnConstraint, ForeignKeyTypes, KEY_TYPES, KeyType, ScriptRefusal, Table,
+    TableForeignKey, TableKey, TypeRefusal, canonical_text, column_type, foreign_key_types,
+    read_script, render,
 };
 
 const fn column(constraint: ColumnConstraint, references: Option<usize>) -> Column {
@@ -128,4 +130,52 @@ fn keys_and_foreign_keys_resolve_as_create_table_defines_them() {
 fn the_script_scope_has_its_closed_form_count() {
     assert_eq!(ddl_scripts_count(), 22_620);
     assert_eq!(ddl_scripts().len(), ddl_scripts_count());
+}
+
+#[test]
+fn foreign_key_types_follow_the_casts_and_operator_families() {
+    use ForeignKeyTypes::{Implemented, Incomparable, KeyRefused};
+    use KeyType::{
+        BigintArray, CharacterTwo, Date, DomainInt, DomainIntArray, Double, EnumOne, EnumTwo,
+        Integer, IntegerArray, Json, JsonArray, Numeric, NumericFiveTwo, Real, Smallint, Text,
+        Time, Timestamp, Timestamptz, VarcharArray, VarcharFiveArray, VarcharTen,
+    };
+    // Every type references itself, except `json`, which cannot be a key.
+    for ty in KEY_TYPES {
+        let expected = if ty == Json { KeyRefused } else { Implemented };
+        assert_eq!(foreign_key_types(ty, ty), expected, "{ty:?}");
+    }
+    let cases = [
+        // The integer family holds every width; a domain is its base.
+        (Smallint, Integer, Implemented),
+        (DomainInt, Integer, Implemented),
+        (Integer, DomainInt, Implemented),
+        // An implicit cast widens an integer to `numeric` and the floats,
+        // and `numeric` to the floats, never back.
+        (Integer, Numeric, Implemented),
+        (Numeric, Integer, Incomparable),
+        (NumericFiveTwo, Real, Implemented),
+        (Real, Numeric, Incomparable),
+        (Real, Double, Implemented),
+        // The character types cast to one another implicitly.
+        (Text, CharacterTwo, Implemented),
+        (CharacterTwo, VarcharTen, Implemented),
+        // `date` and both timestamps share a family; `time` does not.
+        (Timestamptz, Date, Implemented),
+        (Timestamp, Time, Incomparable),
+        // An enum and an array admit only their own type.
+        (EnumTwo, EnumOne, Incomparable),
+        (Text, EnumOne, Incomparable),
+        (VarcharFiveArray, VarcharArray, Implemented),
+        (BigintArray, IntegerArray, Incomparable),
+        (DomainIntArray, IntegerArray, Incomparable),
+        (Integer, IntegerArray, Incomparable),
+        (IntegerArray, Integer, Incomparable),
+        // An array of `json` is a key, of `array_ops`.
+        (JsonArray, JsonArray, Implemented),
+        (Json, Text, Incomparable),
+    ];
+    for (from, to, expected) in cases {
+        assert_eq!(foreign_key_types(from, to), expected, "{from:?} -> {to:?}");
+    }
 }

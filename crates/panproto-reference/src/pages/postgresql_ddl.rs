@@ -569,3 +569,312 @@ pub fn canonical_text(tables: &[TableReading]) -> String {
     }
     bodies + &foreign
 }
+
+/// A column type of the foreign-key type scope.
+///
+/// The scope declares the enum types `e1` and `e2`, each with the one
+/// label `a`, and the domain `d_int` over `integer`
+/// ([`KEY_TYPE_DECLARATIONS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeyType {
+    /// `smallint`.
+    Smallint,
+    /// `integer`.
+    Integer,
+    /// `bigint`.
+    Bigint,
+    /// `numeric`.
+    Numeric,
+    /// `numeric(5,2)`.
+    NumericFiveTwo,
+    /// `real`.
+    Real,
+    /// `double precision`.
+    Double,
+    /// `text`.
+    Text,
+    /// `character varying(10)`.
+    VarcharTen,
+    /// `character(2)`.
+    CharacterTwo,
+    /// `boolean`.
+    Boolean,
+    /// `bytea`.
+    Bytea,
+    /// `date`.
+    Date,
+    /// `time`.
+    Time,
+    /// `timestamp`.
+    Timestamp,
+    /// `timestamp with time zone`.
+    Timestamptz,
+    /// `uuid`.
+    Uuid,
+    /// `json`.
+    Json,
+    /// `jsonb`.
+    Jsonb,
+    /// The enum `e1`.
+    EnumOne,
+    /// The enum `e2`.
+    EnumTwo,
+    /// The domain `d_int`.
+    DomainInt,
+    /// `integer[]`.
+    IntegerArray,
+    /// `bigint[]`.
+    BigintArray,
+    /// `text[]`.
+    TextArray,
+    /// `character varying[]`.
+    VarcharArray,
+    /// `character varying(5)[]`.
+    VarcharFiveArray,
+    /// `d_int[]`.
+    DomainIntArray,
+    /// `json[]`.
+    JsonArray,
+    /// `e1[]`.
+    EnumOneArray,
+}
+
+/// The declarations the foreign-key type scope's scripts start with.
+pub const KEY_TYPE_DECLARATIONS: &str = "CREATE TYPE e1 AS ENUM ('a');\nCREATE TYPE e2 AS ENUM ('a');\nCREATE DOMAIN d_int AS integer;\n";
+
+/// Every type of the foreign-key type scope.
+pub const KEY_TYPES: [KeyType; 30] = [
+    KeyType::Smallint,
+    KeyType::Integer,
+    KeyType::Bigint,
+    KeyType::Numeric,
+    KeyType::NumericFiveTwo,
+    KeyType::Real,
+    KeyType::Double,
+    KeyType::Text,
+    KeyType::VarcharTen,
+    KeyType::CharacterTwo,
+    KeyType::Boolean,
+    KeyType::Bytea,
+    KeyType::Date,
+    KeyType::Time,
+    KeyType::Timestamp,
+    KeyType::Timestamptz,
+    KeyType::Uuid,
+    KeyType::Json,
+    KeyType::Jsonb,
+    KeyType::EnumOne,
+    KeyType::EnumTwo,
+    KeyType::DomainInt,
+    KeyType::IntegerArray,
+    KeyType::BigintArray,
+    KeyType::TextArray,
+    KeyType::VarcharArray,
+    KeyType::VarcharFiveArray,
+    KeyType::DomainIntArray,
+    KeyType::JsonArray,
+    KeyType::EnumOneArray,
+];
+
+impl KeyType {
+    /// The type as a column definition spells it.
+    #[must_use]
+    pub const fn spelling(self) -> &'static str {
+        match self {
+            Self::Smallint => "smallint",
+            Self::Integer => "integer",
+            Self::Bigint => "bigint",
+            Self::Numeric => "numeric",
+            Self::NumericFiveTwo => "numeric(5,2)",
+            Self::Real => "real",
+            Self::Double => "double precision",
+            Self::Text => "text",
+            Self::VarcharTen => "character varying(10)",
+            Self::CharacterTwo => "character(2)",
+            Self::Boolean => "boolean",
+            Self::Bytea => "bytea",
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::Timestamp => "timestamp",
+            Self::Timestamptz => "timestamp with time zone",
+            Self::Uuid => "uuid",
+            Self::Json => "json",
+            Self::Jsonb => "jsonb",
+            Self::EnumOne => "e1",
+            Self::EnumTwo => "e2",
+            Self::DomainInt => "d_int",
+            Self::IntegerArray => "integer[]",
+            Self::BigintArray => "bigint[]",
+            Self::TextArray => "text[]",
+            Self::VarcharArray => "character varying[]",
+            Self::VarcharFiveArray => "character varying(5)[]",
+            Self::DomainIntArray => "d_int[]",
+            Self::JsonArray => "json[]",
+            Self::EnumOneArray => "e1[]",
+        }
+    }
+
+    /// The `pg_type` name of the type after its domain, if any, is replaced
+    /// by its base type, and whether it is an array.
+    const fn catalog_type(self) -> (&'static str, bool) {
+        match self {
+            Self::Smallint => ("int2", false),
+            Self::Integer | Self::DomainInt => ("int4", false),
+            Self::Bigint => ("int8", false),
+            Self::Numeric | Self::NumericFiveTwo => ("numeric", false),
+            Self::Real => ("float4", false),
+            Self::Double => ("float8", false),
+            Self::Text => ("text", false),
+            Self::VarcharTen => ("varchar", false),
+            Self::CharacterTwo => ("bpchar", false),
+            Self::Boolean => ("bool", false),
+            Self::Bytea => ("bytea", false),
+            Self::Date => ("date", false),
+            Self::Time => ("time", false),
+            Self::Timestamp => ("timestamp", false),
+            Self::Timestamptz => ("timestamptz", false),
+            Self::Uuid => ("uuid", false),
+            Self::Json => ("json", false),
+            Self::Jsonb => ("jsonb", false),
+            Self::EnumOne => ("e1", false),
+            Self::EnumTwo => ("e2", false),
+            // An array type is its element type's array: `_int4`, and for a
+            // domain element the domain's own array type.
+            Self::IntegerArray => ("_int4", true),
+            Self::BigintArray => ("_int8", true),
+            Self::TextArray => ("_text", true),
+            Self::VarcharArray | Self::VarcharFiveArray => ("_varchar", true),
+            Self::DomainIntArray => ("_d_int", true),
+            Self::JsonArray => ("_json", true),
+            Self::EnumOneArray => ("_e1", true),
+        }
+    }
+}
+
+/// What `PostgreSQL` makes of a foreign key between two column types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignKeyTypes {
+    /// The foreign key is implemented.
+    Implemented,
+    /// The referenced column cannot be a key part: its type has no default
+    /// B-tree operator class.
+    KeyRefused,
+    /// The two types have no equality the key's operator family holds.
+    Incomparable,
+}
+
+/// The default B-tree operator family of a `pg_type` name (`pg_opclass`
+/// with `opcdefault`), or `None` for a type that has none. Every array
+/// type takes `array_ops`, whatever its element.
+fn btree_family(catalog_type: &str, array: bool) -> Option<&'static str> {
+    if array {
+        return Some("array_ops");
+    }
+    Some(match catalog_type {
+        "int2" | "int4" | "int8" => "integer_ops",
+        "numeric" => "numeric_ops",
+        "float4" | "float8" => "float_ops",
+        "text" | "varchar" => "text_ops",
+        "bpchar" => "bpchar_ops",
+        "bool" => "bool_ops",
+        "bytea" => "bytea_ops",
+        "date" | "timestamp" | "timestamptz" => "datetime_ops",
+        "time" => "time_ops",
+        "uuid" => "uuid_ops",
+        "jsonb" => "jsonb_ops",
+        "e1" | "e2" => "enum_ops",
+        _ => return None,
+    })
+}
+
+/// The input type of the default operator class of a `pg_type` name: the
+/// type itself, except `varchar`, whose class is `text`'s, and the enums
+/// and arrays, whose classes are polymorphic.
+fn opclass_input(catalog_type: &str, array: bool) -> &str {
+    match (catalog_type, array) {
+        ("varchar", false) => "text",
+        (_, true) => "anyarray",
+        ("e1" | "e2", false) => "anyenum",
+        (other, false) => other,
+    }
+}
+
+/// The members of an operator family: the `(left, right)` type pairs it
+/// has an equality operator for (`pg_amop`, strategy 3).
+fn family_has_equality(family: &str, left: &str, right: &str) -> bool {
+    let within = |types: &[&str]| types.contains(&left) && types.contains(&right);
+    match family {
+        "integer_ops" => within(&["int2", "int4", "int8"]),
+        "float_ops" => within(&["float4", "float8"]),
+        "datetime_ops" => within(&["date", "timestamp", "timestamptz"]),
+        "text_ops" => left == "text" && right == "text",
+        "numeric_ops" => left == "numeric" && right == "numeric",
+        "bpchar_ops" => left == "bpchar" && right == "bpchar",
+        "bool_ops" => left == "bool" && right == "bool",
+        "bytea_ops" => left == "bytea" && right == "bytea",
+        "time_ops" => left == "time" && right == "time",
+        "uuid_ops" => left == "uuid" && right == "uuid",
+        "jsonb_ops" => left == "jsonb" && right == "jsonb",
+        "enum_ops" => left == "anyenum" && right == "anyenum",
+        "array_ops" => left == "anyarray" && right == "anyarray",
+        _ => false,
+    }
+}
+
+/// Whether a value of `from` coerces implicitly to `to` (`pg_cast` with
+/// context `i`, a binary-coercible cast counting, and the identity).
+fn coerces_implicitly(from: &str, to: &str) -> bool {
+    from == to
+        || matches!(
+            (from, to),
+            ("int2", "int4" | "int8" | "numeric" | "float4" | "float8")
+                | ("int4", "int8" | "numeric" | "float4" | "float8")
+                | ("int8", "numeric" | "float4" | "float8")
+                | ("numeric", "float4" | "float8")
+                | ("float4", "float8")
+                | ("varchar", "text" | "bpchar")
+                | ("text", "varchar" | "bpchar")
+                | ("bpchar", "text" | "varchar")
+                | ("date", "timestamp" | "timestamptz")
+                | ("timestamp", "timestamptz")
+                | ("e1" | "e2", "anyenum")
+        )
+}
+
+/// What `PostgreSQL` 17 makes of `CREATE TABLE p (k <to> PRIMARY KEY)`
+/// followed by `CREATE TABLE f (k <from> REFERENCES p)`.
+///
+/// This follows `ATAddForeignKeyConstraint`. The key needs the default
+/// B-tree operator class of its type. The foreign key then takes the
+/// equality operator of that class's family between the key's type and
+/// the referencing type; failing that, it coerces the referencing type
+/// implicitly to the class's input type and takes the family's equality
+/// there. A polymorphic class (`anyenum`, `anyarray`) admits only the
+/// key's own type, since the operator's two sides must resolve to one
+/// type. A domain is its base type, and an array of a domain is the
+/// domain's own array type.
+#[must_use]
+pub fn foreign_key_types(from: KeyType, to: KeyType) -> ForeignKeyTypes {
+    let (key_type, key_array) = to.catalog_type();
+    let (ref_type, ref_array) = from.catalog_type();
+    let Some(family) = btree_family(key_type, key_array) else {
+        return ForeignKeyTypes::KeyRefused;
+    };
+    let input = opclass_input(key_type, key_array);
+    if input == "anyenum" || input == "anyarray" {
+        return if key_type == ref_type {
+            ForeignKeyTypes::Implemented
+        } else {
+            ForeignKeyTypes::Incomparable
+        };
+    }
+    if family_has_equality(family, key_type, ref_type)
+        || (!ref_array
+            && coerces_implicitly(ref_type, input)
+            && family_has_equality(family, input, input))
+    {
+        ForeignKeyTypes::Implemented
+    } else {
+        ForeignKeyTypes::Incomparable
+    }
+}

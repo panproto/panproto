@@ -7039,6 +7039,27 @@
               "test": "the_script_scope_has_its_closed_form_count"
             }
           ]
+        },
+        {
+          "id": "postgresql-ddl.foreign-key-types",
+          "anchor": "L-postgresql-ddl-4",
+          "references": [
+            "panproto_reference::pages::postgresql_ddl::foreign_key_types"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_postgresql_ddl",
+              "test": "foreign_key_types_match_the_reference_and_postgresql"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::postgresql_ddl",
+              "test": "foreign_key_types_follow_the_casts_and_operator_families"
+            }
+          ]
         }
       ]
     },

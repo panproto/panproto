@@ -1,20 +1,23 @@
 //! The SQL DDL reader against the independent reference of the postgresql-ddl
 //! page: column types on every bounded spelling, keys and references and
-//! the canonical text on every bounded script, and keys and references on
-//! generated larger scripts.
+//! the canonical text on every bounded script, keys and references on
+//! generated larger scripts, and the foreign keys between every pair of a
+//! scope of column types, against the reference and against the outcomes
+//! measured on `PostgreSQL`.
 
 #![cfg(feature = "tree-sitter")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use panproto_io::postgresql::{parse_ddl, read_ddl};
+use panproto_protocols::database::postgresql::SqlDdlError;
 use panproto_protocols::database::postgresql::{OtherStatements, emit_ddl};
 use panproto_reference::enumerate::postgresql_ddl::{
     ddl_scripts, ddl_scripts_count, type_spellings,
 };
 use panproto_reference::pages::postgresql_ddl::{
-    Column, ColumnConstraint, KeyReading, ReferenceReading, Script, ScriptRefusal, Table,
-    TableForeignKey, TableKey, TableReading, TypeRefusal, canonical_text, column_type, read_script,
-    render,
+    Column, ColumnConstraint, ForeignKeyTypes, KEY_TYPE_DECLARATIONS, KEY_TYPES, KeyReading,
+    ReferenceReading, Script, ScriptRefusal, Table, TableForeignKey, TableKey, TableReading,
+    TypeRefusal, canonical_text, column_type, foreign_key_types, read_script, render,
 };
 use panproto_schema::{KeyPart, KeyRole, RefSource, Schema, canonical_bytes};
 use proptest::prelude::*;
@@ -292,4 +295,72 @@ proptest! {
     ) {
         compare(&script, true);
     }
+}
+
+/// What the reader makes of a foreign key from a column of `from` to a
+/// primary-key column of `to`.
+fn production_foreign_key(from: &str, to: &str) -> ForeignKeyTypes {
+    let script = format!(
+        "{KEY_TYPE_DECLARATIONS}CREATE TABLE p (k {to} PRIMARY KEY);\nCREATE TABLE f (k {from} REFERENCES p);\n"
+    );
+    match read_ddl(&script, OtherStatements::Refuse) {
+        Ok(_) => ForeignKeyTypes::Implemented,
+        Err(SqlDdlError::NoKeyEquality { table, column, .. }) => {
+            assert_eq!((table.as_str(), column.as_str()), ("p", "k"));
+            ForeignKeyTypes::KeyRefused
+        }
+        Err(SqlDdlError::IncomparableTypes { offset, mismatch }) => {
+            assert_eq!(
+                (
+                    mismatch.column.as_str(),
+                    mismatch.target_table.as_str(),
+                    mismatch.target_column.as_str()
+                ),
+                ("k", "p", "k")
+            );
+            // A column constraint's foreign key is placed at its clause.
+            assert_eq!(Some(offset), script.find("REFERENCES p"), "{script}");
+            ForeignKeyTypes::Incomparable
+        }
+        Err(other) => panic!("{from} -> {to}: unexpected refusal {other}"),
+    }
+}
+
+/// Every pair of the reference's scope of column types: the reader agrees
+/// with the reference, and the reference with the outcome `PostgreSQL`
+/// 17.9 gave for the pair (`fixtures/postgresql-foreign-key-types`).
+#[test]
+fn foreign_key_types_match_the_reference_and_postgresql() {
+    let measured: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/postgresql-foreign-key-types/matrix.json"
+    ))
+    .unwrap();
+    let measured_types: Vec<&str> = measured["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    let spellings: Vec<&str> = KEY_TYPES.iter().map(|t| t.spelling()).collect();
+    assert_eq!(measured_types, spellings);
+    let mut implemented = 0;
+    for to in KEY_TYPES {
+        for from in KEY_TYPES {
+            let reference = foreign_key_types(from, to);
+            let expected = match measured["outcomes"][to.spelling()][from.spelling()].as_str() {
+                Some("implemented") => ForeignKeyTypes::Implemented,
+                Some("key-refused") => ForeignKeyTypes::KeyRefused,
+                Some("incomparable") => ForeignKeyTypes::Incomparable,
+                other => panic!("no measured outcome for {from:?} -> {to:?}: {other:?}"),
+            };
+            assert_eq!(reference, expected, "reference, {from:?} -> {to:?}");
+            assert_eq!(
+                production_foreign_key(from.spelling(), to.spelling()),
+                reference,
+                "reader, {from:?} -> {to:?}"
+            );
+            implemented += usize::from(reference == ForeignKeyTypes::Implemented);
+        }
+    }
+    assert_eq!(implemented, 79);
 }

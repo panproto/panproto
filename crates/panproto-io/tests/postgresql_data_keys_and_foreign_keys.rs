@@ -1,15 +1,18 @@
 //! The keys and foreign keys of `PostgreSQL` data: primary-key and unique
 //! violations reported by the shared validation, and foreign keys resolved
 //! to the rows they reference by the shared reference resolution, with
-//! composite keys, `MATCH SIMPLE` and `MATCH FULL`, and unresolved and
-//! ambiguous references reported.
+//! composite keys, `MATCH SIMPLE` and `MATCH FULL`, labelled nulls, and
+//! unresolved and ambiguous references reported.
 
 #![cfg(feature = "tree-sitter")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use panproto_inst::validation::{CheckKind, validate_table};
-use panproto_inst::{GInstance, ResolutionUnresolvedReason as UnresolvedReason};
-use panproto_io::postgresql::{DumpReading, read_dump, resolve_foreign_keys};
+use panproto_inst::value::Value;
+use panproto_inst::{GInstance, ResolutionUnresolvedReason as UnresolvedReason, RowId};
+use panproto_io::postgresql::{
+    DumpReading, SqlDataError, WriteRefusal, read_dump, resolve_foreign_keys, write_data,
+};
 use panproto_io::{ResolveError, ResolveOptions, default_registry};
 use panproto_protocols::database::postgresql::{OtherStatements, protocol};
 
@@ -138,5 +141,73 @@ fn the_registry_resolves_postgresql_rows_to_a_graph() {
         registry
             .supports_semantic_for("postgresql", &reading.schema)
             .unwrap()
+    );
+}
+
+/// Put `value` in `column` of row `row`.
+fn set(reading: &mut DumpReading, row: u32, column: &str, value: Value) {
+    reading
+        .instance
+        .row_mut(RowId(row))
+        .expect("the row exists")
+        .insert(column.to_owned(), value);
+}
+
+#[test]
+fn a_labelled_null_key_part_is_a_value_equal_only_to_itself() {
+    // Rows: city 0; country 1 ('fr'), 2 ('de'); pair 3 (1, 1), 4 (1, 2).
+    let mut reading = read("INSERT INTO city VALUES (1, 'fr', NULL, NULL, NULL, NULL);");
+    // The city's key and the key of 'fr' hold the same labelled null, as the
+    // chase of a migration leaves them: the city references that country.
+    set(&mut reading, 0, "country", Value::LabeledNull(7));
+    set(&mut reading, 1, "code", Value::LabeledNull(7));
+    let (graph, complement) = resolve_foreign_keys(
+        &reading.schema,
+        &reading.instance,
+        ResolveOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(edges(&graph), vec![(0, 1, "city_country_fkey".to_owned())]);
+    assert_eq!(complement.unresolved.len(), 0);
+
+    // A labelled null no key holds is not `NULL`: the reference dangles.
+    set(&mut reading, 0, "country", Value::LabeledNull(8));
+    let refused = resolve_foreign_keys(
+        &reading.schema,
+        &reading.instance,
+        ResolveOptions::default(),
+    );
+    assert!(
+        matches!(refused, Err(ResolveError::DanglingReference { .. })),
+        "{refused:?}"
+    );
+
+    // Under `MATCH FULL`, a key with one labelled-null part and one `NULL`
+    // part has some but not all parts `NULL`, and is refused.
+    set(&mut reading, 0, "country", Value::Null);
+    set(&mut reading, 0, "c", Value::LabeledNull(9));
+    let refused = resolve_foreign_keys(
+        &reading.schema,
+        &reading.instance,
+        ResolveOptions::default(),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+#[test]
+fn the_writer_refuses_a_labelled_null() {
+    let mut reading = read("INSERT INTO city VALUES (1, 'fr', NULL, NULL, NULL, NULL);");
+    set(&mut reading, 0, "a", Value::LabeledNull(3));
+    let refused = write_data(&reading.schema, &reading.instance);
+    assert!(
+        matches!(
+            &refused,
+            Err(SqlDataError::Unwritable {
+                table,
+                column: Some(column),
+                reason: WriteRefusal::LabelledNull,
+            }) if table == "city" && column == "a"
+        ),
+        "{refused:?}"
     );
 }

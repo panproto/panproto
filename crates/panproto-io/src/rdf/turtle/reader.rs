@@ -20,9 +20,10 @@ use super::super::{
 };
 use super::{
     InvalidBaseIri, RDF_FIRST, RDF_NIL, RDF_REST, RDF_TYPE, XSD_BOOLEAN, XSD_DECIMAL, XSD_DOUBLE,
-    XSD_INTEGER, decode_local, resolve_iri, write,
+    XSD_INTEGER, decode_local, write,
 };
 use crate::error::{EmitInstanceError, ParseInstanceError, UnifiedCodecError};
+use crate::resolution::resolve_uri_reference;
 use crate::traits::{GraphInstanceEmitter, GraphInstanceParser};
 use crate::unified_codec::language_parser;
 
@@ -197,15 +198,12 @@ impl<'a> Walk<'_, 'a> {
         if is_absolute_iri(&reference) {
             return Ok(reference);
         }
-        self.base.as_deref().map_or_else(
-            || {
-                Err(RdfReadError::new(
-                    node.start + 1,
-                    RdfReadErrorKind::RelativeIri,
-                ))
-            },
-            |base| Ok(resolve_iri(base, &reference)),
-        )
+        // The base in force is absolute (`with_base` and `@base` admit no
+        // other), so a reference stays relative only when there is none.
+        self.base
+            .as_deref()
+            .and_then(|base| resolve_uri_reference(base, &reference))
+            .ok_or_else(|| RdfReadError::new(node.start + 1, RdfReadErrorKind::RelativeIri))
     }
 
     /// The IRI a `prefixed_name` denotes.

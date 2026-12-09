@@ -7,8 +7,8 @@ use super::ShapeRow;
 /// The rows of this family, one per declaration.
 ///
 /// A CSV or TSV file is a table and stays one; a TOML document is a tree and stays
-/// one; a YAML document parses as a tree whose anchors and aliases make it a
-/// graph once resolved.
+/// one. A YAML document is read as a tree and stays one: the route refuses an
+/// alias, the one construct that would make it a graph.
 pub(super) const ROWS: &[ShapeRow] = &[
     ShapeRow {
         protocol: "csv",
@@ -28,6 +28,6 @@ pub(super) const ROWS: &[ShapeRow] = &[
     ShapeRow {
         protocol: "yaml",
         syntactic: InstanceShapeKind::Tree,
-        semantic: InstanceShapeKind::Graph,
+        semantic: InstanceShapeKind::Tree,
     },
 ];
