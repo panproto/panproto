@@ -6970,6 +6970,28 @@
               "test": "directory_fields_are_written_as_copy_writes_them"
             }
           ]
+        },
+        {
+          "id": "postgresql-data.preserving-edits",
+          "anchor": "L-postgresql-data-5",
+          "references": [
+            "panproto_reference::pages::postgresql_data::edit",
+            "panproto_reference::pages::postgresql_data::render"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_postgresql_data",
+              "test": "preserving_edits_match_the_reference_on_every_bounded_script"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::postgresql_data",
+              "test": "a_preserving_edit_rewrites_only_the_constant_of_the_cell"
+            }
+          ]
         }
       ]
     },

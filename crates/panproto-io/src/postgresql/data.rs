@@ -18,9 +18,15 @@
 //! interleaves its tables. Keys, foreign keys and `NOT NULL` are not
 //! checked here: the shared validation and reference resolution read them
 //! from the schema.
+//!
+//! The format-preserving route ([`PostgresqlCodec::parse_table_preserving`]
+//! and [`write_preserving`]) keeps the script's text and the constant that
+//! writes each cell, and writes an instance back by rewriting only the
+//! constants of the cells whose values changed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use panproto_gat::Name;
 use panproto_inst::{FInstance, Row, RowId, Value};
@@ -103,6 +109,49 @@ pub enum WriteRefusal {
     /// A value its column's type does not write exactly.
     #[error("{0}")]
     Value(ValueRefusal),
+    /// The instance differs from the one the preserved script was read as
+    /// in more than cell values.
+    #[error("the instance differs in more than cell values: {detail}")]
+    StructuralEdit {
+        /// What differs.
+        detail: String,
+    },
+    /// A changed cell the script writes with no constant: its column is
+    /// left out of the statement, which gives it its default.
+    #[error("row {row} takes the cell from its column's default, which no constant writes")]
+    ImplicitCell {
+        /// The row's id.
+        row: u32,
+    },
+    /// The rewritten script does not read back as the instance.
+    #[error("the rewritten script does not read back as the instance")]
+    ReadBackDiffers,
+}
+
+/// The constant that writes a cell in a preserved script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellConstant {
+    /// The constant's bytes in the script (`DEFAULT` included).
+    pub span: Range<usize>,
+    /// Whether `standard_conforming_strings` is on at its statement.
+    pub standard_strings: bool,
+}
+
+/// The constants that write the cells of a script, by table, row id and
+/// column.
+pub type CellConstants = BTreeMap<(String, u32, String), CellConstant>;
+
+/// The complement of the format-preserving `PostgreSQL` route: the
+/// script's text, the instance it was read as, and the constant that writes
+/// each cell. A cell with no constant takes its column's default.
+#[derive(Clone, Debug)]
+pub struct PostgresqlComplement {
+    /// The script's text.
+    pub source: String,
+    /// The instance the script was read as.
+    pub instance: FInstance,
+    /// The constant of each cell a constant writes.
+    pub cells: CellConstants,
 }
 
 /// Read a script of `PostgreSQL` 17 DDL and `INSERT` statements into its
@@ -114,15 +163,26 @@ pub enum WriteRefusal {
 /// refuses, an `INSERT` the reader does not read, or else the first value
 /// refused, in script order.
 pub fn read_dump(src: &str, others: OtherStatements) -> Result<DumpReading, SqlDataError> {
+    dump_with_cells(src, others).map(|(reading, _)| reading)
+}
+
+/// [`read_dump`], with the constant that writes each cell.
+fn dump_with_cells(
+    src: &str,
+    others: OtherStatements,
+) -> Result<(DumpReading, CellConstants), SqlDataError> {
     let tree = parse(src)?;
     let script = Script::read(src, &tree, false);
     let reading = read_statements(script.statements, others)?;
-    let instance = rows(src, &reading.schema, &script.inserts)?;
-    Ok(DumpReading {
-        schema: reading.schema,
-        instance,
-        not_read: reading.not_read,
-    })
+    let (instance, cells) = rows(src, &reading.schema, &script.inserts)?;
+    Ok((
+        DumpReading {
+            schema: reading.schema,
+            instance,
+            not_read: reading.not_read,
+        },
+        cells,
+    ))
 }
 
 /// Read the `INSERT` statements of a script that declares no schema (a
@@ -138,6 +198,15 @@ pub fn read_data(
     schema: &Schema,
     others: OtherStatements,
 ) -> Result<DumpReading, SqlDataError> {
+    data_with_cells(src, schema, others).map(|(reading, _)| reading)
+}
+
+/// [`read_data`], with the constant that writes each cell.
+fn data_with_cells(
+    src: &str,
+    schema: &Schema,
+    others: OtherStatements,
+) -> Result<(DumpReading, CellConstants), SqlDataError> {
     let tree = parse(src)?;
     let script = Script::read(src, &tree, true);
     let mut not_read = Vec::new();
@@ -158,12 +227,15 @@ pub fn read_data(
             _ => {}
         }
     }
-    let instance = rows(src, schema, &script.inserts)?;
-    Ok(DumpReading {
-        schema: schema.clone(),
-        instance,
-        not_read,
-    })
+    let (instance, cells) = rows(src, schema, &script.inserts)?;
+    Ok((
+        DumpReading {
+            schema: schema.clone(),
+            instance,
+            not_read,
+        },
+        cells,
+    ))
 }
 
 /// Whether a script declares or changes a table, type or key: whether it
@@ -721,14 +793,16 @@ pub fn number_rows(by_table: BTreeMap<String, Vec<Row>>) -> FInstance {
     instance
 }
 
-/// Read the rows of the pending inserts against `schema`.
+/// Read the rows of the pending inserts against `schema`, with the
+/// constant that writes each cell.
 fn rows(
     src: &str,
     schema: &Schema,
     inserts: &[PendingInsert<'_>],
-) -> Result<FInstance, SqlDataError> {
+) -> Result<(FInstance, CellConstants), SqlDataError> {
     let w = Walk { src };
     let mut by_table: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    let mut written: BTreeMap<String, Vec<BTreeMap<String, CellConstant>>> = BTreeMap::new();
     for insert in inserts {
         let statement = w.insert_rows(insert.node, insert.standard_strings)?;
         let table = &statement.table;
@@ -737,32 +811,7 @@ fn rows(
                 offset: table.offset,
                 name: table.text.clone(),
             })?;
-        let targets: Vec<usize> = match &statement.columns {
-            Some(names) => {
-                let mut seen = BTreeSet::new();
-                names
-                    .iter()
-                    .map(|n| {
-                        if !seen.insert(n.text.clone()) {
-                            return Err(SqlDdlError::Duplicate {
-                                offset: n.offset,
-                                what: "column",
-                                name: n.text.clone(),
-                            });
-                        }
-                        table_columns
-                            .iter()
-                            .position(|c| c.name == n.text)
-                            .ok_or_else(|| SqlDdlError::UnknownColumn {
-                                offset: n.offset,
-                                table: table.text.clone(),
-                                column: n.text.clone(),
-                            })
-                    })
-                    .collect::<Result<_, _>>()?
-            }
-            None => (0..table_columns.len()).collect(),
-        };
+        let targets = target_columns(statement.columns.as_deref(), table, &table_columns)?;
         for row_constants in statement.rows {
             let given = row_constants.len();
             let first = row_constants.first().map_or(insert.node, |(n, _)| *n);
@@ -783,8 +832,16 @@ fn rows(
                 .into());
             }
             let mut row: Row = HashMap::new();
+            let mut row_written = BTreeMap::new();
             for ((node, constant), &index) in row_constants.into_iter().zip(&targets) {
                 let column = &table_columns[index];
+                row_written.insert(
+                    column.name.clone(),
+                    CellConstant {
+                        span: node.start_byte()..node.end_byte(),
+                        standard_strings: insert.standard_strings,
+                    },
+                );
                 if matches!(constant, Constant::Default) {
                     // Read below, as a column left out is.
                     continue;
@@ -813,9 +870,62 @@ fn rows(
                 row.insert(column.name.clone(), Value::Null);
             }
             by_table.entry(table.text.clone()).or_default().push(row);
+            written
+                .entry(table.text.clone())
+                .or_default()
+                .push(row_written);
         }
     }
-    Ok(number_rows(by_table))
+    Ok((number_rows(by_table), number_cells(written)))
+}
+
+/// The positions of an `INSERT`'s target columns among `table_columns`:
+/// the listed ones, or all in order.
+fn target_columns(
+    listed: Option<&[super::Name]>,
+    table: &super::Name,
+    table_columns: &[Column],
+) -> Result<Vec<usize>, SqlDdlError> {
+    let Some(names) = listed else {
+        return Ok((0..table_columns.len()).collect());
+    };
+    let mut seen = BTreeSet::new();
+    names
+        .iter()
+        .map(|n| {
+            if !seen.insert(n.text.clone()) {
+                return Err(SqlDdlError::Duplicate {
+                    offset: n.offset,
+                    what: "column",
+                    name: n.text.clone(),
+                });
+            }
+            table_columns
+                .iter()
+                .position(|c| c.name == n.text)
+                .ok_or_else(|| SqlDdlError::UnknownColumn {
+                    offset: n.offset,
+                    table: table.text.clone(),
+                    column: n.text.clone(),
+                })
+        })
+        .collect()
+}
+
+/// The constants of each row's cells keyed by the ids [`number_rows`]
+/// gives the rows: tables in name order, rows in script order, from zero.
+fn number_cells(written: BTreeMap<String, Vec<BTreeMap<String, CellConstant>>>) -> CellConstants {
+    let mut cells = CellConstants::new();
+    let mut next = 0u32;
+    for (table, table_rows) in written {
+        for row_written in table_rows {
+            for (column, constant) in row_written {
+                cells.insert((table.clone(), next, column), constant);
+            }
+            next += 1;
+        }
+    }
+    cells
 }
 
 fn read_constant(
@@ -990,6 +1100,150 @@ pub fn write_dump(schema: &Schema, instance: &FInstance) -> Result<String, SqlDa
     Ok(out)
 }
 
+/// Refuse `instance` when it differs from `original` in more than cell
+/// values: a table or row added or removed, or a row given other columns.
+fn structural_difference(instance: &FInstance, original: &FInstance) -> Result<(), SqlDataError> {
+    let refuse = |table: &str, detail: String| SqlDataError::Unwritable {
+        table: table.to_owned(),
+        column: None,
+        reason: WriteRefusal::StructuralEdit { detail },
+    };
+    let mut tables: Vec<&Name> = instance
+        .table_names()
+        .into_iter()
+        .chain(original.table_names())
+        .collect();
+    tables.sort_unstable();
+    tables.dedup();
+    for table in tables {
+        let now = instance.rows(table);
+        let then = original.rows(table);
+        let ids = |rows: &[(RowId, &Row)]| rows.iter().map(|(id, _)| id.0).collect::<Vec<_>>();
+        if ids(&now) != ids(&then) {
+            return Err(refuse(table, "a row was added or removed".to_owned()));
+        }
+        for ((id, row), (_, before)) in now.iter().zip(&then) {
+            let mut columns: Vec<&String> = row.keys().collect();
+            let mut columns_before: Vec<&String> = before.keys().collect();
+            columns.sort_unstable();
+            columns_before.sort_unstable();
+            if columns != columns_before {
+                return Err(refuse(table, format!("row {} has other columns", id.0)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The constant that writes `value` in a column of type `ty` in a statement
+/// that reads strings with `standard_conforming_strings` set to
+/// `standard`: the constant [`write_data`] writes, as an escape string
+/// constant when the setting is off and the constant holds a backslash,
+/// which a standard string would then read as an escape.
+fn preserving_literal(
+    value: &Value,
+    ty: &ColumnType,
+    standard: bool,
+) -> Result<String, ValueRefusal> {
+    let text = literal(value, ty)?;
+    if standard || !text.contains('\\') {
+        return Ok(text);
+    }
+    Ok(format!("E{}", text.replace('\\', "\\\\")))
+}
+
+/// Write `instance` back into the script `complement` preserves.
+///
+/// An instance equal to the one read is written as the script's text. A
+/// cell whose value changed has its constant (a `DEFAULT` included)
+/// rewritten as [`write_data`] writes the value, and nothing else changes;
+/// under `standard_conforming_strings` off, a constant holding a backslash
+/// is written as an escape string constant. The rewritten script is read
+/// back against `schema` and must give `instance`.
+///
+/// # Errors
+///
+/// [`SqlDataError::Unwritable`] for what [`write_data`] refuses, for an
+/// instance that differs from the one read in more than cell values
+/// ([`WriteRefusal::StructuralEdit`]), for a changed cell no constant
+/// writes ([`WriteRefusal::ImplicitCell`]), and for a script that does not
+/// read back as `instance` ([`WriteRefusal::ReadBackDiffers`]).
+pub fn write_preserving(
+    schema: &Schema,
+    instance: &FInstance,
+    complement: &PostgresqlComplement,
+) -> Result<String, SqlDataError> {
+    let tables = instance_rows(schema, instance)?;
+    structural_difference(instance, &complement.instance)?;
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for (table, table_columns, _) in &tables {
+        let before: BTreeMap<RowId, &Row> = complement.instance.rows(table).into_iter().collect();
+        for (id, row) in instance.rows(table) {
+            for column in table_columns {
+                let value = row.get(&column.name).unwrap_or(&Value::Null);
+                if before[&id].get(&column.name) == Some(value) {
+                    continue;
+                }
+                let unwritable = |reason| SqlDataError::Unwritable {
+                    table: table.clone(),
+                    column: Some(column.name.clone()),
+                    reason,
+                };
+                let Some(constant) =
+                    complement
+                        .cells
+                        .get(&(table.clone(), id.0, column.name.clone()))
+                else {
+                    return Err(unwritable(WriteRefusal::ImplicitCell { row: id.0 }));
+                };
+                let text = preserving_literal(value, &column.ty, constant.standard_strings)
+                    .map_err(|reason| unwritable(WriteRefusal::Value(reason)))?;
+                edits.push((constant.span.clone(), text));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok(complement.source.clone());
+    }
+    edits.sort_by_key(|(span, _)| span.start);
+    let mut out = String::with_capacity(complement.source.len());
+    let mut at = 0;
+    for (span, text) in edits {
+        out.push_str(&complement.source[at..span.start]);
+        out.push_str(&text);
+        at = span.end;
+    }
+    out.push_str(&complement.source[at..]);
+    match read_against(schema, &out) {
+        Ok((again, _)) if again == *instance => Ok(out),
+        _ => Err(SqlDataError::Unwritable {
+            table: String::new(),
+            column: None,
+            reason: WriteRefusal::ReadBackDiffers,
+        }),
+    }
+}
+
+/// Read `src` against `schema` as the codec reads it: as data-only when
+/// it declares no schema, and otherwise as a dump that must declare exactly
+/// `schema`. `None` in place of the reading's error is a script that
+/// declares another schema.
+fn read_against(
+    schema: &Schema,
+    src: &str,
+) -> Result<(FInstance, CellConstants), Option<SqlDataError>> {
+    if !declares_schema(src).map_err(|e| Some(e.into()))? {
+        let (reading, cells) = data_with_cells(src, schema, OtherStatements::List)?;
+        return Ok((reading.instance, cells));
+    }
+    let (reading, cells) = dump_with_cells(src, OtherStatements::List)?;
+    let ddl = |s: &Schema| panproto_protocols::database::postgresql::emit_ddl(s).ok();
+    if ddl(&reading.schema) != ddl(schema) || ddl(schema).is_none() {
+        return Err(None);
+    }
+    Ok((reading.instance, cells))
+}
+
 /// The table codec of the `postgresql` protocol: a script of DDL and
 /// `INSERT` statements, read and written as [`read_dump`] and
 /// [`write_dump`] do.
@@ -1004,6 +1258,83 @@ pub struct PostgresqlCodec;
 
 const PROTOCOL: &str = "postgresql";
 
+impl PostgresqlCodec {
+    /// Read `input` against `schema` as [`parse_table`](crate::traits::TableInstanceParser::parse_table)
+    /// does, with the complement [`write_preserving`] writes it back with.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse_table`](crate::traits::TableInstanceParser::parse_table).
+    pub fn parse_table_preserving(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<(FInstance, PostgresqlComplement), crate::error::ParseInstanceError> {
+        let src = text_of(input)?;
+        let (instance, cells) = read_against(schema, src).map_err(parse_refusal)?;
+        Ok((
+            instance.clone(),
+            PostgresqlComplement {
+                source: src.to_owned(),
+                instance,
+                cells,
+            },
+        ))
+    }
+
+    /// Write `instance` back into the script `complement` preserves, as
+    /// [`write_preserving`] writes it.
+    ///
+    /// # Errors
+    ///
+    /// [`EmitInstanceError::Emit`](crate::error::EmitInstanceError::Emit)
+    /// carrying [`write_preserving`]'s refusal.
+    pub fn emit_table_preserving(
+        &self,
+        schema: &Schema,
+        instance: &FInstance,
+        complement: &PostgresqlComplement,
+    ) -> Result<Vec<u8>, crate::error::EmitInstanceError> {
+        write_preserving(schema, instance, complement)
+            .map(String::into_bytes)
+            .map_err(|e| crate::error::EmitInstanceError::Emit {
+                protocol: PROTOCOL.to_owned(),
+                message: e.to_string(),
+            })
+    }
+}
+
+/// The text of a script, refused when it is not UTF-8.
+fn text_of(input: &[u8]) -> Result<&str, crate::error::ParseInstanceError> {
+    std::str::from_utf8(input).map_err(|e| crate::error::ParseInstanceError::Parse {
+        protocol: PROTOCOL.to_owned(),
+        message: format!("not UTF-8 at byte {}", e.valid_up_to()),
+    })
+}
+
+/// The parse refusal of a reading's error, `None` being a script that
+/// declares another schema.
+fn parse_refusal(error: Option<SqlDataError>) -> crate::error::ParseInstanceError {
+    use crate::error::ParseInstanceError;
+    match error {
+        None => ParseInstanceError::SchemaMismatch {
+            protocol: PROTOCOL.to_owned(),
+            message: "the script declares a schema other than the one given".to_owned(),
+        },
+        Some(SqlDataError::Script(SqlDdlError::Unsupported { offset, feature })) => {
+            ParseInstanceError::UnsupportedFeature {
+                protocol: PROTOCOL.to_owned(),
+                feature,
+                byte_offset: u64::try_from(offset).ok(),
+            }
+        }
+        Some(other) => ParseInstanceError::Parse {
+            protocol: PROTOCOL.to_owned(),
+            message: other.to_string(),
+        },
+    }
+}
+
 impl crate::traits::TableInstanceParser for PostgresqlCodec {
     fn protocol_name(&self) -> &str {
         PROTOCOL
@@ -1014,37 +1345,10 @@ impl crate::traits::TableInstanceParser for PostgresqlCodec {
         schema: &Schema,
         input: &[u8],
     ) -> Result<FInstance, crate::error::ParseInstanceError> {
-        use crate::error::ParseInstanceError;
-        let parse_error = |message: String| ParseInstanceError::Parse {
-            protocol: PROTOCOL.to_owned(),
-            message,
-        };
-        let src = std::str::from_utf8(input)
-            .map_err(|e| parse_error(format!("not UTF-8 at byte {}", e.valid_up_to())))?;
-        let refused = |error: SqlDataError| match error {
-            SqlDataError::Script(SqlDdlError::Unsupported { offset, feature }) => {
-                ParseInstanceError::UnsupportedFeature {
-                    protocol: PROTOCOL.to_owned(),
-                    feature,
-                    byte_offset: u64::try_from(offset).ok(),
-                }
-            }
-            other => parse_error(other.to_string()),
-        };
-        if !declares_schema(src).map_err(|e| refused(e.into()))? {
-            return Ok(read_data(src, schema, OtherStatements::List)
-                .map_err(refused)?
-                .instance);
-        }
-        let reading = read_dump(src, OtherStatements::List).map_err(refused)?;
-        let ddl = |s: &Schema| panproto_protocols::database::postgresql::emit_ddl(s).ok();
-        if ddl(&reading.schema) != ddl(schema) || ddl(schema).is_none() {
-            return Err(ParseInstanceError::SchemaMismatch {
-                protocol: PROTOCOL.to_owned(),
-                message: "the script declares a schema other than the one given".to_owned(),
-            });
-        }
-        Ok(reading.instance)
+        let src = text_of(input)?;
+        read_against(schema, src)
+            .map(|(instance, _)| instance)
+            .map_err(parse_refusal)
     }
 }
 
