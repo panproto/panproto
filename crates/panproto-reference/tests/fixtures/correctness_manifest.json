@@ -8804,7 +8804,8 @@
           "anchor": "L-graphql-1",
           "references": [
             "panproto_reference::pages::graphql::read",
-            "panproto_reference::pages::graphql::render"
+            "panproto_reference::pages::graphql::render",
+            "panproto_reference::pages::graphql::render_escaped"
           ],
           "consumers": [
             {
@@ -8830,6 +8831,18 @@
               "crate": "panproto-reference",
               "binary": "panproto-reference::graphql",
               "test": "every_breaking_choice_is_refused_by_its_rule"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::graphql",
+              "test": "schema_extensions_add_their_directives_and_operation_types"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::graphql",
+              "test": "escaped_strings_spell_every_other_character_as_an_escape"
             }
           ]
         },

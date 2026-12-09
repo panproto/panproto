@@ -4,7 +4,7 @@ panproto is under the [MIT licence](LICENSE). The repository also carries materi
 
 ## Tree-sitter grammars
 
-The vendored grammars under `grammars/` keep their upstream licences, copied unchanged into `grammars/<name>/LICENSE`. A binary that compiles a grammar in carries that grammar's terms with it; [`crates/panproto-grammars/README.md`](crates/panproto-grammars/README.md#license) lists the grammars whose licences ask for their notice in a binary distribution's documentation. `tools/fetch-grammars.py` refuses a grammar whose licence file is not permissive.
+The vendored grammars under `grammars/` keep their upstream licences, copied unchanged into `grammars/<name>/LICENSE`. The GraphQL grammar is vendored from [panproto/tree-sitter-graphql](https://github.com/panproto/tree-sitter-graphql), a fork of [bkegley/tree-sitter-graphql](https://github.com/bkegley/tree-sitter-graphql) (MIT) that keeps its licence and parses the September 2025 escape sequences, block string quotes and schema extensions. A binary that compiles a grammar in carries that grammar's terms with it; [`crates/panproto-grammars/README.md`](crates/panproto-grammars/README.md#license) lists the grammars whose licences ask for their notice in a binary distribution's documentation. `tools/fetch-grammars.py` refuses a grammar whose licence file is not permissive.
 
 ## Conformance corpora
 
@@ -27,7 +27,7 @@ The conformance tests of `panproto-io` read corpora under [`crates/panproto-io/t
 | `sakila` | [jOOQ/sakila](https://github.com/jOOQ/sakila) | `aed53ce6` | BSD-2-Clause | `LICENSE` (upstream, unchanged) |
 | `toml-test` | [toml-lang/toml-test](https://github.com/toml-lang/toml-test) | `96fd0884` | MIT | `LICENSE` (upstream, unchanged) |
 | `yaml-test-suite` | [yaml/yaml-test-suite](https://github.com/yaml/yaml-test-suite) (`data` branch) | `6ad3d2c6` | MIT (the `main` branch's `License` at `da267a5c`; the `data` branch has no licence file) | `License` (upstream, unchanged) |
-| `edgelist`, `bson-spec`, `openapi/invalid`, `asyncapi/invalid`, `graphql/invalid`, `cddl/invalid` | written for panproto from the specifications each case names | none | MIT, as the repository | none needed |
+| `edgelist`, `bson-spec`, `openapi/invalid`, `asyncapi/invalid`, `graphql/invalid`, `graphql/written`, `cddl/invalid` | written for panproto from the specifications each case names | none | MIT, as the repository | none needed |
 
 One corpus is not kept in the repository because its licence is not permissive:
 

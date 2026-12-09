@@ -1,0 +1,146 @@
+================================================================================
+String escape sequences
+================================================================================
+
+type Query {
+  a(x: String = "a\nb\"c\\d\/e\bf\fg\rh\ti é \u{1F600} 😀"): Int
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (document
+    (definition
+      (type_system_definition
+        (type_definition
+          (object_type_definition
+            (name)
+            (fields_definition
+              (field_definition
+                (name)
+                (arguments_definition
+                  (input_value_definition
+                    (name)
+                    (type
+                      (named_type
+                        (name)))
+                    (default_value
+                      (value
+                        (string_value)))))
+                (type
+                  (named_type
+                    (name)))))))))))
+
+================================================================================
+An escape outside the specification is not a string
+:error
+================================================================================
+
+scalar A @d(x: "\q")
+
+--------------------------------------------------------------------------------
+
+================================================================================
+A Unicode escape of fewer than four digits is not a string
+:error
+================================================================================
+
+scalar A @d(x: "\u12")
+
+--------------------------------------------------------------------------------
+
+================================================================================
+Block strings with quotes before the closing triple quote
+================================================================================
+
+"""one quote before the close""""
+scalar A
+"""two quotes before the close"""""
+scalar B
+"""an escaped \""" inside"""
+scalar C
+"""quotes " and "" inside"""
+scalar D
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (document
+    (definition
+      (type_system_definition
+        (type_definition
+          (scalar_type_definition
+            (description
+              (string_value))
+            (name)))))
+    (definition
+      (type_system_definition
+        (type_definition
+          (scalar_type_definition
+            (description
+              (string_value))
+            (name)))))
+    (definition
+      (type_system_definition
+        (type_definition
+          (scalar_type_definition
+            (description
+              (string_value))
+            (name)))))
+    (definition
+      (type_system_definition
+        (type_definition
+          (scalar_type_definition
+            (description
+              (string_value))
+            (name)))))))
+
+================================================================================
+A block string holds no unescaped triple quote
+:error
+================================================================================
+
+"""a""""""
+scalar A
+
+--------------------------------------------------------------------------------
+
+================================================================================
+Schema extensions
+================================================================================
+
+extend schema @a
+extend schema @b { mutation: Mutation subscription: Subscription }
+extend schema { query: Query }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (document
+    (definition
+      (type_system_extension
+        (schema_extension
+          (directives
+            (directive
+              (name))))))
+    (definition
+      (type_system_extension
+        (schema_extension
+          (directives
+            (directive
+              (name)))
+          (root_operation_type_definition
+            (operation_type)
+            (named_type
+              (name)))
+          (root_operation_type_definition
+            (operation_type)
+            (named_type
+              (name))))))
+    (definition
+      (type_system_extension
+        (schema_extension
+          (root_operation_type_definition
+            (operation_type)
+            (named_type
+              (name))))))))
