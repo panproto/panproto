@@ -6103,33 +6103,70 @@ mod tests {
             }
         }
 
+        /// A case keeping only `g` when `g` is 0, its branch followed by
+        /// `then`.
+        fn keep_g_when_zero(then: Vec<FieldTransform>) -> FieldTransform {
+            let mut transforms = vec![FieldTransform::KeepFields {
+                keys: vec!["g".to_owned()],
+            }];
+            transforms.extend(then);
+            FieldTransform::Case {
+                branches: vec![panproto_inst::CaseBranch {
+                    predicate: Expr::Builtin(
+                        panproto_expr::BuiltinOp::Eq,
+                        vec![Expr::Var("g".into()), Expr::Lit(Literal::Int(0))],
+                    ),
+                    transforms,
+                }],
+            }
+        }
+
+        fn kept_source() -> Node {
+            let mut source = Node::new(0, "a");
+            source.extra_fields.insert("g".to_owned(), Value::Int(0));
+            source.extra_fields.insert("f".to_owned(), Value::Int(9));
+            source
+        }
+
         #[test]
         fn disabling_a_keep_branch_cannot_reintroduce_a_hidden_field() {
+            // Put reads the branch off the view, which selects none, so the
+            // hidden field is a coordinate the view shows absent: put removes
+            // it rather than showing it again.
             for terms in [false, true] {
-                let transform = FieldTransform::Case {
-                    branches: vec![panproto_inst::CaseBranch {
-                        predicate: Expr::Builtin(
-                            panproto_expr::BuiltinOp::Eq,
-                            vec![Expr::Var("g".into()), Expr::Lit(Literal::Int(0))],
-                        ),
-                        transforms: vec![FieldTransform::KeepFields {
-                            keys: vec!["g".to_owned()],
-                        }],
-                    }],
-                };
-                let mut source = Node::new(0, "a");
-                source.extra_fields.insert("g".to_owned(), Value::Int(0));
-                source.extra_fields.insert("f".to_owned(), Value::Int(9));
-                assert_refusal(
-                    &lens(transform, terms),
-                    &source,
+                assert_roundtrip(
+                    &lens(keep_g_when_zero(Vec::new()), terms),
+                    &kept_source(),
                     |node| {
                         node.extra_fields.insert("g".to_owned(), Value::Int(1));
                         assert!(!node.extra_fields.contains_key("f"));
                     },
-                    &PutDomainError::TransformNotInvertible {
+                );
+            }
+        }
+
+        #[test]
+        fn disabling_a_keep_branch_that_rewrites_its_discriminator_is_a_branch_switch() {
+            // The branch rewrites `g`, so put keeps the branch get selected,
+            // and the restored source, holding the hidden field, selects none.
+            let rewrite = FieldTransform::ApplyExpr {
+                key: "g".to_owned(),
+                expr: Expr::Var("g".into()),
+                inverse: Some(Expr::Var("g".into())),
+                coercion_class: panproto_gat::CoercionClass::Iso,
+            };
+            for terms in [false, true] {
+                assert_refusal(
+                    &lens(keep_g_when_zero(vec![rewrite.clone()]), terms),
+                    &kept_source(),
+                    |node| {
+                        node.extra_fields.insert("g".to_owned(), Value::Int(1));
+                        assert!(!node.extra_fields.contains_key("f"));
+                    },
+                    &PutDomainError::CaseBranchSwitched {
                         elem: ViewRef::Node(0),
-                        field: "f".to_owned(),
+                        inverted: Some(0),
+                        selected: None,
                     },
                 );
             }
