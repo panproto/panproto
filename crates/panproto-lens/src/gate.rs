@@ -148,6 +148,35 @@ pub(crate) fn tree_refusal(
     Some(refusal(view.root, difference))
 }
 
+/// Why `again`, the view table `get` shows of a restored source with the
+/// complement `taken`, is not `view`, the view put was given with
+/// `complement`, or `None` where it is: the law equivalence of
+/// [`crate::TableShape`], read on the graph forms of the two instances as
+/// definition 10 of the lens chapter of the book reads graphs. The refusal
+/// names the row of the first difference, or the least row of the view for
+/// a difference of the view as a whole.
+pub(crate) fn table_refusal(
+    view: &panproto_inst::FInstance,
+    complement: &panproto_inst::TableComplement,
+    again: &panproto_inst::FInstance,
+    taken: &panproto_inst::TableComplement,
+) -> Option<LensError> {
+    use crate::lens_shape::LensShape;
+    let difference = crate::lens_shape::table_difference(
+        view,
+        &crate::TableShape::synth_index(view, complement),
+        again,
+        &crate::TableShape::synth_index(again, taken),
+    )?;
+    let whole = view.row_ids().first().map_or(0, |row| row.0);
+    Some(crate::asymmetric::put_domain(
+        PutDomainError::ViewNotReproduced {
+            elem: ViewRef::Row(panproto_inst::RowId(difference.node.unwrap_or(whole))),
+            part: difference.part,
+        },
+    ))
+}
+
 /// The refusal of a candidate whose view shows `difference`, at the node it
 /// is at, or at `whole` for a difference of the view as a whole.
 pub(crate) fn refusal(whole: u32, difference: Difference) -> LensError {

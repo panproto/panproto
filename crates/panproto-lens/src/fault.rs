@@ -1,8 +1,10 @@
 //! Fault injection into the candidates put proposes.
 //!
-//! Tests use it to check that the gate tree put, graph put and JSON put end
-//! with is their last step: with every candidate corrupted, a route returns only a source
-//! `get` of which shows the view it was given, or refuses.
+//! Tests use it to check that the gate tree put, graph put, table put and
+//! JSON put end with is their last step: with every candidate corrupted, a
+//! route returns only a source `get` of which shows the view it was given,
+//! or refuses. An edit lens's `put_edit` is checked the same way, with the
+//! source its translated edit gives corrupted.
 //!
 //! Compiled in tests of this crate and under the `fault-injection` feature,
 //! which a crate's tests enable to inject faults into the routes it builds
@@ -10,7 +12,7 @@
 
 use std::cell::RefCell;
 
-use panproto_inst::{GInstance, WInstance};
+use panproto_inst::{FInstance, GInstance, WInstance};
 
 /// A corruption of a candidate tree source.
 pub type Fault = fn(WInstance) -> WInstance;
@@ -18,9 +20,48 @@ pub type Fault = fn(WInstance) -> WInstance;
 /// A corruption of a candidate graph source.
 pub type GraphFault = fn(GInstance) -> GInstance;
 
+/// A corruption of a restored table source.
+pub type TableFault = fn(FInstance) -> FInstance;
+
 thread_local! {
     static FAULT: RefCell<Option<Fault>> = const { RefCell::new(None) };
     static GRAPH_FAULT: RefCell<Option<GraphFault>> = const { RefCell::new(None) };
+    static TABLE_FAULT: RefCell<Option<TableFault>> = const { RefCell::new(None) };
+    static EDIT_FAULT: RefCell<Option<Fault>> = const { RefCell::new(None) };
+}
+
+/// Run `body` with every source an edit lens's `put_edit` translates on
+/// this thread passed through `fault` before its checks.
+pub fn with_edit_fault<R>(fault: Fault, body: impl FnOnce() -> R) -> R {
+    let previous = EDIT_FAULT.with(|slot| slot.borrow_mut().replace(fault));
+    let result = body();
+    EDIT_FAULT.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
+/// `source` passed through the edit fault injected on this thread.
+pub(crate) fn apply_edit(source: WInstance) -> WInstance {
+    match EDIT_FAULT.with(|slot| *slot.borrow()) {
+        Some(fault) => fault(source),
+        None => source,
+    }
+}
+
+/// Run `body` with every source table put restores on this thread passed
+/// through `fault` before its check.
+pub fn with_table_fault<R>(fault: TableFault, body: impl FnOnce() -> R) -> R {
+    let previous = TABLE_FAULT.with(|slot| slot.borrow_mut().replace(fault));
+    let result = body();
+    TABLE_FAULT.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
+/// `source` passed through the table fault injected on this thread.
+pub(crate) fn apply_table(source: FInstance) -> FInstance {
+    match TABLE_FAULT.with(|slot| *slot.borrow()) {
+        Some(fault) => fault(source),
+        None => source,
+    }
 }
 
 /// Run `body` with every candidate source graph put proposes on this
@@ -197,6 +238,40 @@ pub mod faults {
                 let _ = source.remove_edge(edge);
             }
             let _ = source.remove_node(leaf);
+        }
+        source
+    }
+
+    /// The cell holding an integer of the lowest-numbered row that holds
+    /// one, in ascending column, its integer one more.
+    #[must_use]
+    pub fn moved_table_integer(mut source: panproto_inst::FInstance) -> panproto_inst::FInstance {
+        for id in source.row_ids() {
+            let Some(row) = source.row_mut(id) else {
+                continue;
+            };
+            let mut columns: Vec<&String> = row.keys().collect();
+            columns.sort();
+            let column = columns
+                .into_iter()
+                .find(|column| matches!(row[*column], Value::Int(_)))
+                .cloned();
+            if let Some(column) = column
+                && let Some(Value::Int(n)) = row.get_mut(&column)
+            {
+                *n = n.wrapping_add(1);
+                return source;
+            }
+        }
+        source
+    }
+
+    /// The highest-numbered row of a table instance removed, with its
+    /// pairs.
+    #[must_use]
+    pub fn dropped_row(mut source: panproto_inst::FInstance) -> panproto_inst::FInstance {
+        if let Some(&id) = source.row_ids().last() {
+            let _ = source.remove_row(id);
         }
         source
     }

@@ -292,9 +292,15 @@ pub fn check_laws_exhaustive(
 /// output is refused as in `postgresql2026createview`; an explicitly registered
 /// inverse pulls the edit back as in `virtuososqlinverse`.
 ///
+/// Put ends with a gate: it returns the restored source only when table get
+/// of it shows `view`, equal as the law checker's [`crate::TableShape`]
+/// equivalence decides on the two instances' graph forms, and refuses with
+/// [`PutDomainError::ViewNotReproduced`] at the first difference otherwise.
+///
 /// # Errors
 ///
-/// Identity errors precede ordered put-domain errors.
+/// Identity errors precede ordered put-domain errors; a source the gate
+/// refuses, or whose get refuses, is reported last.
 pub fn put(
     lens: &Lens,
     view: &FInstance,
@@ -333,6 +339,12 @@ pub fn put_checked(
     let plan = compile(lens, protocols)?;
     let source =
         check_and_restore(lens, view, complement, protocols.src, &plan).map_err(first_put_error)?;
+    #[cfg(any(test, feature = "fault-injection"))]
+    let source = crate::fault::apply_table(source);
+    let (again, taken) = get(lens, &source, protocols)?;
+    if let Some(refusal) = crate::gate::table_refusal(view, complement, &again, &taken) {
+        return Err(refusal);
+    }
     Ok((source, status))
 }
 
@@ -2471,6 +2483,64 @@ mod tests {
             src_schema: source.clone(),
             tgt_schema: target.clone(),
         }
+    }
+
+    /// Table put ends with its gate: with the restored source corrupted,
+    /// by a cell moved or a row dropped, it refuses with
+    /// `ViewNotReproduced` at the first difference get of that source shows.
+    #[test]
+    fn table_put_ends_with_its_gate_under_an_injected_fault() {
+        let protocol = column_protocol(ScalarKind::Int {
+            bits: 64,
+            signed: true,
+        });
+        let schema = schema_with_columns(&protocol, &["f", "g"]);
+        let lens = mapped_lens(&schema, &schema, []);
+        let context = BoundaryProtocols {
+            src: &protocol,
+            tgt: &protocol,
+        };
+        let source = FInstance::new()
+            .with_rows(
+                "row",
+                [
+                    (
+                        RowId(0),
+                        Row::from([
+                            ("f".to_owned(), Value::Int(1)),
+                            ("g".to_owned(), Value::Int(2)),
+                        ]),
+                    ),
+                    (RowId(3), Row::from([("f".to_owned(), Value::Int(5))])),
+                ],
+            )
+            .test_unwrap("source rows are admitted");
+        let (view, complement) = get(&lens, &source, context).test_unwrap("identity get");
+        assert_eq!(
+            put(&lens, &view, &complement, context).test_unwrap("unfaulted put"),
+            source
+        );
+        let refused_at = |fault: crate::fault::TableFault| {
+            let outcome =
+                crate::fault::with_table_fault(fault, || put(&lens, &view, &complement, context));
+            match outcome {
+                Err(LensError::PutDomain(violation)) => match *violation {
+                    PutDomainError::ViewNotReproduced { elem, part } => (elem, part),
+                    other => panic!("refused otherwise: {other:?}"),
+                },
+                other => panic!("not refused by the gate: {other:?}"),
+            }
+        };
+        assert_eq!(
+            refused_at(crate::fault::faults::moved_table_integer),
+            (ViewRef::Row(RowId(0)), "f".to_owned())
+        );
+        // A difference of the view as a whole, a row fewer, is named at the
+        // view's least row.
+        assert_eq!(
+            refused_at(crate::fault::faults::dropped_row),
+            (ViewRef::Row(RowId(0)), "__node_count__".to_owned())
+        );
     }
 
     mod absence_residue {
