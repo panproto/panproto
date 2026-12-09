@@ -2961,3 +2961,83 @@ proptest! {
         prop_assert_eq!(restored, source);
     }
 }
+
+/// An inverse that reads the instance is evaluated with it, at the row whose
+/// edit it carries back: `n` shows `n` plus the number of pairs out of the
+/// row, so a post with one author shows 3 for 2, an edit to 10 puts back 9,
+/// and an inserted post with one author showing 7 puts back 6.
+#[test]
+fn table_inverses_that_read_the_instance_are_evaluated_with_it() {
+    let p = protocol();
+    let relation = fk("post", "user", "author");
+    let schema = tables(
+        &[("post", &[("n", "int")]), ("user", &[("n", "int")])],
+        &[&relation],
+    );
+    let pairs = || {
+        Expr::Builtin(
+            BuiltinOp::EdgeCount,
+            vec![Expr::Lit(Literal::Str("self".into()))],
+        )
+    };
+    let mut lens = identity(&schema);
+    lens.compiled.field_transforms.insert(
+        "post".into(),
+        vec![FieldTransform::ApplyExpr {
+            key: "n".into(),
+            expr: Expr::Builtin(BuiltinOp::Add, vec![Expr::Var("n".into()), pairs()]),
+            inverse: Some(Expr::Builtin(
+                BuiltinOp::Sub,
+                vec![Expr::Var("n".into()), pairs()],
+            )),
+            coercion_class: CoercionClass::Iso,
+        }],
+    );
+    let source = FInstance::new()
+        .with_rows("user", [(RowId(0), row(&[("n", Value::Int(1))]))])
+        .unwrap()
+        .with_rows("post", [(RowId(1), row(&[("n", Value::Int(2))]))])
+        .unwrap()
+        .with_foreign_key(relation.clone(), [(RowId(1), RowId(0))])
+        .unwrap();
+    let (view, complement) = table_lens::get(&lens, &source, contexts(&p)).unwrap();
+    assert_eq!(view.row(RowId(1)).unwrap()["n"], Value::Int(3));
+    assert_eq!(
+        table_lens::put(&lens, &view, &complement, contexts(&p)).unwrap(),
+        source
+    );
+
+    let mut edited = view.clone();
+    edited
+        .row_mut(RowId(1))
+        .unwrap()
+        .insert("n".into(), Value::Int(10));
+    let mut expected = source.clone();
+    expected
+        .row_mut(RowId(1))
+        .unwrap()
+        .insert("n".into(), Value::Int(9));
+    assert_eq!(
+        table_lens::put(&lens, &edited, &complement, contexts(&p)).unwrap(),
+        expected
+    );
+
+    let mut inserted = view;
+    inserted
+        .insert_row("post", RowId(7), row(&[("n", Value::Int(7))]))
+        .unwrap();
+    inserted
+        .insert_foreign_key(relation.clone(), RowId(7), RowId(0))
+        .unwrap();
+    let mut expected = source;
+    expected
+        .insert_row("post", RowId(7), row(&[("n", Value::Int(6))]))
+        .unwrap();
+    expected
+        .insert_foreign_key(relation, RowId(7), RowId(0))
+        .unwrap();
+    assert_eq!(
+        table_lens::put(&lens, &inserted, &complement, contexts(&p)).unwrap(),
+        expected
+    );
+}

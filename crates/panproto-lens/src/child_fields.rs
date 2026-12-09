@@ -1329,6 +1329,13 @@ impl<'a> Search<'a> {
             || TreeRuns::new(&baseline, self.plan),
             |outside| TreeRuns::with_outside(&baseline, outside.source, self.plan),
         );
+        // An inverse reads the source structure, whatever the contents
+        // tried, as the candidates' inverses do: what it gives depends on
+        // no coordinate's search.
+        let config = panproto_expr::EvalConfig::default();
+        let invert = |id: u32, expr: &panproto_expr::Expr, env: &panproto_expr::Env| {
+            panproto_inst::eval_with_instance(expr, env, &config, &self.structure, Some(id)).ok()
+        };
         for &id in world.ids.iter() {
             let run = runs.run(id);
             #[cfg(test)]
@@ -1351,6 +1358,7 @@ impl<'a> Search<'a> {
                     &trace,
                     self.complement.original_extra_fields.contains_key(&id)
                         || self.complement.identity.is_some(),
+                    &|expr, env| invert(id, expr, env),
                 );
             }
             traces.insert(id, trace);
@@ -1360,6 +1368,7 @@ impl<'a> Search<'a> {
             &traces,
             &world.children,
             &mut source.nodes,
+            &invert,
         );
         let restored: Vec<Content> = part
             .iter()

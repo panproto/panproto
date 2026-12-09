@@ -1417,15 +1417,16 @@ fn restore_with_plan(
 ) -> Option<Restoration> {
     let boundary = plan.boundary.as_ref()?;
     let (functor, cells) = (boundary.table.as_ref()?, boundary.cells.as_ref()?);
-    let (mut source, mut errors) = restore_rows(lens, view, complement, functor, cells);
+    let (mut source, mut errors, inserted) = restore_rows(lens, view, complement, functor, cells);
     restore_view_pairs(view, complement, plan, functor, &mut source, &mut errors);
     restore_dropped_pairs(complement, &mut source, &mut errors);
+    pull_inserted_rows(&inserted, functor, &mut source);
 
     let reference = source.clone();
     let mut baseline = BTreeMap::new();
     for id in restored_rows(view, &source, &errors) {
         let run = baseline_run(lens, &reference, plan, id);
-        if let Some((trace, shown)) = &run {
+        if let Some(baseline_run) = &run {
             let inserted_through_inverses = is_inserted_row(complement, id)
                 && reference
                     .table_of(id)
@@ -1434,10 +1435,10 @@ fn restore_with_plan(
                 errors.extend(pull_changed_row(
                     view,
                     id,
-                    shown,
+                    baseline_run,
                     functor,
                     cells,
-                    trace,
+                    &reference,
                     &mut source,
                 ));
             }
@@ -1496,15 +1497,23 @@ fn is_inserted_row(complement: &TableComplement, id: RowId) -> bool {
             .any(|(row, _)| *row == id)
 }
 
+/// An inserted row whose view cells are written to their writers, with the
+/// operations whose inverses pull it back to the source columns.
+type InsertedRow = (RowId, Vec<FieldTransform>);
+
+/// The source rows of `view`, with the violations that leave a row without a
+/// source table and the inserted rows still to be pulled back
+/// ([`pull_inserted_rows`]).
 fn restore_rows(
     lens: &Lens,
     view: &FInstance,
     complement: &TableComplement,
     functor: &panproto_inst::EntityFunctor,
     cells: &panproto_inst::CellPlan,
-) -> (FInstance, Vec<PutDomainError>) {
+) -> (FInstance, Vec<PutDomainError>, Vec<InsertedRow>) {
     let mut source = FInstance::new();
     let mut errors = Vec::new();
+    let mut inserted = Vec::new();
     for id in view.row_ids() {
         let Some(view_table) = view.table_of(id) else {
             continue;
@@ -1540,15 +1549,16 @@ fn restore_rows(
         let row = if !transforms.is_empty() && is_inserted_row(complement, id) {
             // An inserted row has no source baseline: each view cell is
             // written to its writer, and the inverse transforms then pull
-            // the written row back to the source columns.
+            // the written row back to the source columns, once the rows and
+            // pairs the inverses may read are restored.
             let fates = cells
                 .fates
                 .get(&source_table)
                 .map_or(&[][..], Vec::as_slice);
-            let mut node = panproto_inst::Node::new(id.0, source_table.clone());
+            let mut written = Row::new();
             for (target, value) in view_row {
                 if let Some(writer) = cell_writer(fates, target) {
-                    node.extra_fields.insert(writer, value.clone());
+                    written.insert(writer, value.clone());
                 }
             }
             // A default or an inverse-less computation at a source column
@@ -1566,10 +1576,8 @@ fn restore_rows(
                 })
                 .cloned()
                 .collect();
-            apply_inverse_transforms(&mut node, &inverses);
-            let mut row = node.extra_fields;
-            row.retain(|key, _| columns.contains_key(key));
-            row
+            inserted.push((id, inverses));
+            written
         } else {
             let mut row = Row::new();
             for column in columns.keys() {
@@ -1605,7 +1613,40 @@ fn restore_rows(
             });
         }
     }
-    (source, errors)
+    (source, errors, inserted)
+}
+
+/// Pull each inserted row of `source`, its view cells written to their
+/// writers, back through the inverses of its operations, and keep its source
+/// columns. Each inverse is evaluated at the row with the graph builtins
+/// reading `source` as restored so far: every row, table and pair, the
+/// inserted rows holding their written cells.
+fn pull_inserted_rows(
+    inserted: &[InsertedRow],
+    functor: &panproto_inst::EntityFunctor,
+    source: &mut FInstance,
+) {
+    if inserted.is_empty() {
+        return;
+    }
+    let written = source.clone();
+    let config = panproto_expr::EvalConfig::default();
+    for (id, inverses) in inserted {
+        let (Some(table), Some(row)) = (written.table_of(*id), written.row(*id)) else {
+            continue;
+        };
+        let mut node = panproto_inst::Node::new(id.0, table.clone());
+        node.extra_fields.clone_from(row);
+        apply_inverse_transforms(&mut node, inverses, &|expr, env| {
+            panproto_inst::eval_with_element_ops(expr, env, &config, &written, Some(id.0)).ok()
+        });
+        let columns = functor.source().columns(table);
+        let mut pulled = node.extra_fields;
+        pulled.retain(|key, _| columns.contains_key(key));
+        if let Some(row) = source.row_mut(*id) {
+            *row = pulled;
+        }
+    }
 }
 
 /// Pull the changed cells of one view row back through the operations its
@@ -1614,15 +1655,20 @@ fn restore_rows(
 /// Each changed cell is written to its effective writer, a column of the
 /// row's source table, where the executed operations carry an edit of that
 /// column back. A changed cell with no effective writer is derived.
+///
+/// `baseline` is the row's baseline run, with the view cells it gives. Each
+/// inverse is evaluated at the row with the graph builtins reading
+/// `reference`, the baseline source that run read.
 fn pull_changed_row(
     view: &FInstance,
     id: RowId,
-    baseline_shown: &Row,
+    baseline: &(TransformTrace, Row),
     functor: &panproto_inst::EntityFunctor,
     cells: &panproto_inst::CellPlan,
-    trace: &TransformTrace,
+    reference: &FInstance,
     source: &mut FInstance,
 ) -> Vec<PutDomainError> {
+    let (trace, baseline_shown) = baseline;
     let mut errors = Vec::new();
     let (Some(view_row), Some(source_table)) = (view.row(id), source.table_of(id).cloned()) else {
         return errors;
@@ -1664,11 +1710,15 @@ fn pull_changed_row(
         }
         // A row's columns are cells, held by no child.
         let no_children = BTreeSet::new();
+        let config = panproto_expr::EvalConfig::default();
         propagate_field_differences(
             &mut node,
             &shown,
             &trace.operations,
             Some((&trace.fields, &no_children)),
+            &|expr, env| {
+                panproto_inst::eval_with_element_ops(expr, env, &config, reference, Some(id.0)).ok()
+            },
         );
         *row = node.extra_fields;
         row.retain(|key, _| columns.contains_key(key));

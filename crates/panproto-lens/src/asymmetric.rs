@@ -2958,13 +2958,26 @@ pub(crate) fn seed_new_baseline_inputs(
     }
 }
 
+/// How put evaluates an inverse at the element whose edit it carries back:
+/// in the environment given, with the graph builtins reading the baseline
+/// source, the instance the element's baseline run read, at that element.
+/// `None` where the inverse does not evaluate.
+pub(crate) type Inverting<'e> =
+    &'e dyn Fn(&panproto_expr::Expr, &panproto_expr::Env) -> Option<panproto_expr::Literal>;
+
+/// [`Inverting`] at the element given by id.
+pub(crate) type InvertingAt<'e> =
+    &'e dyn Fn(u32, &panproto_expr::Expr, &panproto_expr::Env) -> Option<panproto_expr::Literal>;
+
 /// Restore only coordinates owned by the baseline's executed operations;
 /// every other coordinate, including its absence, comes from the edited view.
+/// Each inverse is evaluated by `invert`.
 pub(crate) fn restore_traced_fields(
     node: &mut Node,
     shown: &Node,
     trace: &TransformTrace,
     stamped: bool,
+    invert: Inverting<'_>,
 ) {
     let transforms = &trace.operations;
     if stamped {
@@ -2973,9 +2986,10 @@ pub(crate) fn restore_traced_fields(
             &shown.extra_fields,
             transforms,
             Some((&trace.fields, &trace.columns)),
+            invert,
         );
     } else {
-        apply_inverse_transforms(node, transforms);
+        apply_inverse_transforms(node, transforms, invert);
     }
     if !transforms.iter().any(transforms_node_value) {
         node.value.clone_from(&shown.value);
@@ -3006,9 +3020,7 @@ pub(crate) fn restore_traced_fields(
             let env = panproto_expr::Env::new()
                 .extend("v".into(), value.clone())
                 .extend("__value__".into(), value);
-            let Ok(value) =
-                panproto_expr::eval(inverse, &env, &panproto_expr::EvalConfig::default())
-            else {
+            let Some(value) = invert(inverse, &env) else {
                 return;
             };
             working = Some(panproto_inst::FieldPresence::Present(
@@ -3408,12 +3420,14 @@ fn rebuild_source_arcs(
 /// in `rewritten`, whose fields an `ApplyExpr` may rewrite or a computation
 /// with an inverse compute from themselves, are restored by
 /// [`child_fields`](crate::child_fields) through the operations get runs on
-/// each source it tries.
+/// each source it tries. Each inverse is evaluated by `invert` at the
+/// parent.
 pub(crate) fn invert_computations_on_child_scalars(
     view: &WInstance,
     traces: &HashMap<u32, TransformTrace>,
     rewritten: &BTreeSet<u32>,
     nodes: &mut HashMap<u32, Node>,
+    invert: InvertingAt<'_>,
 ) {
     use panproto_inst::value::{FieldPresence, Value};
 
@@ -3503,8 +3517,7 @@ pub(crate) fn invert_computations_on_child_scalars(
             }
 
             let env = panproto_inst::build_env_from_extra_fields(&env_fields);
-            let config = panproto_expr::EvalConfig::default();
-            if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config)
+            if let Some(result) = invert(parent_id, inv_expr, &env)
                 && let Some(node) = nodes.get_mut(&target_child)
             {
                 node.value = Some(FieldPresence::Present(
@@ -3588,6 +3601,8 @@ pub(crate) fn inverse_child_output<'a>(
 /// node's children, only changed output coordinates are pulled back: every
 /// unchanged one retains its exact baseline source, even when an inverse
 /// chooses another representative with the same forward image.
+///
+/// Each inverse is evaluated by `invert`.
 pub(crate) fn propagate_field_differences(
     node: &mut Node,
     view_fields: &HashMap<String, panproto_inst::value::Value>,
@@ -3596,6 +3611,7 @@ pub(crate) fn propagate_field_differences(
         &HashMap<String, panproto_inst::value::Value>,
         &BTreeSet<String>,
     )>,
+    invert: Inverting<'_>,
 ) {
     use panproto_inst::FieldTransform;
 
@@ -3668,8 +3684,7 @@ pub(crate) fn propagate_field_differences(
                 // source never carried.
                 if working.contains_key(key) && node.extra_fields.contains_key(key) {
                     let env = panproto_inst::build_env_from_extra_fields(&working);
-                    let config = panproto_expr::EvalConfig::default();
-                    if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config) {
+                    if let Some(result) = invert(inv_expr, &env) {
                         let inverted = panproto_inst::expr_literal_to_value(&result);
                         node.extra_fields.insert(key.clone(), inverted.clone());
                         working.insert(key.clone(), inverted);
@@ -3692,6 +3707,7 @@ pub(crate) fn propagate_field_differences(
                     target_key,
                     expr,
                     inverse.as_ref(),
+                    invert,
                 );
             }
             // For an added key the snapshot remains authoritative: the key
@@ -3702,6 +3718,7 @@ pub(crate) fn propagate_field_differences(
                     view_fields,
                     std::slice::from_ref(inner),
                     baseline_fields.zip(columns),
+                    invert,
                 );
             }
             // DropField / KeepFields / Case / MapReferences / ComputeField
@@ -3719,6 +3736,7 @@ fn pull_computed_field(
     target_key: &str,
     expr: &panproto_expr::Expr,
     inverse: Option<&panproto_expr::Expr>,
+    invert: Inverting<'_>,
 ) {
     // The inverse recovers the *source* coordinate the forward
     // expression read. The snapshot remains authoritative for
@@ -3742,8 +3760,7 @@ fn pull_computed_field(
         && node.extra_fields.contains_key(&source_key)
     {
         let env = panproto_inst::build_env_from_extra_fields(working);
-        let config = panproto_expr::EvalConfig::default();
-        if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config) {
+        if let Some(result) = invert(inv_expr, &env) {
             let inverted = panproto_inst::expr_literal_to_value(&result);
             node.extra_fields
                 .insert(source_key.clone(), inverted.clone());
@@ -3814,9 +3831,12 @@ fn untouched_by(transforms: &[panproto_inst::FieldTransform]) -> impl Fn(&str) -
 /// from `complement.original_extra_fields`, which is always captured by
 /// `get`. This function is only reached for externally constructed
 /// complements or composed lenses where snapshots were not propagated.
+///
+/// Each inverse is evaluated by `invert`.
 pub(crate) fn apply_inverse_transforms(
     node: &mut Node,
     transforms: &[panproto_inst::FieldTransform],
+    invert: Inverting<'_>,
 ) {
     use panproto_inst::FieldTransform;
 
@@ -3836,8 +3856,7 @@ pub(crate) fn apply_inverse_transforms(
                         let env = panproto_expr::Env::new()
                             .extend(std::sync::Arc::from("v"), input.clone())
                             .extend(std::sync::Arc::from("__value__"), input);
-                        let config = panproto_expr::EvalConfig::default();
-                        if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config) {
+                        if let Some(result) = invert(inv_expr, &env) {
                             node.value = Some(panproto_inst::value::FieldPresence::Present(
                                 panproto_inst::expr_literal_to_value(&result),
                             ));
@@ -3845,8 +3864,7 @@ pub(crate) fn apply_inverse_transforms(
                     }
                 } else if node.extra_fields.contains_key(key) {
                     let env = panproto_inst::build_env_from_extra_fields(&node.extra_fields);
-                    let config = panproto_expr::EvalConfig::default();
-                    if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config) {
+                    if let Some(result) = invert(inv_expr, &env) {
                         node.extra_fields
                             .insert(key.clone(), panproto_inst::expr_literal_to_value(&result));
                     }
@@ -3868,8 +3886,7 @@ pub(crate) fn apply_inverse_transforms(
                     && let Some(source_key) = crate::derived::sole_source_var(expr)
                 {
                     let env = panproto_inst::build_env_from_extra_fields(&node.extra_fields);
-                    let config = panproto_expr::EvalConfig::default();
-                    if let Ok(result) = panproto_expr::eval(inv_expr, &env, &config) {
+                    if let Some(result) = invert(inv_expr, &env) {
                         node.extra_fields.insert(
                             source_key.clone(),
                             panproto_inst::expr_literal_to_value(&result),
@@ -3896,7 +3913,7 @@ pub(crate) fn apply_inverse_transforms(
                 // Recurse into nested structure. Non-empty paths into
                 // nested Value structures are not inverted (would
                 // require traversing Value::Unknown maps).
-                apply_inverse_transforms(node, std::slice::from_ref(inner));
+                apply_inverse_transforms(node, std::slice::from_ref(inner), invert);
             }
             // DropField, KeepFields, Case, MapReferences: data is lost, cannot invert.
             _ => {}

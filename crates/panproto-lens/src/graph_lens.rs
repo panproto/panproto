@@ -1257,12 +1257,13 @@ fn restore_with_plan(
                         trace,
                         complement.original_extra_fields.contains_key(&id)
                             || complement.identity.is_some(),
+                        &|expr, env| invert_in(&reference, id, expr, env),
                     );
                 }
             });
         baseline.insert(id, trace);
     }
-    invert_graph_child_scalars(&determined, &baseline, &mut source);
+    invert_graph_child_scalars(&determined, &baseline, &reference, &mut source);
     Restoration {
         source,
         determined,
@@ -1316,9 +1317,26 @@ fn graph_transform_trace(
     })
 }
 
+/// `expr`, an inverse, evaluated in `env` at node `id`, with the graph
+/// builtins reading `reference`, the baseline source the node's baseline run
+/// read; `None` where it does not evaluate.
+fn invert_in(
+    reference: &GInstance,
+    id: u32,
+    expr: &panproto_expr::Expr,
+    env: &panproto_expr::Env,
+) -> Option<panproto_expr::Literal> {
+    let config = panproto_expr::EvalConfig::default();
+    panproto_inst::eval_with_element_ops(expr, env, &config, reference, Some(id)).ok()
+}
+
+/// Carry the edit of a computed child scalar back through the inverse of a
+/// computation of the parent that reads that child alone, evaluated at the
+/// parent in `reference`, the baseline source.
 fn invert_graph_child_scalars(
     view: &GInstance,
     traces: &HashMap<u32, Option<TransformTrace>>,
+    reference: &GInstance,
     source: &mut GInstance,
 ) {
     use panproto_inst::{FieldPresence, FieldTransform};
@@ -1383,8 +1401,7 @@ fn invert_graph_child_scalars(
                 continue;
             };
             let env = panproto_inst::build_env_from_extra_fields(&env_fields);
-            if let Ok(result) =
-                panproto_expr::eval(inverse, &env, &panproto_expr::EvalConfig::default())
+            if let Some(result) = invert_in(reference, parent_id, inverse, &env)
                 && let Some(node) = source.node_mut(*target_child)
             {
                 node.value = Some(FieldPresence::Present(
