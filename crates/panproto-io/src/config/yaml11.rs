@@ -10,9 +10,17 @@
 //! means one thing to panproto and another to the tool it configures.
 //! Quoting the scalar makes it a string under both.
 
-use panproto_inst::Value;
+use std::fmt;
 
-use super::tree::{Content, Node};
+use panproto_inst::{FInstance, Value, WInstance};
+use panproto_schema::Schema;
+
+use super::tree::{Content, Node, read_yaml};
+use crate::cst_extract::CstComplement;
+use crate::error::{EmitInstanceError, ParseInstanceError, UnifiedCodecError};
+use crate::registry::ProtocolCodec;
+use crate::traits::{InstanceEmitter, InstanceParser, NativeRepr};
+use crate::unified_codec::UnifiedCodec;
 
 /// The YAML 1.1 implementation a format's documents are loaded by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +37,17 @@ pub enum Loader {
     /// load manifests with: the YAML 1.1 booleans, Go's integer and float
     /// literals with every `_` removed, and timestamps kept as their text.
     GoYamlV2,
+}
+
+impl Loader {
+    /// The loader's name, as a refusal states it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Spec11 => "YAML 1.1",
+            Self::PyYaml => "PyYAML (YAML 1.1)",
+            Self::GoYamlV2 => "go-yaml v2",
+        }
+    }
 }
 
 /// The value class a loader reads a plain scalar as.
@@ -450,4 +469,143 @@ fn go_int(text: &str) -> Option<i128> {
         i128::from(i64::MIN)..=unsigned_max
     };
     range.contains(&value).then_some(value)
+}
+
+/// The first plain scalar of `node`, in document order, that `loader`
+/// reads as another value than the shared YAML route, with its offset.
+fn first_divergence(node: &Node, source: &[u8], loader: Loader) -> Option<(usize, Divergence)> {
+    match &node.content {
+        Content::Scalar(_) => divergence(node, source, loader).map(|d| (node.offset, d)),
+        Content::Sequence(items) => items
+            .iter()
+            .find_map(|item| first_divergence(item, source, loader)),
+        Content::Mapping(entries) => entries
+            .iter()
+            .find_map(|(_, value)| first_divergence(value, source, loader)),
+    }
+}
+
+/// The instance codec of a protocol whose YAML documents a YAML 1.1 loader
+/// reads: the shared YAML route's codec, which refuses a document with a
+/// plain scalar the loader reads as another value
+/// ([`ParseInstanceError::UnsupportedFeature`] naming the scalar and its
+/// offset), so that an instance never holds a value the protocol's own
+/// tools would not read. Emission is the route codec's.
+pub struct Yaml11Codec {
+    protocol: &'static str,
+    loader: Loader,
+    inner: UnifiedCodec,
+}
+
+impl Yaml11Codec {
+    /// The codec of `protocol` over the bundled YAML grammar, refusing
+    /// what `loader` reads otherwise.
+    ///
+    /// # Errors
+    ///
+    /// A [`UnifiedCodecError`] when the YAML grammar is not compiled in or
+    /// does not initialize.
+    pub fn new(protocol: &'static str, loader: Loader) -> Result<Self, UnifiedCodecError> {
+        Ok(Self {
+            protocol,
+            loader,
+            inner: UnifiedCodec::yaml(protocol)?,
+        })
+    }
+
+    /// Refuse `source` when it holds a plain scalar the loader reads
+    /// otherwise. A document the route refuses is left to the route codec,
+    /// which reports the refusal under the protocol's name.
+    fn check(&self, source: &[u8]) -> Result<(), ParseInstanceError> {
+        let Ok(document) = read_yaml(source) else {
+            return Ok(());
+        };
+        match first_divergence(&document, source, self.loader) {
+            None => Ok(()),
+            Some((offset, divergence)) => Err(ParseInstanceError::UnsupportedFeature {
+                protocol: self.protocol.to_owned(),
+                feature: format!(
+                    "the plain scalar {:?}, which {} reads as another value than YAML 1.2; quote it",
+                    divergence.text,
+                    self.loader.name()
+                ),
+                byte_offset: u64::try_from(offset).ok(),
+            }),
+        }
+    }
+}
+
+impl fmt::Debug for Yaml11Codec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Yaml11Codec")
+            .field("protocol", &self.protocol)
+            .field("loader", &self.loader)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InstanceParser for Yaml11Codec {
+    fn protocol_name(&self) -> &str {
+        self.protocol
+    }
+
+    fn native_repr(&self) -> NativeRepr {
+        InstanceParser::native_repr(&self.inner)
+    }
+
+    fn parse_wtype(&self, schema: &Schema, input: &[u8]) -> Result<WInstance, ParseInstanceError> {
+        self.check(input)?;
+        self.inner.parse_wtype(schema, input)
+    }
+
+    fn parse_functor(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<FInstance, ParseInstanceError> {
+        self.check(input)?;
+        self.inner.parse_functor(schema, input)
+    }
+}
+
+impl InstanceEmitter for Yaml11Codec {
+    fn protocol_name(&self) -> &str {
+        self.protocol
+    }
+
+    fn emit_wtype(
+        &self,
+        schema: &Schema,
+        instance: &WInstance,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        self.inner.emit_wtype(schema, instance)
+    }
+
+    fn emit_functor(
+        &self,
+        schema: &Schema,
+        instance: &FInstance,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        self.inner.emit_functor(schema, instance)
+    }
+}
+
+impl ProtocolCodec for Yaml11Codec {
+    fn parse_wtype_preserving(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<(WInstance, Option<CstComplement>), ParseInstanceError> {
+        self.check(input)?;
+        ProtocolCodec::parse_wtype_preserving(&self.inner, schema, input)
+    }
+
+    fn emit_wtype_preserving(
+        &self,
+        schema: &Schema,
+        instance: &WInstance,
+        complement: Option<&CstComplement>,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        ProtocolCodec::emit_wtype_preserving(&self.inner, schema, instance, complement)
+    }
 }

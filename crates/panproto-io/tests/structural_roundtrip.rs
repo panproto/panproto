@@ -702,6 +702,44 @@ fn cloudformation_reads_a_yaml_template_as_its_json_form() {
     assert_eq!(normalise(&read), normalise(&json_form));
 }
 
+/// The YAML codecs of the configuration protocols refuse a plain scalar
+/// that the protocol's YAML 1.1 loader reads as another value than YAML 1.2
+/// (`CloudFormation`'s YAML 1.1, ansible-core's `PyYAML`, Kubernetes' go-yaml
+/// v2), and read it quoted.
+#[test]
+fn yaml_1_1_codecs_refuse_a_plain_scalar_their_loader_reads_otherwise() {
+    let cases = [
+        (
+            "cloudformation",
+            "Resources:\n  B:\n    Type: AWS::S3::Bucket\n    Properties:\n      V: ",
+            "yes",
+        ),
+        ("ansible", "- hosts: all\n  vars:\n    size: ", "1e3"),
+        (
+            "k8s_crd",
+            "apiVersion: v1\nkind: ConfigMap\ndata:\n  mode: ",
+            "0755",
+        ),
+    ];
+    for (protocol, prefix, scalar) in cases {
+        let schema = open_schema(protocol);
+        let plain = format!("{prefix}{scalar}\n");
+        match registry().parse_wtype(protocol, &schema, plain.as_bytes()) {
+            Ok(_) => panic!("{protocol} read the plain scalar {scalar}"),
+            Err(error) => assert!(
+                error
+                    .to_string()
+                    .contains(&format!("the plain scalar {scalar:?}")),
+                "{protocol}: {error}"
+            ),
+        }
+        let quoted = format!("{prefix}'{scalar}'\n");
+        if let Err(error) = registry().parse_wtype(protocol, &schema, quoted.as_bytes()) {
+            panic!("{protocol} refused the quoted scalar: {error}");
+        }
+    }
+}
+
 preserving_byte_equal!(
     pres_ansible,
     "ansible",

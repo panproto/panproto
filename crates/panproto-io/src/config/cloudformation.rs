@@ -329,13 +329,14 @@ fn is_json(source: &[u8]) -> bool {
 ///
 /// A template is JSON or YAML, and the codec reads it as [`read_template`]
 /// does: a template whose first byte other than whitespace is `{` through
-/// the JSON route's codec, any other through the YAML route's. A
+/// the JSON route's codec, any other through the YAML route's, refusing a
+/// plain scalar YAML 1.1 reads as another value. A
 /// format-preserving emission replays the route its complement was read
 /// by. A canonical emission writes JSON, as [`write_template`] does, and so
 /// refuses an instance that the JSON route would not read back as itself.
 pub struct TemplateCodec {
     json: UnifiedCodec,
-    yaml: UnifiedCodec,
+    yaml: yaml11::Yaml11Codec,
 }
 
 impl TemplateCodec {
@@ -348,12 +349,12 @@ impl TemplateCodec {
     pub fn new() -> Result<Self, UnifiedCodecError> {
         Ok(Self {
             json: UnifiedCodec::json(PROTOCOL)?,
-            yaml: UnifiedCodec::yaml(PROTOCOL)?,
+            yaml: yaml11::Yaml11Codec::new(PROTOCOL, yaml11::Loader::Spec11)?,
         })
     }
 
     /// The codec of the route `source` is read by.
-    fn route(&self, source: &[u8]) -> &UnifiedCodec {
+    fn route(&self, source: &[u8]) -> &dyn ProtocolCodec {
         if is_json(source) {
             &self.json
         } else {
@@ -427,7 +428,7 @@ impl ProtocolCodec for TemplateCodec {
         instance: &WInstance,
         complement: Option<&CstComplement>,
     ) -> Result<Vec<u8>, EmitInstanceError> {
-        let codec = match complement {
+        let codec: &dyn ProtocolCodec = match complement {
             Some(complement) if complement.format == "yaml" => &self.yaml,
             _ => &self.json,
         };
