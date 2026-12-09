@@ -113,7 +113,7 @@ PostgreSQL and the format-preserving instance codecs use. Those readers take
 their grammars from the extension, not from a companion package. Optional
 companion wheels register other grammar groups through the
 `panproto.grammars` Python entry-point group. `panproto-grammars-all` contains
-all 262 grammars currently declared by `panproto-grammars`.
+all 263 grammars currently declared by `panproto-grammars`.
 
 ```sh
 pip install panproto-grammars-functional
