@@ -1,11 +1,15 @@
 //! The `case` step: its grammar, its compilation to one case transform at the
-//! body anchor, the refusal of a schema-level step inside a branch, and the
-//! byte range each refusal points at.
+//! body anchor, the refusal of a schema-level step inside a branch, the byte
+//! range each refusal points at, and get and put through a case composed with
+//! a structural step.
 
 use panproto_expr::{Expr, Literal};
 use panproto_inst::FieldTransform;
 use panproto_lens_dsl::shape::{Expected, ShapeProblem};
-use panproto_lens_dsl::{CompiledLens, LensDslError, SourceFormat, compile_source};
+use panproto_lens_dsl::{
+    CompiledLens, LensDocument, LensDslError, SourceFormat, compile_source, compile_with_refs,
+};
+use panproto_schema::{Protocol, Schema, SchemaBuilder};
 
 const fn no_lenses(_id: &str) -> Option<CompiledLens> {
     None
@@ -244,4 +248,121 @@ fn the_grammar_refuses_a_malformed_case() {
             "{error:?}"
         );
     }
+}
+
+fn protocol() -> Protocol {
+    Protocol {
+        name: "test".into(),
+        schema_theory: "ThGraph".into(),
+        instance_theory: "ThWType".into(),
+        obj_kinds: vec!["object".into(), "string".into(), "integer".into()],
+        ..Protocol::default()
+    }
+}
+
+/// `b` with the string `label` and the integer `rating` as properties.
+fn labelled_schema() -> Result<Schema, Box<dyn std::error::Error>> {
+    Ok(SchemaBuilder::new(&protocol())
+        .entry("b")
+        .vertex("b", "object", None)?
+        .vertex("b.label", "string", None)?
+        .vertex("b.rating", "integer", None)?
+        .edge("b", "b.label", "prop", Some("label"))?
+        .edge("b", "b.rating", "prop", Some("rating"))?
+        .build()?)
+}
+
+/// A case on `kind` that adds 1 to the rating of a review and 10 to that
+/// of a note.
+const RATINGS_CASE: &str = r#"{"case": {"branches": [
+    {"when": "kind == \"review\"", "then": [{"apply_expr": {"field": "rating",
+        "expr": "rating + 1", "inverse": "rating - 1", "coercion": "iso"}}]},
+    {"when": "kind == \"note\"", "then": [{"apply_expr": {"field": "rating",
+        "expr": "rating + 10", "inverse": "rating - 10", "coercion": "iso"}}]}
+]}}"#;
+
+/// Get `source` through `compiled` at [`labelled_schema`], check GetPut,
+/// and put back each of `edits` with the source it must restore, checking
+/// PutGet on each.
+fn assert_round_trips(
+    compiled: &CompiledLens,
+    source: &serde_json::Value,
+    view: &serde_json::Value,
+    edits: &[(serde_json::Value, serde_json::Value)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schema = labelled_schema()?;
+    let protocol = protocol();
+    let lens = compiled.instantiate(&schema, &protocol)?;
+    let read = |schema: &Schema, json: &serde_json::Value| {
+        panproto_inst::parse::parse_json(schema, &protocol, "b", json)
+    };
+    let instance = read(&schema, source)?;
+    let (shown, complement) = lens.get(&instance)?;
+    assert_eq!(&panproto_inst::to_json(lens.tgt_schema(), &shown)?, view);
+    let restored = lens.put(&shown, &complement)?;
+    assert_eq!(&panproto_inst::to_json(&schema, &restored)?, source);
+    for (edited, expected) in edits {
+        let restored = lens.put(&read(lens.tgt_schema(), edited)?, &complement)?;
+        assert_eq!(&panproto_inst::to_json(&schema, &restored)?, expected);
+        let (again, _) = lens.get(&restored)?;
+        assert_eq!(&panproto_inst::to_json(lens.tgt_schema(), &again)?, edited);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_case_after_a_rename_puts_a_discriminator_edit_back_through_both()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The rename is its own stage, so the case reads the renamed field and put
+    // reads the branch off the view before the rename is undone.
+    let compiled = compile(&doc(&format!(
+        r#"{{"rename_field": {{"old": "label", "new": "kind"}}}}, {RATINGS_CASE}"#
+    )))?;
+    assert_eq!(compiled.stages.len(), 2);
+    let edits = [
+        (
+            serde_json::json!({"kind": "review", "rating": 7}),
+            serde_json::json!({"label": "review", "rating": 6}),
+        ),
+        (
+            serde_json::json!({"kind": "note", "rating": 15}),
+            serde_json::json!({"label": "note", "rating": 5}),
+        ),
+        (
+            serde_json::json!({"kind": "memo", "rating": 4}),
+            serde_json::json!({"label": "memo", "rating": 4}),
+        ),
+    ];
+    assert_round_trips(
+        &compiled,
+        &serde_json::json!({"label": "review", "rating": 2}),
+        &serde_json::json!({"kind": "review", "rating": 3}),
+        &edits,
+    )
+}
+
+#[test]
+fn a_vertical_composition_of_a_case_and_a_rename_round_trips_like_the_step_list()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The parts are composed in the opposite order: the case reads `label`
+    // before the rename moves it to `kind`.
+    let case = RATINGS_CASE.replace("kind ==", "label ==");
+    let text = format!(
+        r#"{{"id": "x", "source": "s", "target": "t", "compose": {{"mode": "vertical",
+            "lenses": [{{"inline": {{"steps": [{case}]}}}},
+                       {{"inline": {{"steps": [{{"rename_field": {{"old": "label", "new": "kind"}}}}]}}}}]}}}}"#
+    );
+    let document: LensDocument = panproto_lens_dsl::eval::eval_json(&text)?;
+    let compiled = compile_with_refs(&document, "b", &std::collections::HashMap::new())?;
+    assert_eq!(compiled.stages.len(), 2);
+    let edits = [(
+        serde_json::json!({"kind": "note", "rating": 15}),
+        serde_json::json!({"label": "note", "rating": 5}),
+    )];
+    assert_round_trips(
+        &compiled,
+        &serde_json::json!({"label": "review", "rating": 2}),
+        &serde_json::json!({"kind": "review", "rating": 3}),
+        &edits,
+    )
 }
