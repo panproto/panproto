@@ -138,6 +138,12 @@ pub enum Step {
         compute_field: ComputeFieldSpec,
     },
 
+    /// Run the value-level steps of the first branch whose predicate holds.
+    Case {
+        /// Case specification.
+        case: CaseSpec,
+    },
+
     // -- Structural combinators --
     /// Hoist a nested field up one level.
     HoistField {
@@ -322,6 +328,35 @@ pub struct ComputeFieldSpec {
     /// Round-trip classification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coercion: Option<CoercionKind>,
+}
+
+/// Case specification: ordered branches and the steps of no match.
+///
+/// At each record of the body vertex the predicates are tried in order,
+/// each with the record's full fiber (its fields and the scalar values of
+/// its children) bound as variables. The first predicate that evaluates to
+/// `true` selects its branch, whose steps run in order; a predicate giving
+/// `false` or any value that is not a boolean passes to the next. A record
+/// no predicate selects runs `otherwise`, and an absent or empty `otherwise`
+/// leaves it unchanged. A predicate whose evaluation fails refuses the
+/// record. A branch holds value-level steps only: `apply_expr`,
+/// `compute_field` and `case`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaseSpec {
+    /// The branches, in the order their predicates are tried.
+    pub branches: Vec<CaseBranchSpec>,
+    /// The steps run where no predicate holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub otherwise: Vec<Step>,
+}
+
+/// One branch of a [`CaseSpec`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaseBranchSpec {
+    /// The predicate, an expression over the record's full fiber.
+    pub when: ExprSource,
+    /// The value-level steps the branch runs, in order.
+    pub then: Vec<Step>,
 }
 
 /// Hoist-field specification.

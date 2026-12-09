@@ -15,8 +15,12 @@
 //! `symmetric`; `passthrough` belongs to the `rules` body alone; `invertible`
 //! and `extensions` accompany every body. A step, and a member of a
 //! `compose` body's `lenses`, is an object with exactly one member, whose
-//! name selects the variant. A value kind (`coerce_sort` and directed
-//! equation kinds) is one of the kinds the expression language knows.
+//! name selects the variant. A `case` step holds `branches`, a list of
+//! records of a `when` expression and a `then` step list, and an optional
+//! `otherwise` step list; the grammar admits every step in them, and the
+//! compiler refuses one that is not value-level. A value kind (`coerce_sort`
+//! and directed equation kinds) is one of the kinds the expression language
+//! knows.
 
 use panproto_dsl_eval::shape::{
     ANY, BOOL, Field, NATURAL, NUMBER, STR, STR_MAP, STRS, Shape, ShapeError, check_record, opt,
@@ -57,6 +61,9 @@ static COMPUTE_FIELD: Shape = Shape::Record(&[
     opt("inverse", &STR),
     opt("coercion", &COERCION),
 ]);
+static CASE_BRANCH: Shape = Shape::Record(&[req("when", &STR), req("then", &STEPS)]);
+static CASE_BRANCHES: Shape = Shape::List(&CASE_BRANCH);
+static CASE: Shape = Shape::Record(&[req("branches", &CASE_BRANCHES), opt("otherwise", &STEPS)]);
 static HOIST: Shape = Shape::Record(&[
     req("parent", &STR),
     req("intermediate", &STR),
@@ -105,12 +112,13 @@ static ADD_OP: Shape = Shape::Record(&[
 static EQUATION: Shape = Shape::Record(&[req("name", &STR), req("lhs", &STR), req("rhs", &STR)]);
 
 /// The step variants, in grammar order.
-pub static STEP_VARIANTS: [(&str, &Shape); 19] = [
+pub static STEP_VARIANTS: [(&str, &Shape); 20] = [
     ("remove_field", &STR),
     ("rename_field", &RENAME),
     ("add_field", &ADD_FIELD),
     ("apply_expr", &APPLY_EXPR),
     ("compute_field", &COMPUTE_FIELD),
+    ("case", &CASE),
     ("hoist_field", &HOIST),
     ("nest_field", &NEST),
     ("scoped", &SCOPED),

@@ -44,6 +44,22 @@
     coercion | Coercion | optional,
   },
 
+  # A case branch: a predicate over the record's full fiber and the
+  # value-level steps it runs. `then` is a Nickel keyword, so the field name
+  # is quoted.
+  CaseBranchSpec = {
+    when | String,
+    "then" | Array Dyn,
+  },
+
+  # Ordered branches, the first whose predicate is `true` running; a record
+  # no branch selects runs `otherwise`, which, absent or empty, leaves it
+  # unchanged.
+  CaseSpec = {
+    branches | Array CaseBranchSpec,
+    otherwise | Array Dyn | optional,
+  },
+
   HoistSpec = {
     parent | String,
     intermediate | String,
@@ -110,6 +126,7 @@
     add_field | AddFieldSpec | optional,
     apply_expr | ApplyExprSpec | optional,
     compute_field | ComputeFieldSpec | optional,
+    case | CaseSpec | optional,
     hoist_field | HoistSpec | optional,
     nest_field | NestSpec | optional,
     scoped | { focus | String, inner | Array Dyn } | optional,
@@ -277,6 +294,12 @@
 
   compute_invertible = fun _target _expr _inverse => {
     compute_field = { target = _target, expr = _expr, inverse = _inverse, coercion = "iso" }
+  },
+
+  when = fun _when _then => { when = _when, "then" = _then },
+
+  case_of = fun _branches _otherwise => {
+    case = { branches = _branches, otherwise = _otherwise }
   },
 
   hoist = fun _parent _intermediate _child => {

@@ -659,7 +659,9 @@ fn finalize(doc: &LensDocument, body: BodyOutput) -> Result<CompiledLens, LensDs
 /// and then its field transforms, anchors in name order; then a symmetric
 /// body's right leg. A chain step is lossless per
 /// [`Protolens::is_lossless`](panproto_lens::Protolens::is_lossless); a
-/// field transform is lossless when its coercion class is.
+/// field transform is lossless when its coercion class within the program of
+/// its anchor in the stage is
+/// ([`FieldTransform::coercion_class_in`](panproto_inst::FieldTransform::coercion_class_in)).
 fn first_lossy_element(compiled: &CompiledLens) -> Option<String> {
     for stage in &compiled.stages {
         if let Some(step) = stage.chain.steps.iter().find(|step| !step.is_lossless()) {
@@ -668,12 +670,11 @@ fn first_lossy_element(compiled: &CompiledLens) -> Option<String> {
         let mut anchors: Vec<&Name> = stage.field_transforms.keys().collect();
         anchors.sort();
         for vertex in anchors {
-            for transform in stage.field_transforms.get(vertex).into_iter().flatten() {
-                if !transform.coercion_class().is_lossless() {
-                    return Some(format!(
-                        "field transform on `{vertex}` (class {:?})",
-                        transform.coercion_class()
-                    ));
+            let program = stage.field_transforms.get(vertex).map_or(&[][..], Vec::as_slice);
+            for transform in program {
+                let class = transform.coercion_class_in(program);
+                if !class.is_lossless() {
+                    return Some(format!("field transform on `{vertex}` (class {class:?})"));
                 }
             }
         }

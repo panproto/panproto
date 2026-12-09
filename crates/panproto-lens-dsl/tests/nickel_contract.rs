@@ -131,6 +131,10 @@ let _ = L.compute_invertible in
 let _ = L.hoist in
 let _ = L.nest in
 let _ = L.map_items in
+let _ = L.when in
+let _ = L.case_of in
+let _ = L.CaseSpec in
+let _ = L.CaseBranchSpec in
 let _ = L.pullback in
 let _ = L.coerce in
 let _ = L.coerce_invertible in
@@ -161,5 +165,42 @@ let _ = L.drop_feature in
 } | L.Lens
 "#;
         eval_nickel(ncl, &[]).expect("all contract exports should be accessible");
+    });
+}
+
+#[test]
+fn nickel_case_step_evaluates_and_compiles_to_one_case_transform() {
+    with_big_stack(|| {
+        let ncl = r#"
+let L = import "panproto/lens.ncl" in
+{
+  id = "test-case",
+  source = "s",
+  target = "t",
+  steps = [
+    L.case_of
+      [
+        L.when "kind == \"review\"" [
+          L.apply_invertible "rating" "rating * 2" "rating / 2",
+          L.compute "reviewed" "True",
+        ],
+        { when = "kind == \"note\"", "then" = [] },
+      ]
+      [L.compute "reviewed" "False"],
+  ],
+} | L.Lens
+"#;
+        let doc = eval_nickel(ncl, &[]).expect("a case step should evaluate");
+        let compiled = panproto_lens_dsl::compile(&doc, "body", &|_| None)
+            .expect("a case step of value-level steps should compile");
+        let transforms = compiled
+            .field_transforms
+            .get("body")
+            .expect("the case runs at the body vertex");
+        let [panproto_inst::FieldTransform::Case { branches }] = transforms.as_slice() else {
+            panic!("one case transform, got {transforms:?}");
+        };
+        let sizes: Vec<usize> = branches.iter().map(|b| b.transforms.len()).collect();
+        assert_eq!(sizes, [2, 0, 1], "two branches and the otherwise branch");
     });
 }

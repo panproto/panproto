@@ -19,7 +19,7 @@
 //! with [`Outcome::OutsideDomain`], since production resolves references
 //! against documents it has already read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dsl_path::Path;
 use crate::json::Value;
@@ -98,6 +98,8 @@ pub enum Refusal {
     NotInvertible,
     /// A declared coercion class fails its sampled round-trip laws.
     CoercionNotHonest,
+    /// A `case` branch holds a step that is not value-level, named here.
+    StructuralStepInCase(String),
 }
 
 /// The result of the reference on one document.
@@ -211,12 +213,13 @@ fn value_level(subject: &'static str) -> G {
 }
 
 /// The step variants, in grammar order.
-pub const STEP_VARIANTS: [&str; 19] = [
+pub const STEP_VARIANTS: [&str; 20] = [
     "remove_field",
     "rename_field",
     "add_field",
     "apply_expr",
     "compute_field",
+    "case",
     "hoist_field",
     "nest_field",
     "scoped",
@@ -245,6 +248,13 @@ fn step_variant(name: &str) -> G {
         ]),
         "apply_expr" => value_level("field"),
         "compute_field" => value_level("target"),
+        "case" => G::Record(vec![
+            req(
+                "branches",
+                list(G::Record(vec![req("when", G::Str), req("then", G::Steps)])),
+            ),
+            opt("otherwise", G::Steps),
+        ]),
         "hoist_field" => G::Record(vec![
             req("parent", G::Str),
             req("intermediate", G::Str),
@@ -973,10 +983,16 @@ pub type CoercionCheck<'a> = &'a dyn Fn(&str, Option<&str>, Class, Kind) -> bool
 /// Whether a directed equation survives its class's sampled laws.
 pub type DirectedCheck<'a> = &'a dyn Fn(&Elementary) -> bool;
 
+/// The fields of its element an expression reads, or `None` when it reads
+/// the element as a whole (`self`) or other elements of the instance.
+pub type ReadsCheck<'a> = &'a dyn Fn(&str) -> Option<BTreeSet<String>>;
+
 /// The judgements other components make, taken as parameters.
 pub struct Oracles<'a> {
     /// The expression grammar.
     pub expression: ExpressionCheck<'a>,
+    /// What an expression reads.
+    pub reads: ReadsCheck<'a>,
     /// The coercion honesty check of a `coerce_sort` step.
     pub coercion: CoercionCheck<'a>,
     /// The coercion honesty check of a directed equation.
@@ -1082,22 +1098,94 @@ pub enum FieldTransform {
     },
     /// Keep only these fields.
     Keep(Vec<String>),
+    /// Run the transforms of the first branch whose predicate holds, and
+    /// `otherwise`'s where none does; `None` leaves such a record as it is.
+    Case {
+        /// The predicates and their transforms, in order.
+        branches: Vec<(ExprSpec, Vec<Self>)>,
+        /// The transforms of no match, when `otherwise` is not empty.
+        otherwise: Option<Vec<Self>>,
+    },
 }
 
 impl FieldTransform {
-    /// Whether the transform loses nothing: an `Iso` class.
+    /// The transform lists of a case's branches, `otherwise`'s last; none
+    /// for another transform.
+    fn arms(&self) -> Vec<&[Self]> {
+        match self {
+            Self::Case {
+                branches,
+                otherwise,
+            } => branches
+                .iter()
+                .map(|(_, transforms)| transforms.as_slice())
+                .chain(otherwise.as_deref())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the transform writes, moves or removes the field `key`: an
+    /// apply its key, a computation its target, a keep every field it does
+    /// not keep, a case what any of its branches does.
+    fn touches(&self, key: &str) -> bool {
+        match self {
+            Self::Apply { key: k, .. } | Self::Compute { target: k, .. } => k == key,
+            Self::Keep(keys) => !keys.iter().any(|k| k == key),
+            Self::Case { .. } => self
+                .arms()
+                .into_iter()
+                .flatten()
+                .any(|transform| transform.touches(key)),
+        }
+    }
+
+    /// Whether the transform changes nothing: a case whose every branch
+    /// runs only such cases.
+    fn is_identity(&self) -> bool {
+        matches!(self, Self::Case { .. })
+            && self
+                .arms()
+                .into_iter()
+                .flatten()
+                .all(Self::is_identity)
+    }
+
+    /// Whether the transform loses nothing when it runs within `program`,
+    /// the transforms of its anchor in its stage.
+    ///
+    /// An apply or a computation does when its class is `Iso`, a keep never
+    /// does. A case does when it changes nothing, or when every transform
+    /// of its branches does and put recognizes its branch from the view:
+    /// every predicate reads only named fields, and no transform of the
+    /// program touches one of them.
     #[must_use]
-    pub const fn lossless(&self) -> bool {
-        matches!(
-            self,
-            Self::Apply {
-                class: Class::Iso,
-                ..
-            } | Self::Compute {
-                class: Class::Iso,
-                ..
+    pub fn lossless_in(&self, program: &[Self], reads: ReadsCheck<'_>) -> bool {
+        match self {
+            Self::Apply { class, .. } | Self::Compute { class, .. } => *class == Class::Iso,
+            Self::Keep(_) => false,
+            Self::Case { branches, .. } => {
+                if self.is_identity() {
+                    return true;
+                }
+                let recognized = branches.iter().all(|(predicate, _)| {
+                    let ExprSpec::Text(text) = predicate else {
+                        return false;
+                    };
+                    reads(text).is_some_and(|fields| {
+                        fields
+                            .iter()
+                            .all(|field| !program.iter().any(|t| t.touches(field)))
+                    })
+                });
+                recognized
+                    && self
+                        .arms()
+                        .into_iter()
+                        .flatten()
+                        .all(|transform| transform.lossless_in(program, reads))
             }
-        )
+        }
     }
 }
 
@@ -1355,14 +1443,14 @@ pub fn transforms_of(stages: &[Stage]) -> Transforms {
     out
 }
 
-fn lossless(stages: &[Stage]) -> bool {
+fn lossless(stages: &[Stage], reads: ReadsCheck<'_>) -> bool {
     stages.iter().all(|stage| {
         stage.chain.iter().all(Proto::lossless)
-            && stage
-                .transforms
-                .values()
-                .flatten()
-                .all(FieldTransform::lossless)
+            && stage.transforms.values().all(|program| {
+                program
+                    .iter()
+                    .all(|transform| transform.lossless_in(program, reads))
+            })
     })
 }
 
@@ -1436,6 +1524,59 @@ fn value_step(spec: &Value, apply: bool, body: &str, oracles: &Oracles<'_>) -> S
         }
     };
     Ok(transform_stage(body, transform))
+}
+
+/// The variants a case branch admits.
+const VALUE_STEPS: [&str; 3] = ["apply_expr", "compute_field", "case"];
+
+/// The transforms of a branch's step list, the list at `list`: a step that
+/// is not value-level is refused at its index, and a value-level step's
+/// refusal is located under it.
+fn branch_steps(
+    steps: &[Value],
+    list: &Path,
+    body: &str,
+    oracles: &Oracles<'_>,
+) -> Step<Vec<FieldTransform>> {
+    let mut transforms = Vec::new();
+    for (j, step) in steps.iter().enumerate() {
+        let here = list.index(j);
+        let Some((name, _)) = variant(step) else {
+            continue;
+        };
+        if !VALUE_STEPS.contains(&name) {
+            return refuse(here, Refusal::StructuralStepInCase(name.to_owned()));
+        }
+        for stage in located(compile_step(step, body, oracles), &here)? {
+            transforms.extend(stage.transforms.into_values().flatten());
+        }
+    }
+    Ok(transforms)
+}
+
+/// A `case` step's transform: the branches in order, each predicate checked
+/// before its steps, then `otherwise`, kept only when it is not empty.
+fn case_step(spec: &Value, body: &str, oracles: &Oracles<'_>) -> Step<Stage> {
+    let mut branches = Vec::new();
+    for (i, branch) in items(spec, "branches").iter().enumerate() {
+        let here = Path::root().key("branches").index(i);
+        let predicate = located(expr_at(branch, "when", oracles), &here)?;
+        let transforms = branch_steps(items(branch, "then"), &here.key("then"), body, oracles)?;
+        branches.push((ExprSpec::Text(predicate), transforms));
+    }
+    let otherwise = branch_steps(
+        items(spec, "otherwise"),
+        &Path::root().key("otherwise"),
+        body,
+        oracles,
+    )?;
+    Ok(transform_stage(
+        body,
+        FieldTransform::Case {
+            branches,
+            otherwise: (!otherwise.is_empty()).then_some(otherwise),
+        },
+    ))
 }
 
 fn add_field_step(spec: &Value, body: &str, oracles: &Oracles<'_>) -> Step<Stage> {
@@ -1629,7 +1770,11 @@ fn scoped(spec: &Value, oracles: &Oracles<'_>) -> Step<Vec<Stage>> {
 /// and severs every edge into it, `rename_field` relabels the edge from `body` to `body.old`, `add_field`
 /// adds the sort `body.n` with its default and a `prop` edge labelled `n`
 /// (and a projection computing `n` when it has an `expr`), and `apply_expr`
-/// and `compute_field` are value-level transforms at `body`. `hoist_field`
+/// and `compute_field` are value-level transforms at `body`. `case` is one
+/// value-level transform at `body` holding, for each branch in order, its
+/// predicate and the transforms of its steps, and those of `otherwise` when
+/// it is not empty; a branch step that is not `apply_expr`,
+/// `compute_field` or `case` is refused. `hoist_field`
 /// adds the operation `child : parent -> child` and drops the intermediate;
 /// `nest_field` adds the structural intermediate, the two edges through it
 /// and drops the direct edge, nesting its data under the intermediate.
@@ -1642,8 +1787,10 @@ fn scoped(spec: &Value, oracles: &Oracles<'_>) -> Step<Vec<Stage>> {
 ///
 /// Refusals located relative to the step object, under its variant name:
 /// an expression at `expr` or `inverse`, a default at `default`, a term at
-/// `lhs` or `rhs`, a coercion honesty failure at the variant, and an inner
-/// step's refusal at `inner/k`.
+/// `lhs` or `rhs`, a coercion honesty failure at the variant, an inner
+/// step's refusal at `inner/k`, a case predicate at `branches/i/when`, and a
+/// branch step at `branches/i/then/j` or `otherwise/j`: a step that is not
+/// value-level there, and a value-level step's own refusal below it.
 ///
 /// Book anchor: `L-lens-dsl-2`.
 #[must_use]
@@ -1665,6 +1812,7 @@ fn compile_step(step: &Value, body: &str, oracles: &Oracles<'_>) -> Step<Vec<Sta
         "add_field" => located(add_field_step(spec, body, oracles), &here)?,
         "apply_expr" => located(value_step(spec, true, body, oracles), &here)?,
         "compute_field" => located(value_step(spec, false, body, oracles), &here)?,
+        "case" => located(case_step(spec, body, oracles), &here)?,
         "hoist_field" => hoist_field(spec),
         "nest_field" => nest_field(spec),
         "scoped" => return located(scoped(spec, oracles), &here),
@@ -2083,7 +2231,7 @@ fn compile_lens(document: &Value, context: &Context<'_>, open: &[String]) -> Ste
         .as_ref()
         .is_none_or(|(_, right)| right.iter().all(Proto::lossless));
     if matches!(get(document, "invertible"), Some(Value::Bool(true)))
-        && !(lossless(&compiled.stages) && right_lossless)
+        && !(lossless(&compiled.stages, context.oracles.reads) && right_lossless)
     {
         return refuse(Path::root().key("invertible"), Refusal::NotInvertible);
     }
