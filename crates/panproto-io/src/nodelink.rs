@@ -325,7 +325,7 @@ fn form(path: &str, expected: &'static str) -> NodeLinkReadError {
 /// The members of `map` in ascending order of name.
 fn sorted(map: &Map<String, Json>) -> Vec<(&str, &Json)> {
     let mut members: Vec<(&str, &Json)> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    members.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    members.sort_unstable_by_key(|(name, _)| *name);
     members
 }
 
@@ -496,12 +496,14 @@ fn value(json: &Json, path: &str) -> Checked {
                 "size" => unsigned(item, &member(&at, name)),
                 _ => string(item, &member(&at, name)),
             }),
-        "Opaque" => record(payload, &at, OPAQUE)?
-            .into_iter()
-            .try_for_each(|(name, item)| match name {
-                "fields" => values(item, &member(&at, name)),
-                _ => string(item, &member(&at, name)),
-            }),
+        "Opaque" => {
+            record(payload, &at, OPAQUE)?
+                .into_iter()
+                .try_for_each(|(name, item)| match name {
+                    "fields" => values(item, &member(&at, name)),
+                    _ => string(item, &member(&at, name)),
+                })
+        }
         "Unknown" => values(payload, &at),
         "List" => entries(payload, &at, value),
         "LabeledNull" => unsigned(payload, &at),
@@ -516,14 +518,13 @@ fn presence(json: &Json, path: &str) -> Checked {
     if json.is_null() || matches!(json.as_str(), Some("Null" | "Absent")) {
         return Ok(());
     }
-    match json
-        .as_object()
+    json.as_object()
         .filter(|map| map.len() == 1)
         .and_then(|map| map.get("Present"))
-    {
-        Some(present) => value(present, &member(path, "Present")),
-        None => Err(form(path, expected::PRESENCE)),
-    }
+        .map_or_else(
+            || Err(form(path, expected::PRESENCE)),
+            |present| value(present, &member(path, "Present")),
+        )
 }
 
 /// Check that `json` is a node shape: its `kind` first, then the members

@@ -1,10 +1,12 @@
 //! The CSV and TSV preserving routes against the vendored csv-spectrum
 //! corpus.
 //!
-//! Each csv-spectrum case is an RFC 4180 file with a header record and the
-//! JSON array of records it denotes. The CSV route passes a case when it
-//! reads exactly those records, every field as text, and an unedited
-//! emission reproduces the file. The TSV route is checked against the same
+//! Each csv-spectrum case is a file with a header record and the JSON array
+//! of records it denotes. The CSV route passes a case when it reads exactly
+//! those records, every field as text, and an unedited emission reproduces
+//! the file. One case, `location_coordinates`, is not RFC 4180: it writes a
+//! quote inside unquoted fields, which RFC 4180's `TEXTDATA` excludes, and
+//! the route refuses it. The TSV route is checked against the same
 //! records written as tab-separated text, which a case can only be when no
 //! field holds a tab or a line break; the TSV dialect has no quoting, so a
 //! record holding one is not writable as TSV and is skipped by construction.
@@ -98,6 +100,10 @@ fn expected_records(name: &str) -> Vec<Json> {
     records
 }
 
+/// The cases whose file is not RFC 4180: each writes a quote inside a field
+/// that does not open with one.
+const OUTSIDE_RFC_4180: &[&str] = &["location_coordinates"];
+
 #[test]
 fn every_csv_spectrum_case_reads_its_records_and_writes_its_bytes() {
     let codec = UnifiedCodec::csv("csv").expect("CSV codec");
@@ -106,6 +112,18 @@ fn every_csv_spectrum_case_reads_its_records_and_writes_its_bytes() {
     assert_eq!(names.len(), 12);
     for name in &names {
         let bytes = std::fs::read(corpus().join("csvs").join(format!("{name}.csv"))).unwrap();
+        if OUTSIDE_RFC_4180.contains(&name.as_str()) {
+            let refusal = codec
+                .parse_functor_preserving(&schema, &bytes)
+                .expect_err("a quote in an unquoted field is outside RFC 4180");
+            assert!(
+                refusal
+                    .to_string()
+                    .contains("unquoted CSV field holds a quote"),
+                "{name}: {refusal}"
+            );
+            continue;
+        }
         let (instance, complement) = codec
             .parse_functor_preserving(&schema, &bytes)
             .unwrap_or_else(|error| panic!("{name} was refused: {error}"));

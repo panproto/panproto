@@ -404,6 +404,8 @@ impl UnifiedCodec {
     /// Parse raw bytes to a CST Schema via tree-sitter.
     fn parse_to_cst(&self, input: &[u8]) -> Result<Schema, ParseInstanceError> {
         self.require_utf8(input)?;
+        self.require_xml_characters(input)?;
+        self.require_stream_characters(input)?;
         let file_name = format!("input.{}", self.format.extensions()[0]);
         self.lang_parser
             .parse(input, &file_name)
@@ -454,6 +456,92 @@ impl UnifiedCodec {
             })
     }
 
+    /// Refuse an XML source that is not UTF-8 or that holds a character
+    /// outside XML 1.0's `Char` production (Sec 2.2), before the tree-sitter
+    /// grammar sees it.
+    ///
+    /// The preserving XML route reads UTF-8 only, so any other byte sequence
+    /// is refused as an invalid encoding at its first byte. A document
+    /// holding a character outside `Char` (a C0 control other than tab, line
+    /// feed and carriage return, U+FFFE or U+FFFF) is not well-formed, and
+    /// the grammar is not run on it.
+    fn require_xml_characters(&self, input: &[u8]) -> Result<(), ParseInstanceError> {
+        if self.format != FormatKind::Xml {
+            return Ok(());
+        }
+        let text = std::str::from_utf8(input).map_err(|error| {
+            crate::xml_pathway::invalid_xml_encoding(&self.protocol, error.valid_up_to())
+        })?;
+        match text.char_indices().find(|(_, character)| {
+            !crate::xml_pathway::is_xml_10_text(character.encode_utf8(&mut [0; 4]))
+        }) {
+            None => Ok(()),
+            Some((byte, character)) => Err(ParseInstanceError::Parse {
+                protocol: self.protocol.clone(),
+                message: format!(
+                    "XML source holds U+{:04X}, which XML 1.0 Sec 2.2 does not admit, at byte {byte}",
+                    u32::from(character)
+                ),
+            }),
+        }
+    }
+
+    /// Refuse a JSON, TOML or YAML source holding a character its
+    /// specification admits nowhere, before the tree-sitter grammar, whose
+    /// lexer is more permissive, sees it.
+    ///
+    /// - JSON (RFC 8259 Sec 2): outside a string, only the four whitespace
+    ///   characters, the six structural characters and the characters of
+    ///   numbers and the three literal names may appear; the grammar's
+    ///   whitespace class also takes vertical tab, form feed and Unicode
+    ///   spaces. A leading byte-order mark is skipped (Sec 8.1).
+    /// - TOML 1.0: no control character other than tab, line feed and a
+    ///   carriage return that begins a CRLF newline, and no DEL, may appear
+    ///   anywhere, comments and strings included.
+    /// - YAML 1.2.2: no C0 control character other than tab, line feed and
+    ///   carriage return may appear anywhere: both `c-printable`, which
+    ///   bounds the stream (Sec 5.1), and `nb-json`, which bounds quoted
+    ///   scalars (Sec 5.2), exclude them.
+    fn require_stream_characters(&self, input: &[u8]) -> Result<(), ParseInstanceError> {
+        let refuse = |byte: usize, what: &str| ParseInstanceError::Parse {
+            protocol: self.protocol.clone(),
+            message: format!(
+                "{} source holds {what} at byte {byte}",
+                self.format.grammar_name()
+            ),
+        };
+        match self.format {
+            FormatKind::Json => json_lexical_fault(input).map_or(Ok(()), |byte| {
+                Err(refuse(
+                    byte,
+                    "a character RFC 8259 admits only inside a string",
+                ))
+            }),
+            FormatKind::Toml => input
+                .iter()
+                .enumerate()
+                .find(|&(index, &byte)| match byte {
+                    b'\t' | b'\n' => false,
+                    b'\r' => input.get(index + 1) != Some(&b'\n'),
+                    0x00..=0x1f | 0x7f => true,
+                    _ => false,
+                })
+                .map_or(Ok(()), |(byte, _)| {
+                    Err(refuse(byte, "a control character TOML 1.0 does not admit"))
+                }),
+            FormatKind::Yaml => input
+                .iter()
+                .position(|&byte| byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r'))
+                .map_or(Ok(()), |byte| {
+                    Err(refuse(
+                        byte,
+                        "a C0 control character YAML 1.2.2 does not admit",
+                    ))
+                }),
+            FormatKind::Xml | FormatKind::Csv | FormatKind::Tsv => Ok(()),
+        }
+    }
+
     /// Parse raw bytes to an `FInstance` for tabular formats.
     fn parse_functor_from_cst(
         &self,
@@ -480,6 +568,63 @@ impl UnifiedCodec {
 
 /// The UTF-8 encoding of U+FEFF.
 const UTF8_BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
+
+/// The offset of the first byte outside a JSON string that RFC 8259 admits
+/// in no token and no whitespace, if any. Strings are skipped by their
+/// quote and backslash escape structure alone; their content is the
+/// grammar's to judge.
+fn json_lexical_fault(input: &[u8]) -> Option<usize> {
+    let start = if input.starts_with(UTF8_BYTE_ORDER_MARK) {
+        UTF8_BYTE_ORDER_MARK.len()
+    } else {
+        0
+    };
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, &byte) in input.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            // Whitespace and structural characters, then the characters of
+            // numbers and of `true`, `false` and `null`.
+            b' '
+            | b'\t'
+            | b'\n'
+            | b'\r'
+            | b'{'
+            | b'}'
+            | b'['
+            | b']'
+            | b':'
+            | b','
+            | b'-'
+            | b'+'
+            | b'.'
+            | b'0'..=b'9'
+            | b'e'
+            | b'E'
+            | b't'
+            | b'r'
+            | b'u'
+            | b'f'
+            | b'a'
+            | b'l'
+            | b's'
+            | b'n' => {}
+            _ => return Some(index),
+        }
+    }
+    None
+}
 
 /// `bytes` with the source's byte-order mark restored in front.
 ///

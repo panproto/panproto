@@ -8,7 +8,9 @@ use crate::pages::node_link_json::{
     SchemaModel, Shape, Val, canonical_text, string_literal,
 };
 
-/// The finite floats of the value scope: zeros of both signs, each side of
+/// The finite floats of the value scope.
+///
+/// They are the zeros of both signs, each side of
 /// every switch of the printing rule (the point at -5, 0, 16 and 17 digits
 /// from the first digit, with one digit and with several), the least
 /// subnormal and normal floats and the greatest finite float.
@@ -67,7 +69,9 @@ fn map(entries: &[(&str, Val)]) -> BTreeMap<String, Val> {
         .collect()
 }
 
-/// The values of the scope: every variant of the reference's domain, each
+/// The values of the scope.
+///
+/// They are every variant of the reference's domain, each
 /// numeric variant at its bounds, every float of [`FINITE_FLOATS`] and
 /// [`NON_FINITE_FLOATS`], every string of [`STRINGS`], and lists, maps and
 /// opaque records nesting them.
@@ -156,7 +160,9 @@ fn plain(id: u32, anchor: &str) -> Node {
     }
 }
 
-/// The graphs of the scope, every one a graph of [`schema`]: the empty
+/// The graphs of the scope, every one a graph of [`schema`].
+///
+/// They are the empty
 /// graph, a graph at the id bounds, and for the `i`-th value `v` of
 /// [`values`] a graph whose first node holds `v` (and, by `i`, holds it as
 /// an extra field and an annotation, has a discriminator, a position and
@@ -200,10 +206,10 @@ pub fn graphs() -> Vec<Graph> {
         }
         first.shape = shapes[i % shapes.len()].clone();
         if i % 5 == 0 {
-            first.annotations.insert("note".to_owned(), v.clone());
+            first.annotations.insert("note".to_owned(), v);
         }
         let mut second = plain(n + 1, "b");
-        second.value = presences[i % presences.len()].clone();
+        second.value.clone_from(&presences[i % presences.len()]);
         let mut graph = Graph::default();
         graph.nodes.insert(0, first);
         graph.nodes.insert(n + 1, second);
@@ -272,10 +278,25 @@ pub fn graphs_outside_the_schema() -> Vec<Graph> {
     base.nodes.insert(0, plain(0, "a"));
     base.nodes.insert(1, plain(1, "b"));
     for (id, src, tgt, edge) in [
-        (2, 0, 1, SchemaEdge("a".into(), "b".into(), "prop".into(), None)),
+        (
+            2,
+            0,
+            1,
+            SchemaEdge("a".into(), "b".into(), "prop".into(), None),
+        ),
         (3, 1, 0, prop()),
         (4, 0, 1, item()),
-        (5, 0, 0, SchemaEdge("a".into(), "a".into(), "hyper_label".into(), Some("l".into()))),
+        (
+            5,
+            0,
+            0,
+            SchemaEdge(
+                "a".into(),
+                "a".into(),
+                "hyper_label".into(),
+                Some("l".into()),
+            ),
+        ),
     ] {
         let mut graph = base.clone();
         graph.edges.insert(
@@ -403,7 +424,9 @@ fn edit_at(value: &Json, path: &[Step], edit: &dyn Fn(&mut Json, Step)) -> Json 
     out
 }
 
-/// Every single mutation of `text`, a JSON text: each member or entry
+/// Every single mutation of `text`, a JSON text.
+///
+/// A mutation has each member or entry
 /// replaced by each of [`REPLACEMENTS`], each member removed, each entry
 /// listed twice, and each object given a member `~` (after every name of
 /// the vocabulary) and a member `A` (before every one).
@@ -412,27 +435,28 @@ pub fn mutations(text: &str) -> Vec<String> {
     let Some(root) = json::parse(text) else {
         return Vec::new();
     };
-    let replacements: Vec<Json> = REPLACEMENTS
-        .iter()
-        .filter_map(|r| json::parse(r))
-        .collect();
+    let replacements: Vec<Json> = REPLACEMENTS.iter().filter_map(|r| json::parse(r)).collect();
     let mut all = Vec::new();
     paths(&root, &mut Vec::new(), &mut all);
     let mut out = Vec::new();
     for path in &all {
         for replacement in &replacements {
-            out.push(json_text(&edit_at(&root, path, &|parent, step| {
-                match (parent, step) {
+            out.push(json_text(&edit_at(
+                &root,
+                path,
+                &|parent, step| match (parent, step) {
                     (Json::Object(members), Step::Member(i)) => {
                         members[i].1 = replacement.clone();
                     }
                     (Json::Array(items), Step::Entry(i)) => items[i] = replacement.clone(),
                     _ => {}
-                }
-            })));
+                },
+            )));
         }
-        out.push(json_text(&edit_at(&root, path, &|parent, step| {
-            match (parent, step) {
+        out.push(json_text(&edit_at(
+            &root,
+            path,
+            &|parent, step| match (parent, step) {
                 (Json::Object(members), Step::Member(i)) => {
                     members.remove(i);
                 }
@@ -441,8 +465,8 @@ pub fn mutations(text: &str) -> Vec<String> {
                     items.insert(i, again);
                 }
                 _ => {}
-            }
-        })));
+            },
+        )));
     }
     let mut objects: Vec<Vec<Step>> = Vec::new();
     if matches!(root, Json::Object(_)) {
@@ -488,7 +512,9 @@ fn at_path<'a>(value: &'a Json, path: &[Step]) -> Option<&'a Json> {
     })
 }
 
-/// The count of [`mutations`] of `text`, by its closed form: a text with
+/// The count of [`mutations`] of `text`, by its closed form.
+///
+/// A text with
 /// `p` members and entries, `o` of them objects, and an object at the top,
 /// has `p · (r + 1) + 2 · (o + 1)` mutations, `r` the count of
 /// [`REPLACEMENTS`].
@@ -516,7 +542,9 @@ pub fn mutations_count(text: &str) -> usize {
     p * (REPLACEMENTS.len() + 1) + 2 * (o + top)
 }
 
-/// The JSON-level documents of the scope: texts that are not one JSON
+/// The JSON-level documents of the scope.
+///
+/// They are texts that are not one JSON
 /// text, texts naming a member twice (at the top and nested, before and
 /// after a nested object), numbers out of range, a byte order mark, and
 /// whitespace around tokens.
@@ -547,7 +575,9 @@ pub const JSON_LEVEL: &[&str] = &[
     "null",
 ];
 
-/// The documents of the reading scope: [`JSON_LEVEL`], the canonical text
+/// The documents of the reading scope.
+///
+/// They are [`JSON_LEVEL`], the canonical text
 /// of every graph of [`graphs`] and [`graphs_outside_the_schema`], and
 /// every mutation of the canonical texts of the first `mutated` graphs of
 /// [`graphs`] past the empty one and the one at the id bounds.

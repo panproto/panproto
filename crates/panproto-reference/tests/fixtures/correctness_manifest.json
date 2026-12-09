@@ -1116,6 +1116,15 @@
               "test": "bounded_canonical_scalar_parsing_matches_reference"
             },
             {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_scalar_and_cst_parsing_matches_reference",
+              "features": [
+                "tree-sitter"
+              ]
+            },
+            {
               "role": "reference",
               "crate": "panproto-reference",
               "binary": "panproto-reference::schema_v2",

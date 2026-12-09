@@ -10,15 +10,26 @@ use panproto_reference::pages::node_link_json::{
 };
 
 fn refusal(text: &str) -> Refusal {
-    read(text.as_bytes(), &schema()).expect_err(text)
+    match read(text.as_bytes(), &schema()) {
+        Err(refusal) => refusal,
+        Ok(graph) => panic!("{text} read as {graph:?}"),
+    }
 }
 
 fn node(members: &str) -> String {
-    format!("{{\"nodes\":[{{\"id\":0,\"anchor\":\"a\",\"extra_fields\":{{}}{members}}}],\"edges\":[]}}")
+    format!(
+        "{{\"nodes\":[{{\"id\":0,\"anchor\":\"a\",\"extra_fields\":{{}}{members}}}],\"edges\":[]}}"
+    )
 }
 
 #[test]
 fn node_link_refusals_follow_the_order_the_page_states() {
+    document_refusals();
+    node_and_graph_refusals();
+}
+
+/// The refusals of the document object and its members.
+fn document_refusals() {
     assert_eq!(refusal("{"), Refusal::Json);
     assert_eq!(
         refusal("{\"nodes\":[],\"edges\":[],\"nodes\":[]}"),
@@ -50,6 +61,11 @@ fn node_link_refusals_follow_the_order_the_page_states() {
         refusal("{\"nodes\":{},\"edges\":{}}"),
         Refusal::Form("$.edges".into(), Expected::Array)
     );
+}
+
+/// The refusals of a node's members, of the node and edge ids, and of a
+/// graph outside the schema.
+fn node_and_graph_refusals() {
     assert_eq!(
         refusal(&node(",\"value\":{\"Present\":{\"Int\":1.0}}")),
         Refusal::Form("$.nodes[0].value.Present.Int".into(), Expected::Integer)
@@ -87,7 +103,9 @@ fn node_link_refusals_follow_the_order_the_page_states() {
         Refusal::Form("$.nodes[0].value.Present.Bytes[1]".into(), Expected::Byte)
     );
     assert_eq!(
-        refusal(&node(",\"value\":{\"Present\":{\"Float\":\"NaN:0x7ff8000000000000\"}}")),
+        refusal(&node(
+            ",\"value\":{\"Present\":{\"Float\":\"NaN:0x7ff8000000000000\"}}"
+        )),
         Refusal::Form("$.nodes[0].value.Present.Float".into(), Expected::Float)
     );
     assert_eq!(
@@ -95,7 +113,9 @@ fn node_link_refusals_follow_the_order_the_page_states() {
         Refusal::OutsideDomain
     );
     assert_eq!(
-        refusal("{\"nodes\":[{\"id\":0,\"anchor\":\"a\",\"extra_fields\":{}},{\"id\":0,\"anchor\":\"b\",\"extra_fields\":{}}],\"edges\":[]}"),
+        refusal(
+            "{\"nodes\":[{\"id\":0,\"anchor\":\"a\",\"extra_fields\":{}},{\"id\":0,\"anchor\":\"b\",\"extra_fields\":{}}],\"edges\":[]}"
+        ),
         Refusal::DuplicateNode(0)
     );
     assert_eq!(
@@ -105,7 +125,9 @@ fn node_link_refusals_follow_the_order_the_page_states() {
         Refusal::DanglingEdge(1, 5)
     );
     for graph in graphs_outside_the_schema() {
-        let refused = read(canonical_text(&graph).as_bytes(), &schema()).expect_err("outside");
+        let Err(refused) = read(canonical_text(&graph).as_bytes(), &schema()) else {
+            panic!("a graph outside the schema read");
+        };
         assert!(
             matches!(
                 refused,
@@ -116,7 +138,9 @@ fn node_link_refusals_follow_the_order_the_page_states() {
         assert_eq!(write(&graph, &schema()), Err(refused));
     }
     // Nodes come before edges.
-    let both = graphs_outside_the_schema().pop().expect("a graph");
+    let Some(both) = graphs_outside_the_schema().pop() else {
+        panic!("the scope has graphs outside the schema");
+    };
     assert_eq!(write(&both, &schema()), Err(Refusal::UnknownAnchor(1)));
 }
 
@@ -145,7 +169,9 @@ fn node_link_floats_and_strings_print_by_the_page_rule() {
         assert_eq!(float_literal(x), text, "{x:e}");
     }
     for x in FINITE_FLOATS {
-        let back: f64 = float_literal(*x).parse().expect("a float literal");
+        let Ok(back) = float_literal(*x).parse::<f64>() else {
+            panic!("{x:e} printed as no float literal");
+        };
         assert_eq!(back.to_bits(), x.to_bits(), "{x:e}");
     }
     assert_eq!(
@@ -158,7 +184,9 @@ fn node_link_floats_and_strings_print_by_the_page_rule() {
 fn canonical_node_link_text_reads_back_as_its_graph_on_every_bounded_graph() {
     let model = schema();
     for graph in graphs() {
-        let text = write(&graph, &model).expect("a graph of the schema");
+        let Ok(text) = write(&graph, &model) else {
+            panic!("a graph of the schema is refused: {graph:?}");
+        };
         assert_eq!(text, canonical_text(&graph));
         assert_eq!(read(text.as_bytes(), &model), Ok(graph), "{text}");
     }
@@ -170,8 +198,13 @@ fn canonical_node_link_text_reads_back_as_its_graph_on_every_bounded_graph() {
         Err("Form(\"$.nodes[0].id\", Id)".to_owned())
     );
     let spelled = spelled.replace("1E0", "1");
-    let graph = read(spelled.as_bytes(), &model).expect("a document of the vocabulary");
-    assert_eq!(graph.nodes[&0].extra_fields["f"], Val::Float(1.0_f64.to_bits()));
+    let Ok(graph) = read(spelled.as_bytes(), &model) else {
+        panic!("a document of the vocabulary is refused");
+    };
+    assert_eq!(
+        graph.nodes[&0].extra_fields["f"],
+        Val::Float(1.0_f64.to_bits())
+    );
     assert_eq!(
         canonical_text(&graph),
         "{\"edges\":[{\"edge\":{\"kind\":\"prop\",\"name\":\"x\",\"src\":\"a\",\"tgt\":\"b\"},\"id\":2,\"position\":null,\"src\":0,\"tgt\":1}],\"nodes\":[{\"anchor\":\"a\",\"annotations\":{},\"discriminator\":null,\"extra_fields\":{\"f\":{\"Float\":1.0}},\"id\":0,\"position\":null,\"shape\":{\"kind\":\"plain\"},\"value\":null},{\"anchor\":\"b\",\"annotations\":{},\"discriminator\":null,\"extra_fields\":{},\"id\":1,\"position\":null,\"shape\":{\"kind\":\"plain\"},\"value\":null}]}"

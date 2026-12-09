@@ -67,11 +67,8 @@ fn to_value(v: &Val) -> Value {
 }
 
 fn from_value(v: &Value) -> Val {
-    let map = |m: &HashMap<String, Value>| {
-        m.iter()
-            .map(|(k, v)| (k.clone(), from_value(v)))
-            .collect()
-    };
+    let map =
+        |m: &HashMap<String, Value>| m.iter().map(|(k, v)| (k.clone(), from_value(v))).collect();
     match v {
         Value::Bool(b) => Val::Bool(*b),
         Value::Int(i) => Val::Int(*i),
@@ -144,11 +141,8 @@ fn to_graph(graph: &Graph) -> GInstance {
 }
 
 fn from_graph(graph: &GInstance) -> Graph {
-    let values = |m: &HashMap<String, Value>| {
-        m.iter()
-            .map(|(k, v)| (k.clone(), from_value(v)))
-            .collect()
-    };
+    let values =
+        |m: &HashMap<String, Value>| m.iter().map(|(k, v)| (k.clone(), from_value(v))).collect();
     let mut out = Graph::default();
     for node in graph.nodes().values() {
         out.nodes.insert(
@@ -249,7 +243,7 @@ fn production_refusal(error: &ParseInstanceError) -> Refusal {
 
 /// Check one document against the reference, returning whether it was
 /// inside the reference's domain.
-fn agree(codec: &NodeLinkCodec, schema: &Schema, model: &SchemaModel, text: &str) -> bool {
+fn agree(codec: NodeLinkCodec, schema: &Schema, model: &SchemaModel, text: &str) -> bool {
     let expected = reference::read(text.as_bytes(), model);
     if expected == Err(Refusal::OutsideDomain) {
         return false;
@@ -287,7 +281,10 @@ fn canonical_node_link_text_matches_the_reference_on_every_bounded_graph() {
     }
     for graph in scope::graphs_outside_the_schema() {
         let refused = write(&schema, &to_graph(&graph)).expect_err("outside the schema");
-        assert_eq!(Err(schema_refusal(&refused)), reference::write(&graph, &model));
+        assert_eq!(
+            Err(schema_refusal(&refused)),
+            reference::write(&graph, &model)
+        );
     }
 }
 
@@ -300,7 +297,7 @@ fn node_link_documents_read_as_the_reference_on_every_bounded_document() {
     assert_eq!(documents.len(), scope::documents_count(usize::MAX));
     let inside = documents
         .iter()
-        .filter(|text| agree(&codec, &schema, &model, text))
+        .filter(|text| agree(codec, &schema, &model, text))
         .count();
     assert_eq!((documents.len(), inside), (78_488, 78_487));
 }
@@ -342,7 +339,7 @@ proptest! {
         });
         let written = String::from_utf8(write(&schema, &to_graph(&graph)).unwrap()).unwrap();
         prop_assert_eq!(&written, &reference::write(&graph, &model).unwrap());
-        prop_assert!(agree(&codec, &schema, &model, &written));
+        prop_assert!(agree(codec, &schema, &model, &written));
         let read = codec.read(&schema, written.as_bytes()).unwrap();
         prop_assert_eq!(from_graph(&read), graph);
     }

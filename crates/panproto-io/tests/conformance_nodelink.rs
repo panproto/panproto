@@ -59,9 +59,7 @@ fn refusal_name(error: &ParseInstanceError) -> &'static str {
             NodeLinkReadError::DuplicateNode(_) => "DuplicateNode",
             NodeLinkReadError::DuplicateEdge(_) => "DuplicateEdge",
             NodeLinkReadError::DanglingEdge { .. } => "DanglingEdge",
-            NodeLinkReadError::Schema(NodeLinkSchemaFault::UnknownAnchor { .. }) => {
-                "UnknownAnchor"
-            }
+            NodeLinkReadError::Schema(NodeLinkSchemaFault::UnknownAnchor { .. }) => "UnknownAnchor",
             NodeLinkReadError::Schema(NodeLinkSchemaFault::UnknownEdge { .. }) => "UnknownEdge",
             NodeLinkReadError::Schema(NodeLinkSchemaFault::EndpointMismatch { .. }) => {
                 "EndpointMismatch"

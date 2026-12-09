@@ -10,6 +10,7 @@
 //! serde's derived deserializers for nodes, edges and values.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::json::{self, Value as Json};
 
@@ -44,11 +45,11 @@ pub enum Val {
     /// `"Null"`.
     Null,
     /// `{"Opaque": {"fields": {...}, "type_": t}}`, as (type, fields).
-    Opaque(String, BTreeMap<String, Val>),
+    Opaque(String, BTreeMap<String, Self>),
     /// `{"Unknown": {...}}`.
-    Unknown(BTreeMap<String, Val>),
+    Unknown(BTreeMap<String, Self>),
     /// `{"List": [...]}`.
-    List(Vec<Val>),
+    List(Vec<Self>),
     /// `{"LabeledNull": n}`.
     LabeledNull(u64),
 }
@@ -725,7 +726,9 @@ pub fn check_schema(graph: &Graph, schema: &SchemaModel) -> Result<(), Refusal> 
     Ok(())
 }
 
-/// A JSON string literal by the page's escaping rule: `"` and `\` escaped
+/// A JSON string literal by the page's escaping rule.
+///
+/// `"` and `\` are escaped
 /// with a backslash; backspace, tab, line feed, form feed and carriage
 /// return as `\b`, `\t`, `\n`, `\f`, `\r`; every other character below
 /// U+0020 as `\u00` and two lowercase hexadecimal digits; every other
@@ -742,7 +745,9 @@ pub fn string_literal(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\u{c}' => out.push_str("\\f"),
             '\r' => out.push_str("\\r"),
-            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -750,7 +755,9 @@ pub fn string_literal(s: &str) -> String {
     out
 }
 
-/// A finite float by the page's printing rule. Its shortest round-tripping
+/// A finite float by the page's printing rule.
+///
+/// Its shortest round-tripping
 /// digits `d` (`n` of them) and the position `k` of the decimal point
 /// relative to their start (so the float is `0.d × 10^k`) are laid out as:
 /// `d`, `k - n` zeros and `.0` when `n <= k <= 16`; `d` with a point after
