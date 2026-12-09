@@ -300,13 +300,24 @@ impl FieldTransform {
                 *coercion_class
             }
             Self::PathTransform { inner, .. } => inner.coercion_class(),
-            Self::Case { branches } => branches
-                .iter()
-                .flat_map(|b| b.transforms.iter())
-                .fold(panproto_gat::CoercionClass::Iso, |acc, t| {
-                    acc.compose(t.coercion_class())
-                }),
+            Self::Case { branches } if branches.iter().all(CaseBranch::is_identity) => {
+                panproto_gat::CoercionClass::Iso
+            }
+            // Put pulls an edit back through the branch get selected on the
+            // source the complement records and through no other, so a view
+            // whose restored source selects another branch is refused.
+            Self::Case { .. } => panproto_gat::CoercionClass::Opaque,
         }
+    }
+}
+
+impl CaseBranch {
+    /// Whether the branch changes nothing: every transform it runs is a case
+    /// whose every branch changes nothing.
+    fn is_identity(&self) -> bool {
+        self.transforms.iter().all(|transform| {
+            matches!(transform, FieldTransform::Case { branches } if branches.iter().all(Self::is_identity))
+        })
     }
 }
 
