@@ -5107,6 +5107,7 @@ pub fn extract_yaml_cst_with_protocol(
 }
 
 /// The tag of each tagged YAML collection and its byte offset, by node.
+#[cfg(feature = "tree-sitter")]
 pub(crate) type YamlCollectionTags = BTreeMap<u32, (String, Option<u64>)>;
 
 /// Extract a YAML CST as [`extract_yaml_cst_with_protocol`] does, but keep
@@ -5118,6 +5119,7 @@ pub(crate) type YamlCollectionTags = BTreeMap<u32, (String, Option<u64>)>;
 /// # Errors
 ///
 /// Returns `CstCodecError` if the CST is invalid.
+#[cfg(feature = "tree-sitter")]
 pub(crate) fn extract_yaml_cst_keeping_tags(
     cst: &Schema,
     domain_schema: &Schema,
