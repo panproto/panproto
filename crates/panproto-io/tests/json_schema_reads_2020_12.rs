@@ -103,6 +103,45 @@ fn earlier_dialects_and_their_keywords_are_refused_by_name() {
 }
 
 #[test]
+fn a_bundle_mixing_dialects_is_refused_at_the_first_other_dialect() {
+    let draft_07 = "http://json-schema.org/draft-07/schema#";
+    let main =
+        br#"{"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "other#/$defs/x"}"#;
+    let other = format!(r#"{{"$schema": "{draft_07}", "$defs": {{"x": {{"type": "string"}}}}}}"#);
+    let mixed = read_bundle(&[
+        BundleDocument {
+            retrieval_uri: Some("https://e.test/main"),
+            source: main,
+        },
+        BundleDocument {
+            retrieval_uri: Some("https://e.test/other"),
+            source: other.as_bytes(),
+        },
+    ])
+    .map(|_| ())
+    .map_err(|e| (e.document, e.path, e.kind));
+    assert_eq!(
+        mixed,
+        Err((
+            1,
+            "/$schema".to_owned(),
+            JsonSchemaErrorKind::UnsupportedDialect(draft_07.into())
+        ))
+    );
+    let embedded = format!(
+        r#"{{"$defs": {{"old": {{"$id": "https://e.test/old", "$schema": "{draft_07}"}}}}}}"#
+    );
+    let (path, _, kind) = refusal(&embedded);
+    assert_eq!(
+        (path.as_str(), kind),
+        (
+            "/$defs/old/$schema",
+            JsonSchemaErrorKind::UnsupportedDialect(draft_07.into())
+        )
+    );
+}
+
+#[test]
 fn a_reference_into_another_document_needs_that_document_in_the_bundle() {
     let main =
         br#"{"$id": "https://e.test/main", "properties": {"a": {"$ref": "other#/$defs/x"}}}"#;

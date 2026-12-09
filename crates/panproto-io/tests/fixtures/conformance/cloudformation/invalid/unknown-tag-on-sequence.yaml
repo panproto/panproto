@@ -35,7 +35,7 @@ Resources:
     Properties:
       Endpoint: !Ref SubscriptionEndPoint
       Protocol: !Ref SubscriptionProtocol
-      TopicArn: !Join ["", [!Ref SNSTopic]]
+      TopicArn: !Joint ["", [!Ref SNSTopic]]
 
 Outputs:
   TopicARN:

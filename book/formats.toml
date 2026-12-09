@@ -134,8 +134,8 @@ grammars = []
 [[format]]
 name = "Kubernetes CRDs"
 protocols = ["k8s-crd"]
-standard = "`apiextensions.k8s.io/v1` CustomResourceDefinition of Kubernetes 1.37"
-pinned = "Kubernetes 1.37"
+standard = "`apiextensions.k8s.io/v1` CustomResourceDefinition of Kubernetes 1.37 with OpenAPI 3.0.0 Schema Objects"
+pinned = "Kubernetes 1.37 with OpenAPI 3.0.0 Schema Objects"
 pages = ["kubernetes-crds"]
 corpora = ["k8s-crd"]
 limits = ["k8s-crd-limits.txt"]
@@ -200,6 +200,16 @@ pages = ["json-schema"]
 corpora = ["json-schema-test-suite"]
 limits = ["json-schema-test-suite-limits.txt"]
 grammars = ["json"]
+
+[[format]]
+name = "CDDL"
+protocols = ["cddl"]
+standard = "CDDL (RFC 8610, as RFC 9682 updates it, with the control operators of RFC 9165)"
+pinned = "RFC 8610"
+pages = ["cddl"]
+corpora = ["cddl"]
+limits = ["cddl-limits.txt"]
+grammars = ["cddl"]
 
 [[format]]
 name = "BSON"
@@ -306,17 +316,34 @@ page = "graphql"
 refusals = ["graphql-executable"]
 
 [[excluded]]
+name = "AsyncAPI Multi Format Schema Objects of other schema languages (Avro, the OpenAPI 3.0 Schema Object, RAML data types, Protocol Buffers, a custom format)"
+reason = "Each is another schema language; the reader reads none of them into the draft-07 subschemas of the protocol"
+page = "asyncapi"
+refusals = ["asyncapi-avro-schema"]
+
+[[excluded]]
+name = "References to documents outside an OpenAPI, AsyncAPI or JSON Schema bundle"
+reason = "The readers perform no network access; a referenced document must be given in the bundle with its retrieval URI"
+page = "openapi"
+refusals = ["openapi-external-reference", "asyncapi-external-reference", "json-schema-remote-reference"]
+
+[[excluded]]
 name = "JSON Schema drafts 04 to 2019-09"
 reason = "Their keywords mean other things than 2020-12's"
 page = "json-schema"
 refusals = ["json-schema-draft-07"]
 
 [[excluded]]
-name = "CDDL under the format contract"
-reason = "No tree-sitter CDDL grammar is vendored; the `cddl` protocol keeps its earlier line-based reader, outside the contract"
-page = "json-schema"
-protocol = "cddl"
-ungrammared = ["cddl"]
+name = "CDDL constructs the bundled grammar does not parse: upper-case number and byte string prefixes, tag numbers not in decimal, empty group choices"
+reason = "The ABNF admits them and the zed-cddl grammar does not parse them; the reader refuses each by name rather than as a syntax error"
+page = "cddl"
+refusals = ["cddl-empty-group-choice"]
+
+[[excluded]]
+name = "CDDL control operators outside RFC 8610 and RFC 9165"
+reason = "An operator registered later, or a document's own, has no meaning the reader can keep"
+page = "cddl"
+refusals = ["cddl-unregistered-control"]
 
 [[excluded]]
 name = "XML Schema"
@@ -331,10 +358,28 @@ page = "cloudformation"
 refusals = ["cloudformation-transform"]
 
 [[excluded]]
+name = "CloudFormation `Rules`, module resource types and language extension functions"
+reason = "`Rules` read parameter attributes AWS resolves when a stack is created, a module expands into resources outside the template, and `Fn::Length`, `Fn::ToJsonString` and `Fn::ForEach` exist only under the `AWS::LanguageExtensions` transform"
+page = "cloudformation"
+refusals = ["cloudformation-rules", "cloudformation-module", "cloudformation-language-extension"]
+
+[[excluded]]
+name = "CustomResourceDefinitions of `apiextensions.k8s.io/v1beta1`"
+reason = "Kubernetes stopped serving `v1beta1` in 1.22"
+page = "kubernetes-crds"
+refusals = ["k8s-v1beta1"]
+
+[[excluded]]
 name = "Kubernetes conversion webhooks"
 reason = "A webhook converts objects between versions in code the CRD does not hold"
 page = "kubernetes-crds"
 refusals = ["k8s-conversion-webhook"]
+
+[[excluded]]
+name = "Ansible tasks that name their module with `action` or `local_action`"
+reason = "They name the module inside a string; the module is written as the task's key"
+page = "ansible"
+refusals = ["ansible-action"]
 
 [[excluded]]
 name = "The native brat standoff pair (`.ann` with `.txt`)"

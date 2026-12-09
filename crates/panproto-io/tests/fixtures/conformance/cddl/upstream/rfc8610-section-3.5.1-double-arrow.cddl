@@ -1,0 +1,7 @@
+located-samples = {
+  sample-point: int,
+  samples: [+ float],
+  * equipment-type => equipment-tolerances,
+}
+equipment-type = [name: tstr, manufacturer: tstr]
+equipment-tolerances = [+ [float, float]]

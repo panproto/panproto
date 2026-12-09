@@ -120,6 +120,12 @@ extensions = ["cairo"]
 repo = "https://github.com/tree-sitter-grammars/tree-sitter-capnp"
 extensions = ["capnp"]
 
+[cddl]
+repo = "https://github.com/nodeve-com/zed-cddl"
+directory = "grammar"
+rev = "35351cfd1062e87527f62f104aa6a8575d6c3ad6"
+extensions = ["cddl"]
+
 [cedar]
 repo = "https://github.com/DuskSystems/tree-sitter-cedar"
 extensions = ["cedar"]

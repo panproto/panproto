@@ -20,9 +20,19 @@ use std::fmt;
 use panproto_inst::Value;
 use panproto_schema::{Schema, SchemaBuilder};
 
-use crate::error::ParseInstanceError;
+use panproto_inst::{FInstance, WInstance};
 
-use super::tree::{Content, JsonTextError, Node, json_string, read_json, read_yaml};
+use crate::cst_extract::CstComplement;
+use crate::error::{EmitInstanceError, ParseInstanceError, UnifiedCodecError};
+use crate::registry::ProtocolCodec;
+use crate::traits::{InstanceEmitter, InstanceParser, NativeRepr};
+use crate::unified_codec::UnifiedCodec;
+
+use super::tree::{Content, JsonTextError, Node, json_string, read_json, read_yaml_tagged};
+use super::yaml11;
+
+/// The protocol the reader and the instance codec serve.
+const PROTOCOL: &str = "cloudformation";
 
 /// The template format version the reader reads.
 pub const FORMAT_VERSION: &str = "2010-09-09";
@@ -195,13 +205,17 @@ pub enum CfnErrorKind {
     /// The arguments of an intrinsic function do not have its form.
     #[error("the arguments of {0} do not have its form")]
     Arguments(String),
-    /// A short-form tag on a sequence or mapping (`!Join [..]`), which the
-    /// shared YAML route carries on scalars only.
-    #[error("the short-form tag {0} on a sequence or mapping is not supported")]
-    TaggedCollection(String),
     /// A local tag that names no short form.
     #[error("the tag !{0} names no short form")]
     UnknownTag(String),
+    /// A plain scalar of a YAML template that YAML 1.1, which
+    /// `CloudFormation` reads templates as, reads as another value than
+    /// YAML 1.2 (`yes`, `0755`, `1_000`, `1e3`); quoting it makes it a
+    /// string under both.
+    #[error(
+        "the plain scalar {0:?} has another value in YAML 1.1, which CloudFormation reads; quote it"
+    )]
+    Yaml11Scalar(String),
     /// A logical ID declared both as a parameter and as a resource.
     #[error("{0:?} is declared both as a parameter and as a resource")]
     DuplicateName(String),
@@ -298,6 +312,126 @@ fn known_keys(entries: &[(String, Node)], known: &[&str], path: &str) -> R<()> {
     Ok(())
 }
 
+/// Whether a template is written in JSON: its first byte other than
+/// whitespace is `{`. Any other template is YAML.
+fn is_json(source: &[u8]) -> bool {
+    source
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'{')
+}
+
+/// The instance codec of the `cloudformation` protocol.
+///
+/// A template is JSON or YAML, and the codec reads it as [`read_template`]
+/// does: a template whose first byte other than whitespace is `{` through
+/// the JSON route's codec, any other through the YAML route's, refusing a
+/// plain scalar YAML 1.1 reads as another value. A
+/// format-preserving emission replays the route its complement was read
+/// by. A canonical emission writes JSON, as [`write_template`] does, and so
+/// refuses an instance that the JSON route would not read back as itself.
+pub struct TemplateCodec {
+    json: UnifiedCodec,
+    yaml: yaml11::Yaml11Codec,
+}
+
+impl TemplateCodec {
+    /// The codec over the bundled JSON and YAML grammars.
+    ///
+    /// # Errors
+    ///
+    /// A [`UnifiedCodecError`] when either grammar is not compiled in or
+    /// does not initialize.
+    pub fn new() -> Result<Self, UnifiedCodecError> {
+        Ok(Self {
+            json: UnifiedCodec::json(PROTOCOL)?,
+            yaml: yaml11::Yaml11Codec::new(PROTOCOL, yaml11::Loader::Spec11)?,
+        })
+    }
+
+    /// The codec of the route `source` is read by.
+    fn route(&self, source: &[u8]) -> &dyn ProtocolCodec {
+        if is_json(source) {
+            &self.json
+        } else {
+            &self.yaml
+        }
+    }
+}
+
+impl fmt::Debug for TemplateCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TemplateCodec")
+    }
+}
+
+impl InstanceParser for TemplateCodec {
+    fn protocol_name(&self) -> &str {
+        PROTOCOL
+    }
+
+    fn native_repr(&self) -> NativeRepr {
+        NativeRepr::Tree
+    }
+
+    fn parse_wtype(&self, schema: &Schema, input: &[u8]) -> Result<WInstance, ParseInstanceError> {
+        self.route(input).parse_wtype(schema, input)
+    }
+
+    fn parse_functor(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<FInstance, ParseInstanceError> {
+        self.route(input).parse_functor(schema, input)
+    }
+}
+
+impl InstanceEmitter for TemplateCodec {
+    fn protocol_name(&self) -> &str {
+        PROTOCOL
+    }
+
+    fn emit_wtype(
+        &self,
+        schema: &Schema,
+        instance: &WInstance,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        self.json.emit_wtype(schema, instance)
+    }
+
+    fn emit_functor(
+        &self,
+        schema: &Schema,
+        instance: &FInstance,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        self.json.emit_functor(schema, instance)
+    }
+}
+
+impl ProtocolCodec for TemplateCodec {
+    fn parse_wtype_preserving(
+        &self,
+        schema: &Schema,
+        input: &[u8],
+    ) -> Result<(WInstance, Option<CstComplement>), ParseInstanceError> {
+        ProtocolCodec::parse_wtype_preserving(self.route(input), schema, input)
+    }
+
+    fn emit_wtype_preserving(
+        &self,
+        schema: &Schema,
+        instance: &WInstance,
+        complement: Option<&CstComplement>,
+    ) -> Result<Vec<u8>, EmitInstanceError> {
+        let codec: &dyn ProtocolCodec = match complement {
+            Some(complement) if complement.format == "yaml" => &self.yaml,
+            _ => &self.json,
+        };
+        ProtocolCodec::emit_wtype_preserving(codec, schema, instance, complement)
+    }
+}
+
 /// Whether `text` is a logical ID: one or more ASCII letters and digits.
 fn alphanumeric(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -325,50 +459,46 @@ fn parameter_type(text: &str) -> bool {
 ///
 /// Returns a [`CfnError`] naming the field at fault.
 pub fn read_template(source: &[u8]) -> Result<CfnReading, CfnError> {
-    let json = source
-        .iter()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| *b == b'{');
-    let document = if json {
+    let document = if is_json(source) {
         read_json(source)
     } else {
-        read_yaml(source)
+        read_yaml_tagged(source)
     }
-    .map_err(|e| match e {
-        ParseInstanceError::UnsupportedTaggedContainer {
-            tag, byte_offset, ..
-        } => error(
-            String::new(),
-            byte_offset
-                .and_then(|o| usize::try_from(o).ok())
-                .unwrap_or_default(),
-            CfnErrorKind::TaggedCollection(tag),
-        ),
-        e => error(String::new(), 0, CfnErrorKind::Syntax(e.to_string())),
-    })?;
-    let document = full_form(&document, "")?;
+    .map_err(|e| error(String::new(), 0, CfnErrorKind::Syntax(e.to_string())))?;
+    let yaml = (!is_json(source)).then_some(source);
+    let document = full_form(&document, "", yaml)?;
     read_document(&document)
 }
 
-/// The document with every short-form tag replaced by its full form: a
-/// scalar `!Ref x` by the mapping `{Ref: x}`, `!Condition x` by
-/// `{Condition: x}`, and `!F x` by `{Fn::F: x}` for the other short forms.
-fn full_form(node: &Node, path: &str) -> R<Node> {
+/// The key of the full form of the short-form tag `tag` (written without
+/// its `!`), or the refusal of a tag that names no short form.
+fn full_form_key(tag: &str, path: &str, offset: usize) -> R<String> {
+    if !SHORT_FORMS.contains(&tag) {
+        return Err(error(
+            path.to_owned(),
+            offset,
+            CfnErrorKind::UnknownTag(tag.to_owned()),
+        ));
+    }
+    Ok(if matches!(tag, "Ref" | "Condition") {
+        tag.to_owned()
+    } else {
+        format!("Fn::{tag}")
+    })
+}
+
+/// The document with every short-form tag replaced by its full form: `!Ref
+/// x` by the mapping `{Ref: x}`, `!Condition x` by `{Condition: x}`, and
+/// `!F x` by `{Fn::F: x}` for the other short forms, on a scalar, a
+/// sequence (`!Join [",", [a, b]]`) or a mapping alike. The core tags `!!map`
+/// on a mapping and `!!seq` on a sequence, which YAML resolves untagged
+/// collections to, change nothing. For a YAML template, whose text is
+/// `yaml`, a plain scalar that YAML 1.1 reads as another value than the YAML
+/// route is refused.
+fn full_form(node: &Node, path: &str, yaml: Option<&[u8]>) -> R<Node> {
     let content = match &node.content {
         Content::Scalar(Value::Opaque { type_, fields }) => {
-            let tag = type_.trim_start_matches('!');
-            if !SHORT_FORMS.contains(&tag) {
-                return Err(error(
-                    path.to_owned(),
-                    node.offset,
-                    CfnErrorKind::UnknownTag(tag.to_owned()),
-                ));
-            }
-            let key = if matches!(tag, "Ref" | "Condition") {
-                tag.to_owned()
-            } else {
-                format!("Fn::{tag}")
-            };
+            let key = full_form_key(type_.trim_start_matches('!'), path, node.offset)?;
             let payload = match fields.get("value") {
                 Some(Value::Str(text)) => text.clone(),
                 _ => String::new(),
@@ -376,28 +506,57 @@ fn full_form(node: &Node, path: &str) -> R<Node> {
             let argument = Node {
                 content: Content::Scalar(Value::Str(payload)),
                 offset: node.offset,
+                tag: None,
             };
             Content::Mapping(vec![(key, argument)])
         }
-        Content::Scalar(value) => Content::Scalar(value.clone()),
+        Content::Scalar(value) => {
+            if let Some(divergence) =
+                yaml.and_then(|source| yaml11::divergence(node, source, yaml11::Loader::Spec11))
+            {
+                return Err(error(
+                    path.to_owned(),
+                    node.offset,
+                    CfnErrorKind::Yaml11Scalar(divergence.text),
+                ));
+            }
+            Content::Scalar(value.clone())
+        }
         Content::Sequence(items) => Content::Sequence(
             items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| full_form(item, &format!("{path}[{i}]")))
+                .map(|(i, item)| full_form(item, &format!("{path}[{i}]"), yaml))
                 .collect::<R<_>>()?,
         ),
         Content::Mapping(entries) => Content::Mapping(
             entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), full_form(value, &child(path, key))?)))
+                .map(|(key, value)| Ok((key.clone(), full_form(value, &child(path, key), yaml)?)))
                 .collect::<R<_>>()?,
         ),
     };
-    Ok(Node {
+    let untagged = Node {
         content,
         offset: node.offset,
-    })
+        tag: None,
+    };
+    let core = matches!(
+        (node.tag.as_deref(), &node.content),
+        (Some("!!map"), Content::Mapping(_)) | (Some("!!seq"), Content::Sequence(_))
+    );
+    match node.tag.as_deref() {
+        Some(tag) if !core => {
+            let name = tag.strip_prefix('!').unwrap_or(tag);
+            let key = full_form_key(name, path, node.offset)?;
+            Ok(Node {
+                content: Content::Mapping(vec![(key, untagged)]),
+                offset: node.offset,
+                tag: None,
+            })
+        }
+        _ => Ok(untagged),
+    }
 }
 
 /// The sections that declare logical IDs, with the vertex kind each

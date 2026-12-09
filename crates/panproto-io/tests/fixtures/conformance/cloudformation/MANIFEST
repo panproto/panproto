@@ -17,7 +17,7 @@ invalid/depends-on.yaml	Resources.SNSTopic.DependsOn	Unresolved	DependsOn names 
 invalid/condition.yaml	Resources.SNSTopic.Condition	Unresolved	a resource's Condition names a condition
 invalid/deletion-policy.yaml	Resources.SNSTopic.DeletionPolicy	Invalid	the deletion policies are Delete, Retain, RetainExceptOnCreate and Snapshot
 invalid/unknown-tag.yaml	Resources.SNSSubscription.Properties.Endpoint	UnknownTag	a local tag is a short form
-invalid/tagged-sequence.yaml		TaggedCollection	the shared YAML route carries no tag on a sequence
+invalid/unknown-tag-on-sequence.yaml	Resources.SNSSubscription.Properties.TopicArn	UnknownTag	a tag on a sequence is a short form
 invalid/macro.yaml	Resources.SNSTopic.Properties.Fn::Transform	Unsupported	macros are out of scope
 invalid/output-no-value.yaml	Outputs.TopicARN	Missing	an output has a Value
 invalid/duplicate-name.yaml	Resources.SNSTopic	DuplicateName	a parameter and a resource do not share a logical ID

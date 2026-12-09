@@ -15,11 +15,12 @@
 //! it (the schema's required edge of the object), not about the property's
 //! own value, which a record or list property does not have; it describes.
 //!
-//! CDDL's `.size` control bounds the byte length of a text or byte string,
-//! or the byte width of an unsigned integer, and is written as a number or a
-//! range; a CDDL range is a type, not a pair of bounds; and `.default` gives
-//! a default value. No single meaning reads them, and the `cddl` parser
-//! emits none of them, so they describe.
+//! A `cddl` constraint holds CDDL text as written: a literal value, an
+//! entry's occurrence indicator, key or cut, a range's or a control's
+//! operator, and a major type with its number. A range and a control are
+//! vertices of the schema whose operands are edges, so the operator alone
+//! bounds nothing, and an occurrence or key is about the entry that holds it
+//! in its map or array; each describes.
 
 use panproto_schema::{ConstraintSemantics, LengthUnit};
 
@@ -138,7 +139,12 @@ pub(super) const ROWS: &[ConstraintRow] = &[
     row("json-schema", "dependentSchemas", || {
         ConstraintSemantics::Annotation
     }),
-    row("cddl", "size", || ConstraintSemantics::Annotation),
+    row("cddl", "value", || ConstraintSemantics::Annotation),
+    row("cddl", "occurrence", || ConstraintSemantics::Annotation),
+    row("cddl", "key", || ConstraintSemantics::Annotation),
+    row("cddl", "cut", || ConstraintSemantics::Annotation),
     row("cddl", "range", || ConstraintSemantics::Annotation),
-    row("cddl", "default", || ConstraintSemantics::Annotation),
+    row("cddl", "operator", || ConstraintSemantics::Annotation),
+    row("cddl", "major", || ConstraintSemantics::Annotation),
+    row("cddl", "argument", || ConstraintSemantics::Annotation),
 ];

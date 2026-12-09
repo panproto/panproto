@@ -29,10 +29,7 @@ A document that names no dialect in `$schema` is read as 2020-12, which is what 
 | A `$dynamicRef` whose target depends on the dynamic scope | `DynamicScope` | Its target is fixed only by an evaluation, which a schema graph has no notion of |
 | A reference to a resource outside the bundle | `RemoteRef` | The reader performs no network access; the referenced document must be given in the bundle |
 | A relative `$id` or reference with no base URI in scope | `NoBase` | RFC 3986 resolves a relative reference only against a base |
-| [CDDL](https://www.rfc-editor.org/rfc/rfc8610) (RFC 8610) documents | none (not read under the contract) | No tree-sitter CDDL grammar is vendored; see the paragraph below |
 | [XML Schema](https://www.w3.org/TR/xmlschema11-1/) documents | none | Not a JSON Schema format |
-
-The `cddl` protocol keeps the reader `parse_cddl` of `panproto-protocols`, a line-based reader that predates the format contract and stays outside it until a CDDL grammar is chosen. Run on the RFC 8610 examples (the two forms of the reputation object of Appendix H, the control operator examples of Section 3.8 and the prelude of Appendix D), it reads each rule as a vertex but drops what the contract requires it to keep: a map built from group rules reads with no members and the `reputon` rule is lost; occurrence indicators (`?`, `*`) and the `* text => any` entry are dropped; `float16` reads as `float`; every control operator (`.size`, `.bits`, `.regexp`, `.ge`, `.default`, `.within`) is dropped; a trailing comment containing `/` is read as two choice variants; socket assignments (`$message /= [...]`) read as items of the rule before them; and tags (`#6.0(tstr)`) and the simple-value prelude rules read as bare rules.
 
 ## The JSON Schema graph
 

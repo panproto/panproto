@@ -156,11 +156,25 @@ fn cloudformation_corpus_cases_pass_or_are_declared_limits() {
     );
 }
 
+/// A short-form tag on a sequence or a mapping reads as its full form, the
+/// core tags `!!seq` and `!!map` change nothing, and a tag that names no
+/// short form is refused by name and offset.
 #[test]
-fn a_short_form_tag_on_a_sequence_is_refused_by_name_and_offset() {
-    let source = b"Resources:\n  T:\n    Type: AWS::SNS::Topic\n    Properties:\n      A: !Join [\"\", [x]]\n";
+fn short_forms_on_sequences_and_mappings_read_as_their_full_forms() {
+    let short = b"Resources:\n  T:\n    Type: AWS::SNS::Topic\n    Properties:\n      A: !Join [\"\", [x, !Ref T]]\n      B: !Base64 {x: !!seq [z1]}\n      C: !!map {z: 1}\n";
+    let full = b"{\"Resources\":{\"T\":{\"Type\":\"AWS::SNS::Topic\",\"Properties\":{\"A\":{\"Fn::Join\":[\"\",[\"x\",{\"Ref\":\"T\"}]]},\"B\":{\"Fn::Base64\":{\"x\":[\"z1\"]}},\"C\":{\"z\":1}}}}}";
+    let short = read_template(short).unwrap();
+    let full = read_template(full).unwrap();
+    assert_eq!(rendering(&short.schema), rendering(&full.schema));
+    let source = b"Resources:\n  T:\n    Type: AWS::SNS::Topic\n    Properties:\n      A: !Joint [\"\", [x]]\n";
     let error = read_template(source).unwrap_err();
-    assert_eq!(error.kind, CfnErrorKind::TaggedCollection("!Join".into()));
+    assert_eq!(
+        (error.path.as_str(), error.kind),
+        (
+            "Resources.T.Properties.A",
+            CfnErrorKind::UnknownTag("Joint".into())
+        )
+    );
     assert_eq!(error.offset, 67);
 }
 
@@ -191,4 +205,40 @@ fn an_import_is_reported_unresolved_with_its_path() {
         "Resources.T.Properties.A.Fn::ImportValue"
     );
     assert_eq!(reading.imports[0].name.as_deref(), Some("shared-topic"));
+}
+
+/// A plain scalar of a YAML template that YAML 1.1, which `CloudFormation`
+/// reads templates as, reads as another value than YAML 1.2 is refused,
+/// naming its text; quoted, or in a JSON template, it reads.
+#[test]
+fn a_plain_scalar_yaml_1_1_reads_otherwise_is_refused() {
+    let template = |value: &str| {
+        format!("Resources:\n  B:\n    Type: AWS::S3::Bucket\n    Properties:\n      V: {value}\n")
+    };
+    for text in [
+        "yes", "Off", "y", "0755", "1_000", "0b101", "1:30", "1e3", "1.0e3", "0o17",
+    ] {
+        let refused = read_template(template(text).as_bytes()).unwrap_err();
+        assert_eq!(
+            (refused.path.as_str(), refused.kind),
+            (
+                "Resources.B.Properties.V",
+                CfnErrorKind::Yaml11Scalar(text.to_owned())
+            ),
+            "{text}"
+        );
+        assert!(
+            read_template(template(&format!("'{text}'")).as_bytes()).is_ok(),
+            "'{text}'"
+        );
+    }
+    for text in [
+        "true", "False", "12", "-3", "0", "0x1F", "1.5", "1.0e+3", "~", "null", "text",
+    ] {
+        assert!(read_template(template(text).as_bytes()).is_ok(), "{text}");
+    }
+    assert!(
+        read_template(br#"{"Resources":{"B":{"Type":"AWS::S3::Bucket","Properties":{"V":1e3}}}}"#)
+            .is_ok()
+    );
 }

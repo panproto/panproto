@@ -134,7 +134,7 @@ fn ansible_corpus_cases_pass_or_are_declared_limits() {
         }
     }
     assert_eq!(count, 19, "the upstream corpus has 19 files");
-    assert_eq!(cases.len(), 16, "the MANIFEST lists 16 refusals");
+    assert_eq!(cases.len(), 17, "the MANIFEST lists 17 refusals");
     for [file, file_class, path, expected] in &cases {
         let bytes = std::fs::read(corpus().join("ansible").join(file)).unwrap();
         match read_ansible(&bytes, class(file_class)) {
@@ -206,4 +206,25 @@ fn plain_yaml_1_1_booleans_and_octals_read_as_ansible_reads_them() {
     );
     let refused = read_ansible(b"when: 2001-12-14\n", FileClass::Vars).unwrap_err();
     assert_eq!(refused.path, "when");
+}
+
+/// A YAML 1.2 float is read when ansible-core's loader also reads it as a
+/// float, with a point in the mantissa and a sign on the exponent, and
+/// refused, naming its text, when the loader reads it as a string.
+#[test]
+fn plain_floats_read_only_where_ansible_reads_a_float() {
+    let source = b"a: 1.5\nb: 1.0e+3\nc: .5\nd: -2.\nf: '1e3'\ng: y\n";
+    let reading = read_ansible(source, FileClass::Vars).unwrap();
+    assert_eq!(
+        write_ansible(&reading.schema).unwrap(),
+        "{\"a\":1.5,\"b\":1000.0,\"c\":0.5,\"d\":-2.0,\"f\":\"1e3\",\"g\":\"y\"}\n"
+    );
+    for text in ["1e3", "-2E5", "1.0e3", "-.5", "+.5e+1"] {
+        let refused = read_ansible(format!("x: {text}\n").as_bytes(), FileClass::Vars).unwrap_err();
+        assert_eq!(
+            (refused.path.as_str(), refused.kind),
+            ("x", AnsibleErrorKind::Yaml11Scalar(text.to_owned())),
+            "{text}"
+        );
+    }
 }

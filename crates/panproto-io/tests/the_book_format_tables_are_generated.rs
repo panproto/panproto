@@ -28,8 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Write as _};
 use std::path::{Path, PathBuf};
 
-use panproto_io::config::{cloudformation, k8s_crd, tree};
-use panproto_io::data_schema::json_schema;
+use panproto_io::config::{ansible, cloudformation, k8s_crd, tree};
+use panproto_io::data_schema::{cddl, json_schema};
 use panproto_io::rdf::RdfReadErrorKind;
 use panproto_io::{ParseInstanceError, ProtocolRegistry, default_registry};
 use panproto_io::{api, postgresql};
@@ -494,6 +494,28 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        id: "cddl-empty-group-choice",
+        reader: "panproto_io::data_schema::cddl::read_cddl",
+        input: "an empty group choice `[int // // tstr]`",
+        refusal: "NotRead",
+        run: || {
+            refused(cddl::read_cddl(b"a = [int // // tstr]\n"), |e| {
+                variant(&e.kind)
+            })
+        },
+    },
+    Probe {
+        id: "cddl-unregistered-control",
+        reader: "panproto_io::data_schema::cddl::read_cddl",
+        input: "a control operator `.pattern`",
+        refusal: "ControlOperator",
+        run: || {
+            refused(cddl::read_cddl(b"a = tstr .pattern \"x\"\n"), |e| {
+                variant(&e.kind)
+            })
+        },
+    },
+    Probe {
         id: "cloudformation-transform",
         reader: "panproto_io::config::cloudformation::read_template",
         input: "a `Transform` section",
@@ -516,6 +538,131 @@ const PROBES: &[Probe] = &[
             refused(k8s_crd::read_crd(CRD_WITH_WEBHOOK.as_bytes()), |e| {
                 variant(&e.kind)
             })
+        },
+    },
+    Probe {
+        id: "k8s-v1beta1",
+        reader: "panproto_io::config::k8s_crd::read_crd",
+        input: "`apiVersion: apiextensions.k8s.io/v1beta1`",
+        refusal: "ApiVersion",
+        run: || {
+            let v1beta1 = CRD_WITH_WEBHOOK.replacen(
+                "apiextensions.k8s.io/v1\n",
+                "apiextensions.k8s.io/v1beta1\n",
+                1,
+            );
+            refused(k8s_crd::read_crd(v1beta1.as_bytes()), |e| variant(&e.kind))
+        },
+    },
+    Probe {
+        id: "cloudformation-rules",
+        reader: "panproto_io::config::cloudformation::read_template",
+        input: "a `Rules` section",
+        refusal: "Unsupported",
+        run: || {
+            refused(
+                cloudformation::read_template(
+                    br#"{"AWSTemplateFormatVersion":"2010-09-09","Rules":{"R":{"Assertions":[]}},"Resources":{"B":{"Type":"AWS::S3::Bucket"}}}"#,
+                ),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "cloudformation-module",
+        reader: "panproto_io::config::cloudformation::read_template",
+        input: "a module resource type",
+        refusal: "Unsupported",
+        run: || {
+            refused(
+                cloudformation::read_template(
+                    br#"{"Resources":{"M":{"Type":"Org::Service::Bucket::MODULE"}}}"#,
+                ),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "cloudformation-language-extension",
+        reader: "panproto_io::config::cloudformation::read_template",
+        input: "`Fn::Length`",
+        refusal: "Unsupported",
+        run: || {
+            refused(
+                cloudformation::read_template(
+                    br#"{"Resources":{"B":{"Type":"AWS::S3::Bucket","Properties":{"N":{"Fn::Length":["a"]}}}}}"#,
+                ),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "ansible-action",
+        reader: "panproto_io::config::ansible::read_ansible",
+        input: "a task naming its module by `action`",
+        refusal: "Unsupported",
+        run: || {
+            refused(
+                ansible::read_ansible(
+                    b"- hosts: all\n  tasks:\n    - action: ping\n",
+                    ansible::FileClass::Playbook,
+                ),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "openapi-external-reference",
+        reader: "panproto_io::api::openapi::read_openapi",
+        input: "a reference to another document",
+        refusal: "External",
+        run: || {
+            refused(
+                api::openapi::read_openapi(
+                    br#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/a":{"$ref":"other.json#/paths/~1a"}}}"#,
+                ),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "asyncapi-external-reference",
+        reader: "panproto_io::api::asyncapi::read_asyncapi",
+        input: "a reference to another document",
+        refusal: "External",
+        run: || {
+            refused(
+                api::asyncapi::read_asyncapi(
+                    br#"{"asyncapi":"3.0.0","info":{"title":"t","version":"1"},"channels":{"c":{"$ref":"other.json#/channels/c"}}}"#,
+                ),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "json-schema-remote-reference",
+        reader: "panproto_io::data_schema::json_schema::read_schema",
+        input: "a reference to another document",
+        refusal: "RemoteRef",
+        run: || {
+            refused(
+                json_schema::read_schema(br#"{"$ref":"https://example.com/other.json"}"#),
+                |e| variant(&e.kind),
+            )
+        },
+    },
+    Probe {
+        id: "asyncapi-avro-schema",
+        reader: "panproto_io::api::asyncapi::read_asyncapi",
+        input: "an Avro Multi Format Schema Object",
+        refusal: "SchemaFormat",
+        run: || {
+            refused(
+                api::asyncapi::read_asyncapi(
+                    br#"{"asyncapi":"3.0.0","info":{"title":"t","version":"1"},"components":{"schemas":{"s":{"schemaFormat":"application/vnd.apache.avro;version=1.9.0","schema":{"type":"string"}}}}}"#,
+                ),
+                |e| variant(&e.kind),
+            )
         },
     },
     Probe {

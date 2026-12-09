@@ -14,6 +14,7 @@ invalid/register-name.yml	playbook	[0].tasks[1].register	VariableName	register n
 invalid/block-key.yml	playbook	[1].tasks[0].dnf	UnknownField	a block has only its keywords
 invalid/tasks-not-sequence.yml	playbook	[1].tasks	WrongType	tasks are a sequence
 invalid/separated-number.yml	playbook	[0].tasks[0].dnf.size	Yaml11Scalar	a plain number with separators reads differently in YAML 1.1
+invalid/exponent-number.yml	playbook	[0].tasks[0].dnf.size	Yaml11Scalar	a plain float with an unsigned exponent is a string in ansible-core's YAML 1.1 loader
 invalid/unknown-tag.yml	playbook	[0].tasks[0].dnf.state	UnknownTag	only !vault and !unsafe are Ansible tags
 invalid/empty-playbook.yml	playbook		Invalid	a playbook holds a play
 invalid/not-a-mapping.yml	vars		WrongType	a variables file is a mapping

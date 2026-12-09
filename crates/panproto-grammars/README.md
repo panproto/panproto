@@ -35,7 +35,7 @@ assert!(panproto_grammars::has_grammar("python"));
 
 ## How it works
 
-`grammars.toml` defines 262 grammar entries. Each `lang-{name}` feature selects one entry, and the `group-*` features select fixed sets. The default feature is `group-core`, which selects 11 languages: Python, JavaScript, TypeScript, Java, C#, C++, PHP, Bash, C, Go, and Rust.
+`grammars.toml` defines 263 grammar entries. Each `lang-{name}` feature selects one entry, and the `group-*` features select fixed sets. The default feature is `group-core`, which selects 11 languages: Python, JavaScript, TypeScript, Java, C#, C++, PHP, Bash, C, Go, and Rust.
 
 In a workspace build, `build.rs` compiles the enabled vendored C or C++ sources. A missing source directory, missing `parser.c`, or compilation failure causes that grammar to be omitted. Thus `grammars()` reports the grammars that compiled, not every feature that Cargo enabled.
 
@@ -50,12 +50,12 @@ The crates.io package cannot include the workspace-level `grammars.toml` and `gr
 | `group-systems` | C, C++, Rust, Go, Zig, D, Nim, Odin, V, Hare |
 | `group-jvm` | Java, Kotlin, Scala, Groovy, Clojure |
 | `group-scripting` | Python, Ruby, Lua, Bash, Perl, R, Julia, Nushell, Fish |
-| `group-data` | JSON, TOML, XML, YAML, SQL, PostgreSQL, CSV, GraphQL, Protobuf |
+| `group-data` | JSON, TOML, XML, YAML, SQL, PostgreSQL, CSV, GraphQL, Protobuf, CDDL |
 | `group-functional` | Haskell, OCaml, Elm, Gleam, Erlang, Elixir, PureScript, F#, Clojure, Scheme, Racket |
 | `group-devops` | Dockerfile, Terraform, HCL, Nix, Bash, YAML, TOML, Make, CMake |
 | `group-mobile` | Swift, Kotlin, Dart, Java, Objective-C |
 | `group-music` | SuperCollider, LilyPond, ABC, Csound, ChucK, Glicol, Tidal mini-notation, Strudel mini-notation |
-| `group-all` | All 262 manifest entries |
+| `group-all` | All 263 manifest entries |
 | `lang-{name}` | Any individual language by name |
 
 ## Companion grammar packs

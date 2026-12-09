@@ -14,6 +14,7 @@ The conformance tests of `panproto-io` read corpora under [`crates/panproto-io/t
 |---|---|---|---|---|
 | `ansible` | [geerlingguy/ansible-for-devops](https://github.com/geerlingguy/ansible-for-devops) | `86e1bf80` | MIT | `LICENSE` (upstream `LICENSE`, unchanged) |
 | `asyncapi` | [asyncapi/spec](https://github.com/asyncapi/spec) (tag `v3.1.0`) | `b3fac5bb` | Apache-2.0 | `LICENSE` and `NOTICE` (upstream, unchanged) |
+| `cddl` | the CDDL examples of [RFC 8610](https://www.rfc-editor.org/rfc/rfc8610), [RFC 9165](https://www.rfc-editor.org/rfc/rfc9165) and [RFC 9682](https://www.rfc-editor.org/rfc/rfc9682), Code Components of the RFC texts | none (published RFCs) | Revised BSD License (IETF Trust Legal Provisions, Section 4.e) | `LICENSE` (the copyright notices and the Revised BSD License text) |
 | `cloudformation` | [aws-cloudformation/aws-cloudformation-templates](https://github.com/aws-cloudformation/aws-cloudformation-templates) | `a0f43bc6` | Apache-2.0 | `LICENSE` and `NOTICE` (upstream `LICENSE.txt` and `NOTICE.txt`, unchanged) |
 | `csv-spectrum` | [max-mapper/csv-spectrum](https://github.com/max-mapper/csv-spectrum) | `d30e80f8` | BSD-2-Clause, declared in `package.json`; no licence file upstream | `LICENSE` (the BSD 2-Clause text with the `package.json` author as copyright holder) |
 | `graphql` | [graphql/graphql-js](https://github.com/graphql/graphql-js) (branch `17.x.x`) | `52f67c02` | MIT | `LICENSE` (upstream, unchanged) |
@@ -26,7 +27,7 @@ The conformance tests of `panproto-io` read corpora under [`crates/panproto-io/t
 | `sakila` | [jOOQ/sakila](https://github.com/jOOQ/sakila) | `aed53ce6` | BSD-2-Clause | `LICENSE` (upstream, unchanged) |
 | `toml-test` | [toml-lang/toml-test](https://github.com/toml-lang/toml-test) | `96fd0884` | MIT | `LICENSE` (upstream, unchanged) |
 | `yaml-test-suite` | [yaml/yaml-test-suite](https://github.com/yaml/yaml-test-suite) (`data` branch) | `6ad3d2c6` | MIT (the `main` branch's `License` at `da267a5c`; the `data` branch has no licence file) | `License` (upstream, unchanged) |
-| `edgelist`, `bson-spec`, `openapi/invalid`, `asyncapi/invalid`, `graphql/invalid` | written for panproto from the specifications each case names | none | MIT, as the repository | none needed |
+| `edgelist`, `bson-spec`, `openapi/invalid`, `asyncapi/invalid`, `graphql/invalid`, `cddl/invalid` | written for panproto from the specifications each case names | none | MIT, as the repository | none needed |
 
 One corpus is not kept in the repository because its licence is not permissive:
 

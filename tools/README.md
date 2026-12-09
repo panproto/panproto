@@ -1,6 +1,6 @@
 # Grammar maintenance tools
 
-These scripts read the 262 entries in the workspace-level `grammars.toml` and update files under `grammars/`. Run them from the repository root.
+These scripts read the 263 entries in the workspace-level `grammars.toml` and update files under `grammars/`. Run them from the repository root.
 
 ## Prerequisites
 
