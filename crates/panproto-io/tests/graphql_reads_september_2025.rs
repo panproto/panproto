@@ -265,6 +265,23 @@ const BREAKING: &[(&str, Rule, &str)] = &[
         Rule::LineTerminatorInString,
         "A.a(x:)",
     ),
+    (
+        "type A { a(x: String = \"\\uD800\"): Int }",
+        Rule::UnicodeEscape,
+        "A.a(x:)",
+    ),
+    (
+        "type A { a(x: String = \"\\uDE00\\uD83D\"): Int }",
+        Rule::UnicodeEscape,
+        "A.a(x:)",
+    ),
+    (
+        "type A { a(x: String = \"\\uD83D\\u0041\"): Int }",
+        Rule::UnicodeEscape,
+        "A.a(x:)",
+    ),
+    ("\"\\u{110000}\" scalar A", Rule::UnicodeEscape, "A"),
+    ("\"\\u{D800}\" scalar A", Rule::UnicodeEscape, "A"),
     ("enum E { true }", Rule::EnumValueName, "E.true"),
     ("type A @d(x: $v) { a: Int }", Rule::Variable, "A"),
     (
@@ -508,41 +525,66 @@ fn values_coerce_as_the_input_coercion_rules_say() {
 }
 
 #[test]
-fn constructs_the_grammar_does_not_parse_are_refused_by_name() {
-    let gap = |source: &str, expected: NotRead| {
-        assert_eq!(
-            refused(source).0,
-            GraphQlErrorKind::NotRead(expected),
-            "{source}"
-        );
+fn escape_sequences_read_as_the_characters_they_stand_for() {
+    let description = |source: &str, vertex: &str| {
+        let schema = read_graphql(format!("{Q}{source}").as_bytes())
+            .unwrap_or_else(|e| panic!("{source}: {e}"))
+            .schema;
+        kept(&schema, vertex, "description")
+            .first()
+            .map(|d| (*d).to_owned())
     };
-    gap(
-        &format!("{Q}type A {{ a(x: String = \"a\\nb\"): Int }}"),
-        NotRead::StringEscape,
+    let cases: [(&str, &str); 6] = [
+        (
+            r#""\u00e9\u{1F600}\uD83D\uDE00\u{0000041}" scalar A"#,
+            "\u{e9}\u{1f600}\u{1f600}A",
+        ),
+        (r#""\"\\\/\b\f\n\r\t" scalar A"#, "\"\\/\u{8}\u{c}\n\r\t"),
+        (r#"""" a \""" b """ scalar A"#, " a \"\"\" b "),
+        (r#""""a\b""" scalar A"#, "a\\b"),
+        (r#""""a"""" scalar A"#, "a\""),
+        (r#""""a""""" scalar A"#, "a\"\""),
+    ];
+    for (source, value) in cases {
+        assert_eq!(description(source, "A").as_deref(), Some(value), "{source}");
+    }
+    assert!(matches!(
+        refused(&format!(r#"{Q}"\x" scalar A"#)).0,
+        GraphQlErrorKind::Syntax(_)
+    ));
+}
+
+#[test]
+fn a_schema_extension_adds_directives_and_operation_types() {
+    let source = format!(
+        "{Q}type A {{ a: Int }} type B {{ b: Int }} directive @d on SCHEMA \
+         schema {{ query: Query }} extend schema @d \
+         extend schema {{ mutation: A subscription: B }}"
     );
-    gap(
-        &format!("{Q}\"\\u00e9\" type A {{ a: Int }}"),
-        NotRead::StringEscape,
+    let schema = read_graphql(source.as_bytes())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .schema;
+    assert_eq!(
+        edges(&schema, SCHEMA_VERTEX, "root"),
+        [
+            ("Query", Some("query")),
+            ("A", Some("mutation")),
+            ("B", Some("subscription"))
+        ]
     );
-    gap(
-        &format!("{Q}\"\"\" a \\\"\"\" b \"\"\" type A {{ a: Int }}"),
-        NotRead::StringEscape,
+    assert_eq!(kept(&schema, SCHEMA_VERTEX, "directive"), ["@d"]);
+    let directives_and_types = format!(
+        "{Q}type A {{ a: Int }} directive @d on SCHEMA \
+         schema {{ query: Query }} extend schema @d {{ mutation: A }}"
     );
-    gap(
-        &format!("{Q}\"\"\"a\"\"\"\" scalar X"),
-        NotRead::BlockStringQuote,
-    );
-    gap(
-        &format!("{Q}schema {{ query: Query }} extend schema @a"),
-        NotRead::SchemaExtension,
-    );
-    gap(
-        &format!("{Q}schema {{ query: Query }} extend schema {{ mutation: A subscription: B }}"),
-        NotRead::SchemaExtension,
-    );
-    gap(
-        &format!("{Q}extend scalar Int @a"),
-        NotRead::BuiltInScalarExtension,
+    assert!(read_graphql(directives_and_types.as_bytes()).is_ok());
+}
+
+#[test]
+fn an_extension_of_a_built_in_scalar_is_refused_by_name() {
+    assert_eq!(
+        refused(&format!("{Q}extend scalar Int @a")).0,
+        GraphQlErrorKind::NotRead(NotRead::BuiltInScalarExtension)
     );
 }
 
@@ -603,8 +645,12 @@ fn strings_are_written_in_a_form_the_grammar_reads_back() {
         "  lead\"",
         "ends\"",
         "\"starts",
+        "a\"\"\"b",
+        "a\rb",
+        "ends\\",
+        "\u{1f600}\u{8}",
     ] {
-        let text = string_text(value).unwrap_or_else(|| panic!("{value:?}"));
+        let text = string_text(value);
         let source = format!("{Q}type A {{ a(x: String = {text}): Int }}");
         let schema = read_graphql(source.as_bytes())
             .unwrap_or_else(|e| panic!("{value:?} as {text}: {e}"))
@@ -612,5 +658,5 @@ fn strings_are_written_in_a_form_the_grammar_reads_back() {
         let default = kept(&schema, "A.a(x:)", "default");
         assert_eq!(default, [text.as_str()], "{value:?}");
     }
-    assert_eq!(string_text("a\"\"\"b"), None);
+    assert_eq!(string_text("a\"\"\"b"), "\"a\\\"\\\"\\\"b\"");
 }

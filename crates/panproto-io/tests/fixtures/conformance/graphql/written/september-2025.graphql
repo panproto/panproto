@@ -1,0 +1,31 @@
+"""
+Escape sequences, a quote before the closing \""" of a block string, and
+schema extensions, as the September 2025 edition defines them.
+"""
+schema {
+  query: Query
+}
+
+"Marks the schema \"audited\" \u2713 \u{1F50D} \uD83D\uDCDA\\"
+directive @audited(by: String = "caf\u00e9\/\t") on SCHEMA
+
+type Query {
+  """
+  Ends with a quote"""" 
+  book: Book
+}
+
+type Book {
+  title: String
+}
+
+type Review {
+  rating: Int
+}
+
+extend schema @audited
+
+extend schema {
+  mutation: Book
+  subscription: Review
+}

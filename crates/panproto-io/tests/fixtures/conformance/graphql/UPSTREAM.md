@@ -18,6 +18,9 @@ vendored.
 
 The files under `invalid/` were written for panproto from that edition,
 each breaking one rule or using one construct the reader does not read;
+the file under `written/` was written for panproto from that edition to
+hold the escape sequences, the quote before a block string's closing
+`"""` and the schema extensions the grammar parses, and must read;
 `MANIFEST` lists the rule and the refusal expected, and lists the upstream
 documents the reader refuses. `conformance_graphql.rs` runs every case,
 with the repository's `fixtures/graphql/swapi.graphql` (BSD-3-Clause,

@@ -1,2 +1,0 @@
-type Query { q: Int }
-type A { a(x: String = "a\nb"): Int }

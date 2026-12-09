@@ -53,9 +53,8 @@ invalid/argument-undefined.graphql	A.a	ArgumentUndefined	an argument is defined 
 invalid/argument-repeated.graphql	A.a	ArgumentRepeated	an argument is given once (5.4.2)
 invalid/argument-missing.graphql	S	ArgumentMissing	a required argument is given (5.4.2.1)
 invalid/value-not-coercible.graphql	A.a(x:)	ValueNotCoercible	a value coerces to its type (5.6.1)
-invalid/string-escape.graphql		StringEscape	the grammar parses no escape sequence
-invalid/block-string-quote.graphql		BlockStringQuote	the grammar parses no quote before a closing """
-invalid/schema-extension-directives.graphql		SchemaExtension	the grammar parses only extend schema with one operation type
+invalid/lone-surrogate.graphql	A.a(x:)	UnicodeEscape	an escaped code point is a Unicode scalar value or a surrogate pair (2.9.4)
+invalid/code-point-out-of-range.graphql	A	UnicodeEscape	an escaped code point is a Unicode scalar value or a surrogate pair (2.9.4)
 invalid/built-in-scalar-extension.graphql	Int	BuiltInScalarExtension	an extension of a built-in scalar is not read
 invalid/operation.graphql		Executable	an executable definition is not read
 upstream/kitchenSinkSDL.graphql		Syntax	the location DIRECTIVE_DEFINITION and extend directive are not in the September 2025 edition

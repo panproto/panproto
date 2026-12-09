@@ -2,8 +2,9 @@
 //!
 //! Every document under `graphql/upstream` (SDL strings of the graphql-js
 //! test utilities, taken from the repository at the commit `UPSTREAM.md`
-//! records) and the repository's `fixtures/graphql/swapi.graphql` must
-//! read, and its canonical text must read back as the same schema and
+//! records), every document under `graphql/written` (written for panproto
+//! from the specification) and the repository's
+//! `fixtures/graphql/swapi.graphql` must read, and its canonical text must read back as the same schema and
 //! write as the same text, unless `graphql/MANIFEST` lists it with the
 //! refusal it draws. Every case under `graphql/invalid`, written from one
 //! rule of the specification and listed in the MANIFEST, must be refused
@@ -92,10 +93,16 @@ fn class(kind: &GraphQlErrorKind) -> String {
     }
 }
 
+/// Every document that must read: those under `upstream` and `written`,
+/// and the SWAPI fixture.
 fn upstream_documents() -> Vec<String> {
-    let mut found: Vec<String> = std::fs::read_dir(corpus().join("graphql/upstream"))
-        .unwrap()
-        .map(|e| format!("upstream/{}", e.unwrap().file_name().to_string_lossy()))
+    let mut found: Vec<String> = ["upstream", "written"]
+        .into_iter()
+        .flat_map(|dir| {
+            std::fs::read_dir(corpus().join("graphql").join(dir))
+                .unwrap()
+                .map(move |e| format!("{dir}/{}", e.unwrap().file_name().to_string_lossy()))
+        })
         .collect();
     found.push(SWAPI.to_owned());
     found.sort();
@@ -107,7 +114,7 @@ fn graphql_corpus_cases_pass_or_are_declared_limits() {
     let cases = manifest();
     let mut failing = BTreeMap::new();
     let upstream = upstream_documents();
-    assert_eq!(upstream.len(), 3, "the upstream corpus has 3 documents");
+    assert_eq!(upstream.len(), 4, "4 documents must read");
     for name in &upstream {
         if cases.iter().any(|(file, ..)| file == name) {
             continue;
@@ -116,7 +123,7 @@ fn graphql_corpus_cases_pass_or_are_declared_limits() {
             failing.insert(name.clone(), outcome);
         }
     }
-    assert_eq!(cases.len(), 59, "the MANIFEST lists 59 refusals");
+    assert_eq!(cases.len(), 58, "the MANIFEST lists 58 refusals");
     for (file, path, expected) in &cases {
         match read_graphql(&bytes(file)) {
             Ok(_) => {
@@ -168,5 +175,5 @@ fn every_invalid_graphql_case_is_listed() {
     files.sort();
     listed.sort();
     assert_eq!(files, listed);
-    assert_eq!(files.len(), 58);
+    assert_eq!(files.len(), 57);
 }

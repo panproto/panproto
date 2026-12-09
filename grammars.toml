@@ -411,7 +411,8 @@ extensions = []
 c_symbol = "gosum"
 
 [graphql]
-repo = "https://github.com/bkegley/tree-sitter-graphql"
+repo = "https://github.com/panproto/tree-sitter-graphql"
+rev = "03f6efc5d59616dda5ab5386b272c7f904a61fe1"
 extensions = ["graphql", "gql"]
 
 [groovy]

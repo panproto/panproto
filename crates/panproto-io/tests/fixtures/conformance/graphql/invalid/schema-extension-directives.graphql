@@ -1,3 +1,0 @@
-type Query { q: Int }
-schema { query: Query }
-extend schema @a

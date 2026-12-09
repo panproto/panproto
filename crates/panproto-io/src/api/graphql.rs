@@ -3,7 +3,7 @@
 //! [`read_graphql`] reads one GraphQL type system document, and
 //! [`read_graphql_bundle`] a type system split over several documents,
 //! through the bundled tree-sitter GraphQL grammar
-//! ([bkegley/tree-sitter-graphql](https://github.com/bkegley/tree-sitter-graphql))
+//! ([panproto/tree-sitter-graphql](https://github.com/panproto/tree-sitter-graphql))
 //! into a schema of the `graphql` protocol
 //! ([`panproto_protocols::api::graphql`]), and refuses with a
 //! [`GraphQlError`] naming the document, the schema coordinate of the
@@ -18,10 +18,8 @@
 //! directives, and the built-in directives `@deprecated`, `@specifiedBy`
 //! and `@oneOf`. An executable definition (an operation or a fragment) is
 //! refused with [`GraphQlErrorKind::Executable`]. A document the grammar
-//! cannot parse is refused at the first place it fails, as a construct the
-//! grammar does not read ([`GraphQlErrorKind::NotRead`]) where the failure
-//! is one of the grammar's known gaps, and as [`GraphQlErrorKind::Syntax`]
-//! otherwise.
+//! cannot parse is refused at the first place it fails with
+//! [`GraphQlErrorKind::Syntax`].
 //!
 //! Every type validation rule of the specification's chapter 3, and the
 //! rules of its chapter 5 that a type system document can break (applied
@@ -124,21 +122,6 @@ pub enum GraphQlErrorKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum NotRead {
-    /// An escape sequence in a string, which the grammar does not parse.
-    #[error("an escape sequence in a string, which the bundled grammar does not parse")]
-    StringEscape,
-    /// A quote just before the closing `"""` of a block string, which the
-    /// grammar does not parse.
-    #[error(
-        "a quote just before the closing \"\"\" of a block string, which the bundled grammar does not parse"
-    )]
-    BlockStringQuote,
-    /// A schema extension with no operation types or with more than one,
-    /// which the grammar does not parse.
-    #[error(
-        "a schema extension with no operation types or more than one, which the bundled grammar does not parse"
-    )]
-    SchemaExtension,
     /// An extension of a built-in scalar, which the canonical text, which
     /// omits built-in scalars, cannot state.
     #[error("an extension of a built-in scalar, which the reader does not read")]
@@ -155,6 +138,10 @@ pub enum Rule {
     /// 2.9: a string holds a line terminator.
     #[error("a quoted string must not hold a line terminator (2.9.4)")]
     LineTerminatorInString,
+    /// 2.9.4: an escaped code point is not a Unicode scalar value, or a
+    /// leading surrogate is not followed by a trailing one.
+    #[error("an escaped code point must be a Unicode scalar value or a surrogate pair (2.9.4)")]
+    UnicodeEscape,
     /// 2.9.6: an enum value is `true`, `false` or `null`.
     #[error("an enum value must not be true, false or null (2.9.6)")]
     EnumValueName,
@@ -406,7 +393,7 @@ fn parse(document: usize, src: &str) -> R<Tree> {
             document,
             path: String::new(),
             offset: node.start_byte(),
-            kind: classify(src, tree.root_node(), node),
+            kind: classify(node),
         });
     }
     Ok(tree)
@@ -438,67 +425,9 @@ fn first_error(root: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-/// Whether `node` lies in a comment.
-fn byte_in_comment(root: Node<'_>, byte: usize) -> bool {
-    root.descendant_for_byte_range(byte, byte + 1)
-        .is_some_and(|n| n.kind() == "comment")
-}
-
-/// What the first error of a document is: a known gap of the grammar, or
-/// text that is not GraphQL.
-///
-/// The grammar parses no escape sequence (a backslash in a quoted string),
-/// no quote just before the closing `"""` of a block string, and no schema
-/// extension other than `extend schema` with one operation type in braces.
-/// An error whose top-level definition starts with `extend schema` is the
-/// third; an error preceded, in its top-level definition, by a backslash
-/// outside a comment is the first; an error at a quote just after `"""` is
-/// the second.
-fn classify(src: &str, root: Node<'_>, error: Node<'_>) -> GraphQlErrorKind {
-    let bytes = src.as_bytes();
-    let mut top = error;
-    while let Some(parent) = top.parent() {
-        if parent.kind() == "document" || parent.kind() == "source_file" {
-            break;
-        }
-        top = parent;
-    }
-    let mut leaves = Vec::new();
-    let mut cursor = top.walk();
-    'walk: loop {
-        let node = cursor.node();
-        if node.child_count() == 0 && node.kind() != "comment" && node.kind() != "comma" {
-            leaves.push(node.kind());
-            if leaves.len() == 2 {
-                break;
-            }
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        loop {
-            if cursor.goto_next_sibling() {
-                break;
-            }
-            if !cursor.goto_parent() || cursor.node() == top {
-                break 'walk;
-            }
-        }
-    }
-    if leaves == ["extend", "schema"] {
-        return GraphQlErrorKind::NotRead(NotRead::SchemaExtension);
-    }
-    let end = error
-        .end_byte()
-        .max(error.start_byte() + 1)
-        .min(bytes.len());
-    if (top.start_byte()..end).any(|i| bytes[i] == b'\\' && !byte_in_comment(root, i)) {
-        return GraphQlErrorKind::NotRead(NotRead::StringEscape);
-    }
-    let start = error.start_byte();
-    if start >= 3 && bytes.get(start) == Some(&b'"') && &bytes[start - 3..start] == b"\"\"\"" {
-        return GraphQlErrorKind::NotRead(NotRead::BlockStringQuote);
-    }
+/// The refusal of a document's first error: a missing token, or text the
+/// grammar cannot parse.
+fn classify(error: Node<'_>) -> GraphQlErrorKind {
     GraphQlErrorKind::Syntax(if error.is_missing() {
         "a token is missing"
     } else {
@@ -792,7 +721,7 @@ impl Syntax<'_, '_> {
             .strip_prefix("\"\"\"")
             .and_then(|r| r.strip_suffix("\"\"\""))
         {
-            return Ok(block_string_value(block));
+            return Ok(block_string_value(&block.replace("\\\"\"\"", "\"\"\"")));
         }
         let inner = raw
             .strip_prefix('"')
@@ -801,7 +730,7 @@ impl Syntax<'_, '_> {
         if inner.contains(['\n', '\r']) {
             return Err(self.invalid(path, node, Rule::LineTerminatorInString));
         }
-        Ok(inner.to_owned())
+        unescaped(inner).ok_or_else(|| self.invalid(path, node, Rule::UnicodeEscape))
     }
 
     fn name(&self, node: Node<'_>) -> String {
@@ -1169,15 +1098,83 @@ fn block_string_value(raw: &str) -> String {
     owned.join("\n")
 }
 
-/// The GraphQL text of `value`: a quoted string where the grammar reads
-/// one (no quote, backslash or line terminator), else a block string
-/// whose value is `value`, or `None` where neither states it.
-#[must_use]
-pub fn string_text(value: &str) -> Option<String> {
-    if !value.contains(['"', '\\', '\n', '\r']) {
-        return Some(format!("\"{value}\""));
+/// The value of the text between the quotes of a quoted string: each
+/// escape sequence replaced by the character it stands for (2.9.4), or
+/// `None` where an escaped code point is not a Unicode scalar value or a
+/// leading surrogate is not followed by a trailing one.
+///
+/// The grammar admits only the escapes the specification defines, so the
+/// character after each backslash is one of `u"\\/bfnrt`.
+fn unescaped(inner: &str) -> Option<String> {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' if chars.peek() == Some(&'{') => {
+                chars.next();
+                let mut code: u32 = 0;
+                for digit in chars.by_ref() {
+                    if digit == '}' {
+                        break;
+                    }
+                    code = code.checked_mul(16)?.checked_add(digit.to_digit(16)?)?;
+                }
+                out.push(char::from_u32(code)?);
+            }
+            'u' => {
+                let code = fixed_width(&mut chars)?;
+                if (0xD800..0xDC00).contains(&code) {
+                    if chars.next() != Some('\\') || chars.next() != Some('u') {
+                        return None;
+                    }
+                    let trailing = fixed_width(&mut chars)?;
+                    if !(0xDC00..0xE000).contains(&trailing) {
+                        return None;
+                    }
+                    out.push(char::from_u32(
+                        0x10000 + ((code - 0xD800) << 10) + (trailing - 0xDC00),
+                    )?);
+                } else {
+                    out.push(char::from_u32(code)?);
+                }
+            }
+            other => out.push(other),
+        }
     }
-    [
+    Some(out)
+}
+
+/// The code unit of the four hexadecimal digits next in `chars`.
+fn fixed_width(chars: &mut impl Iterator<Item = char>) -> Option<u32> {
+    let mut code = 0;
+    for _ in 0..4 {
+        code = code * 16 + chars.next()?.to_digit(16)?;
+    }
+    Some(code)
+}
+
+/// The canonical GraphQL text of `value`.
+///
+/// It is a quoted string where `value` holds no quote, backslash or line
+/// terminator; else a block string whose value is `value`, where one with
+/// no `"""`, no carriage return and no quote or backslash next to its
+/// delimiters has it; else a quoted string with `"`, `\\`, line feed and
+/// carriage return escaped.
+#[must_use]
+pub fn string_text(value: &str) -> String {
+    if !value.contains(['"', '\\', '\n', '\r']) {
+        return format!("\"{value}\"");
+    }
+    let block = [
         format!("\n{value}\n"),
         value.to_owned(),
         format!("{value}\n"),
@@ -1187,44 +1184,59 @@ pub fn string_text(value: &str) -> Option<String> {
         !raw.contains("\"\"\"")
             && !raw.contains('\r')
             && !raw.starts_with('"')
-            && !raw.ends_with('"')
+            && !raw.ends_with(['"', '\\'])
             && block_string_value(raw) == value
-    })
-    .map(|raw| format!("\"\"\"{raw}\"\"\""))
+    });
+    if let Some(raw) = block {
+        return format!("\"\"\"{raw}\"\"\"");
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The canonical GraphQL text of a value.
-fn value_text(value: &Value) -> Option<String> {
-    Some(match value {
+fn value_text(value: &Value) -> String {
+    match value {
         Value::Int(text) | Value::Float(text) | Value::Enum(text) => text.clone(),
-        Value::Str(text) => string_text(text)?,
+        Value::Str(text) => string_text(text),
         Value::Bool(b) => b.to_string(),
         Value::Null => "null".to_owned(),
         Value::List(items) => {
-            let items: Option<Vec<String>> = items.iter().map(value_text).collect();
-            format!("[{}]", items?.join(", "))
+            let items: Vec<String> = items.iter().map(value_text).collect();
+            format!("[{}]", items.join(", "))
         }
         Value::Object(fields) => {
-            let fields: Option<Vec<String>> = fields
+            let fields: Vec<String> = fields
                 .iter()
-                .map(|(name, value)| Some(format!("{name}: {}", value_text(value)?)))
+                .map(|(name, value)| format!("{name}: {}", value_text(value)))
                 .collect();
-            format!("{{{}}}", fields?.join(", "))
+            format!("{{{}}}", fields.join(", "))
         }
-    })
+    }
 }
 
 /// The canonical GraphQL text of an applied directive.
-fn applied_text(applied: &Applied) -> Option<String> {
+fn applied_text(applied: &Applied) -> String {
     if applied.arguments.is_empty() {
-        return Some(format!("@{}", applied.name));
+        return format!("@{}", applied.name);
     }
-    let arguments: Option<Vec<String>> = applied
+    let arguments: Vec<String> = applied
         .arguments
         .iter()
-        .map(|(name, value, _)| Some(format!("{name}: {}", value_text(value)?)))
+        .map(|(name, value, _)| format!("{name}: {}", value_text(value)))
         .collect();
-    Some(format!("@{}({})", applied.name, arguments?.join(", ")))
+    format!("@{}({})", applied.name, arguments.join(", "))
 }
 
 // ---------------------------------------------------------------------------
@@ -2281,7 +2293,6 @@ struct Plan {
     constraints: Vec<(String, &'static str, String)>,
     edges: Vec<(String, String, &'static str, Option<String>)>,
     late: Vec<(String, String, &'static str, Option<String>)>,
-    unwritable: Option<String>,
 }
 
 impl Plan {
@@ -2326,10 +2337,7 @@ impl Plan {
             if BUILT_IN_DIRECTIVES.contains(&applied.name.as_str()) {
                 continue;
             }
-            match applied_text(applied) {
-                Some(text) => self.constraint(id, APPLIED, text),
-                None => self.unwritable = Some(id.to_owned()),
-            }
+            self.constraint(id, APPLIED, applied_text(applied));
         }
     }
 
@@ -2368,19 +2376,13 @@ impl Plan {
         self.describe(id, value.description.as_ref());
         reference(self, id, &value.ty);
         if let Some((default, _)) = &value.default {
-            match value_text(default) {
-                Some(text) => self.constraint(id, DEFAULT, text),
-                None => self.unwritable = Some(id.to_owned()),
-            }
+            self.constraint(id, DEFAULT, value_text(default));
         }
         self.applied(id, &value.directives);
         self.deprecation(id, &value.directives);
     }
 
     fn build(self, protocol: &panproto_schema::Protocol) -> Result<Schema, String> {
-        if let Some(id) = self.unwritable {
-            return Err(format!("a string value of {id} has no GraphQL text"));
-        }
         let mut builder = SchemaBuilder::new(protocol);
         for (id, kind) in &self.vertices {
             builder = builder.vertex(id, kind, None).map_err(|e| e.to_string())?;
@@ -2441,23 +2443,14 @@ pub enum GraphQlWriteError {
     /// A vertex or edge has no place in a GraphQL type system document.
     #[error("{0} has no place in a GraphQL type system document")]
     Structure(String),
-    /// A string the grammar reads no text for: one holding `"""` or a
-    /// carriage return, or one a block string cannot state.
-    #[error("constraint {sort} of {vertex} holds a string the grammar reads no text for")]
-    String {
-        /// The vertex.
-        vertex: String,
-        /// The constraint's sort.
-        sort: String,
-    },
 }
 
 /// Write a `graphql` schema as its canonical GraphQL text.
 ///
 /// The text is the schema definition, then each directive definition and
 /// then each type definition in the order of their names, built-in scalars
-/// left out. A definition's description is written before it, a quoted
-/// string where the grammar reads one and a block string otherwise; its
+/// left out. A definition's description is written before it as its
+/// [`string_text`]; its
 /// custom directives follow it in the order read, then `@deprecated`,
 /// `@specifiedBy` and `@oneOf`; its fields, arguments, values, members and
 /// interfaces are in the order of its edges. Reading the text back with
@@ -2472,9 +2465,9 @@ pub fn write_graphql(schema: &Schema) -> Result<String, GraphQlWriteError> {
     if !schema.vertices.contains_key(SCHEMA_VERTEX) {
         return Err(GraphQlWriteError::Missing(SCHEMA_VERTEX.to_owned()));
     }
-    out.push_str(&w.description(SCHEMA_VERTEX, "")?);
+    out.push_str(&w.description(SCHEMA_VERTEX, ""));
     out.push_str("schema");
-    out.push_str(&w.directives(SCHEMA_VERTEX)?);
+    out.push_str(&w.directives(SCHEMA_VERTEX));
     out.push_str(" {\n");
     for edge in w.edges(SCHEMA_VERTEX, ROOT) {
         let name = edge
@@ -2510,14 +2503,6 @@ pub fn write_graphql(schema: &Schema) -> Result<String, GraphQlWriteError> {
     Ok(out)
 }
 
-/// `value` as GraphQL text, or the refusal naming the constraint it is of.
-fn written_string(id: &str, sort: &str, value: &str) -> Result<String, GraphQlWriteError> {
-    string_text(value).ok_or_else(|| GraphQlWriteError::String {
-        vertex: id.to_owned(),
-        sort: sort.to_owned(),
-    })
-}
-
 struct Writer<'s> {
     schema: &'s Schema,
 }
@@ -2549,35 +2534,32 @@ impl Writer<'_> {
     }
 
     /// The description of `id`, on its own line at `indent`, or nothing.
-    fn description(&self, id: &str, indent: &str) -> Result<String, GraphQlWriteError> {
-        Ok(match self.constraint(id, DESCRIPTION) {
-            Some(text) => format!(
-                "{indent}{}\n{indent}",
-                written_string(id, DESCRIPTION, text)?
-            ),
-            None => String::new(),
-        })
+    fn description(&self, id: &str, indent: &str) -> String {
+        self.constraint(id, DESCRIPTION)
+            .map_or_else(String::new, |text| {
+                format!("{indent}{}\n{indent}", string_text(text))
+            })
     }
 
     /// The directives applied to `id`, each after a space.
-    fn directives(&self, id: &str) -> Result<String, GraphQlWriteError> {
+    fn directives(&self, id: &str) -> String {
         let mut out = String::new();
         for applied in self.constraints(id, APPLIED) {
             out.push(' ');
             out.push_str(applied);
         }
         if let Some(reason) = self.constraint(id, DEPRECATED) {
-            let text = written_string(id, DEPRECATED, reason)?;
+            let text = string_text(reason);
             let _ = write!(out, " @deprecated(reason: {text})");
         }
         if let Some(url) = self.constraint(id, SPECIFIED_BY) {
-            let text = written_string(id, SPECIFIED_BY, url)?;
+            let text = string_text(url);
             let _ = write!(out, " @specifiedBy(url: {text})");
         }
         if self.constraint(id, ONE_OF).is_some() {
             out.push_str(" @oneOf");
         }
-        Ok(out)
+        out
     }
 
     fn type_text(&self, id: &str) -> Result<&str, GraphQlWriteError> {
@@ -2601,12 +2583,12 @@ impl Writer<'_> {
             .name
             .as_deref()
             .ok_or_else(|| GraphQlWriteError::Structure(id.to_owned()))?;
-        let mut out = self.description(id, "")?;
+        let mut out = self.description(id, "");
         let _ = write!(out, "{name}: {}", self.type_text(id)?);
         if let Some(default) = self.constraint(id, DEFAULT) {
             let _ = write!(out, " = {default}");
         }
-        out.push_str(&self.directives(id)?);
+        out.push_str(&self.directives(id));
         Ok(out)
     }
 
@@ -2620,7 +2602,7 @@ impl Writer<'_> {
     }
 
     fn directive_definition(&self, id: &str) -> Result<String, GraphQlWriteError> {
-        let mut out = self.description(id, "")?;
+        let mut out = self.description(id, "");
         let _ = write!(out, "directive {id}{}", self.arguments(id)?);
         if self.constraint(id, REPEATABLE).is_some() {
             out.push_str(" repeatable");
@@ -2639,7 +2621,7 @@ impl Writer<'_> {
             ENUM => "enum",
             _ => "input",
         };
-        let mut out = self.description(id, "")?;
+        let mut out = self.description(id, "");
         let _ = write!(out, "{keyword} {id}");
         let interfaces: Vec<&str> = self
             .edges(id, IMPLEMENTS)
@@ -2649,7 +2631,7 @@ impl Writer<'_> {
         if !interfaces.is_empty() {
             let _ = write!(out, " implements {}", interfaces.join(" & "));
         }
-        out.push_str(&self.directives(id)?);
+        out.push_str(&self.directives(id));
         match kind {
             OBJECT | INTERFACE => {
                 out.push_str(" {\n");
@@ -2660,7 +2642,7 @@ impl Writer<'_> {
                         .name
                         .as_deref()
                         .ok_or_else(|| GraphQlWriteError::Structure(field.to_owned()))?;
-                    out.push_str(&self.description(field, "  ")?);
+                    out.push_str(&self.description(field, "  "));
                     if self.constraint(field, DESCRIPTION).is_none() {
                         out.push_str("  ");
                     }
@@ -2669,7 +2651,7 @@ impl Writer<'_> {
                         "{name}{}: {}{}",
                         self.arguments(field)?,
                         self.type_text(field)?,
-                        self.directives(field)?
+                        self.directives(field)
                     );
                 }
                 out.push_str("}\n");
@@ -2694,11 +2676,11 @@ impl Writer<'_> {
                         .name
                         .as_deref()
                         .ok_or_else(|| GraphQlWriteError::Structure(value.to_owned()))?;
-                    out.push_str(&self.description(value, "  ")?);
+                    out.push_str(&self.description(value, "  "));
                     if self.constraint(value, DESCRIPTION).is_none() {
                         out.push_str("  ");
                     }
-                    let _ = writeln!(out, "{name}{}", self.directives(value)?);
+                    let _ = writeln!(out, "{name}{}", self.directives(value));
                 }
                 out.push_str("}\n");
             }

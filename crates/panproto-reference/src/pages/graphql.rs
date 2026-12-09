@@ -3,9 +3,10 @@
 //! own model of the type system, and its canonical text.
 //!
 //! A document is a list of [`Def`]s; [`render`] writes one as GraphQL
-//! text, [`read`] reads it as the page states into a [`Reading`] or the
-//! first [`Refusal`], and [`canonical_text`] is the canonical text of what
-//! it reads as.
+//! text with each string in its canonical form, [`render_escaped`] with
+//! each string as a quoted string of escape sequences, [`read`] reads it as
+//! the page states into a [`Reading`] or the first [`Refusal`], and
+//! [`canonical_text`] is the canonical text of what it reads as.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -215,12 +216,13 @@ pub enum Def {
         /// The operation types and their root types.
         roots: Vec<(String, String)>,
     },
-    /// `extend schema` with one operation type.
+    /// `extend schema`, with at least one directive or operation type.
     ExtendSchema {
         /// The applied directives.
         dirs: Vec<Dir>,
-        /// The operation type and its root type.
-        root: (String, String),
+        /// The operation types and their root types, in braces when there
+        /// are any.
+        roots: Vec<(String, String)>,
     },
     /// A type definition.
     Type(TypeDef),
@@ -312,12 +314,16 @@ fn block_value(raw: &str) -> String {
     out.join("\n")
 }
 
-/// The text of a string: quoted where it holds no quote, backslash or line
-/// break, else the first of three block forms whose value it is.
+/// The canonical text of a string.
+///
+/// It is quoted where it holds no quote, backslash or line break; else the first of three block forms whose value
+/// it is, among those with no `"""`, no carriage return and no quote or
+/// backslash next to a delimiter; else quoted, with each quote, backslash,
+/// line feed and carriage return escaped.
 #[must_use]
-pub fn string(value: &str) -> Option<String> {
+pub fn string(value: &str) -> String {
     if !value.chars().any(|c| matches!(c, '"' | '\\' | '\n' | '\r')) {
-        return Some(format!("\"{value}\""));
+        return format!("\"{value}\"");
     }
     for raw in [
         format!("\n{value}\n"),
@@ -328,33 +334,93 @@ pub fn string(value: &str) -> Option<String> {
             || raw.contains('\r')
             || raw.starts_with('"')
             || raw.ends_with('"')
+            || raw.ends_with('\\')
         {
             continue;
         }
         if block_value(&raw) == value {
-            return Some(format!("\"\"\"{raw}\"\"\""));
+            return format!("\"\"\"{raw}\"\"\"");
         }
     }
-    None
+    let mut out = "\"".to_owned();
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
-fn val_text(v: &Val) -> String {
+/// A string as a quoted string in which every character but an ASCII
+/// letter, digit or space is an escape sequence.
+///
+/// Each is the short escape where
+/// the specification has one (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`,
+/// `\t`), else, by the character's position, `\uXXXX` (a surrogate pair
+/// beyond the Basic Multilingual Plane) at an even one and `\u{...}` with
+/// a leading zero at an odd one.
+#[must_use]
+pub fn escaped(value: &str) -> String {
+    let mut out = "\"".to_owned();
+    for (i, c) in value.chars().enumerate() {
+        let short = match c {
+            '"' => Some('"'),
+            '\\' => Some('\\'),
+            '/' => Some('/'),
+            '\u{8}' => Some('b'),
+            '\u{c}' => Some('f'),
+            '\n' => Some('n'),
+            '\r' => Some('r'),
+            '\t' => Some('t'),
+            _ => None,
+        };
+        if let Some(letter) = short {
+            out.push('\\');
+            out.push(letter);
+        } else if c.is_ascii_alphanumeric() || c == ' ' {
+            out.push(c);
+        } else if i % 2 == 1 {
+            let _ = write!(out, "\\u{{0{:x}}}", u32::from(c));
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04X}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// How a renderer writes a string.
+type Form = fn(&str) -> String;
+
+fn val_text(v: &Val, form: Form) -> String {
     match v {
         Val::Int(t) | Val::Float(t) | Val::Enum(t) => t.clone(),
-        Val::Str(s) => string(s).unwrap_or_default(),
+        Val::Str(s) => form(s),
         Val::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
         Val::Null => "null".to_owned(),
         Val::List(items) => {
             format!(
                 "[{}]",
-                items.iter().map(val_text).collect::<Vec<_>>().join(", ")
+                items
+                    .iter()
+                    .map(|v| val_text(v, form))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         }
         Val::Obj(fields) => format!(
             "{{{}}}",
             fields
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", val_text(v)))
+                .map(|(k, v)| format!("{k}: {}", val_text(v, form)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -369,70 +435,72 @@ fn ty_text(t: &Ty) -> String {
     }
 }
 
-fn dir_text(d: &Dir) -> String {
+fn dir_text(d: &Dir, form: Form) -> String {
     if d.args.is_empty() {
         format!("@{}", d.name)
     } else {
         let args: Vec<String> = d
             .args
             .iter()
-            .map(|(k, v)| format!("{k}: {}", val_text(v)))
+            .map(|(k, v)| format!("{k}: {}", val_text(v, form)))
             .collect();
         format!("@{}({})", d.name, args.join(", "))
     }
 }
 
-fn dirs_text(dirs: &[Dir]) -> String {
+fn dirs_text(dirs: &[Dir], form: Form) -> String {
     let mut out = String::new();
     for d in dirs {
         out.push(' ');
-        out.push_str(&dir_text(d));
+        out.push_str(&dir_text(d, form));
     }
     out
 }
 
-fn desc_text(desc: Option<&String>) -> String {
-    desc.map(|d| format!("{}\n", string(d).unwrap_or_default()))
-        .unwrap_or_default()
+fn desc_text(desc: Option<&String>, form: Form) -> String {
+    desc.map(|d| format!("{}\n", form(d))).unwrap_or_default()
 }
 
-fn input_text(i: &Input) -> String {
+fn input_text(i: &Input, form: Form) -> String {
     let default = i
         .default
         .as_ref()
-        .map(|v| format!(" = {}", val_text(v)))
+        .map(|v| format!(" = {}", val_text(v, form)))
         .unwrap_or_default();
     format!(
         "{}{}: {}{default}{}",
-        desc_text(i.desc.as_ref()),
+        desc_text(i.desc.as_ref(), form),
         i.name,
         ty_text(&i.ty),
-        dirs_text(&i.dirs)
+        dirs_text(&i.dirs, form)
     )
 }
 
-fn args_text(args: &[Input]) -> String {
+fn args_text(args: &[Input], form: Form) -> String {
     if args.is_empty() {
         String::new()
     } else {
         format!(
             "({})",
-            args.iter().map(input_text).collect::<Vec<_>>().join(", ")
+            args.iter()
+                .map(|i| input_text(i, form))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     }
 }
 
-fn type_text(t: &TypeDef, extend: bool) -> String {
+fn type_text(t: &TypeDef, extend: bool, form: Form) -> String {
     let mut out = if extend {
         "extend ".to_owned()
     } else {
-        desc_text(t.desc.as_ref())
+        desc_text(t.desc.as_ref(), form)
     };
     let _ = write!(out, "{} {}", t.kind.keyword(), t.name);
     if !t.implements.is_empty() {
         let _ = write!(out, " implements {}", t.implements.join(" & "));
     }
-    out.push_str(&dirs_text(&t.dirs));
+    out.push_str(&dirs_text(&t.dirs, form));
     if !t.members.is_empty() {
         let _ = write!(out, " = {}", t.members.join(" | "));
     }
@@ -442,11 +510,11 @@ fn type_text(t: &TypeDef, extend: bool) -> String {
             let _ = writeln!(
                 out,
                 "{}{}{}: {}{}",
-                desc_text(f.desc.as_ref()),
+                desc_text(f.desc.as_ref(), form),
                 f.name,
-                args_text(&f.args),
+                args_text(&f.args, form),
                 ty_text(&f.ty),
-                dirs_text(&f.dirs)
+                dirs_text(&f.dirs, form)
             );
         }
         out.push('}');
@@ -457,9 +525,9 @@ fn type_text(t: &TypeDef, extend: bool) -> String {
             let _ = writeln!(
                 out,
                 "{}{}{}",
-                desc_text(v.desc.as_ref()),
+                desc_text(v.desc.as_ref(), form),
                 v.name,
-                dirs_text(&v.dirs)
+                dirs_text(&v.dirs, form)
             );
         }
         out.push('}');
@@ -467,7 +535,7 @@ fn type_text(t: &TypeDef, extend: bool) -> String {
     if !t.inputs.is_empty() {
         out.push_str(" {\n");
         for i in &t.inputs {
-            out.push_str(&input_text(i));
+            out.push_str(&input_text(i, form));
             out.push('\n');
         }
         out.push('}');
@@ -476,31 +544,45 @@ fn type_text(t: &TypeDef, extend: bool) -> String {
     out
 }
 
-/// The document as GraphQL text.
+/// The document as GraphQL text, each string in its canonical form
+/// ([`string`]).
 #[must_use]
 pub fn render(doc: &[Def]) -> String {
+    render_in(doc, string)
+}
+
+/// The document as GraphQL text, each string a quoted string of escape
+/// sequences ([`escaped`]).
+#[must_use]
+pub fn render_escaped(doc: &[Def]) -> String {
+    render_in(doc, escaped)
+}
+
+fn render_in(doc: &[Def], form: Form) -> String {
     let mut out = String::new();
     for def in doc {
         match def {
             Def::Schema { desc, dirs, roots } => {
-                out.push_str(&desc_text(desc.as_ref()));
-                let _ = writeln!(out, "schema{} {{", dirs_text(dirs));
+                out.push_str(&desc_text(desc.as_ref(), form));
+                let _ = writeln!(out, "schema{} {{", dirs_text(dirs, form));
                 for (op, ty) in roots {
                     let _ = writeln!(out, "{op}: {ty}");
                 }
                 out.push_str("}\n");
             }
-            Def::ExtendSchema { dirs, root } => {
-                let _ = writeln!(
-                    out,
-                    "extend schema{} {{ {}: {} }}",
-                    dirs_text(dirs),
-                    root.0,
-                    root.1
-                );
+            Def::ExtendSchema { dirs, roots } => {
+                let _ = write!(out, "extend schema{}", dirs_text(dirs, form));
+                if !roots.is_empty() {
+                    out.push_str(" {");
+                    for (op, ty) in roots {
+                        let _ = write!(out, " {op}: {ty}");
+                    }
+                    out.push_str(" }");
+                }
+                out.push('\n');
             }
-            Def::Type(t) => out.push_str(&type_text(t, false)),
-            Def::Extend(t) => out.push_str(&type_text(t, true)),
+            Def::Type(t) => out.push_str(&type_text(t, false, form)),
+            Def::Extend(t) => out.push_str(&type_text(t, true, form)),
             Def::Directive {
                 desc,
                 name,
@@ -511,8 +593,8 @@ pub fn render(doc: &[Def]) -> String {
                 let _ = writeln!(
                     out,
                     "{}directive @{name}{}{} on {}",
-                    desc_text(desc.as_ref()),
-                    args_text(args),
+                    desc_text(desc.as_ref(), form),
+                    args_text(args, form),
                     if *repeatable { " repeatable" } else { "" },
                     locations.join(" | ")
                 );
@@ -826,12 +908,12 @@ fn assemble(doc: &[Def]) -> R<System> {
         ),
     };
     for def in doc {
-        if let Def::ExtendSchema { dirs, root } = def {
+        if let Def::ExtendSchema { dirs, roots: added } = def {
             if schemas.is_empty() {
                 return no(SCHEMA, "SchemaUndefined");
             }
             schema_dirs.extend(dirs.iter().cloned());
-            roots.push(root.clone());
+            roots.extend(added.iter().cloned());
         }
     }
     Ok(System {
@@ -1449,12 +1531,12 @@ impl Out {
             self.put(id, "type", ty_text(t));
         }
         if let Some(v) = default {
-            self.put(id, "default", val_text(v));
+            self.put(id, "default", val_text(v, string));
         }
         for d in dirs.iter().filter(|d| {
             !["skip", "include", "deprecated", "specifiedBy", "oneOf"].contains(&d.name.as_str())
         }) {
-            self.put(id, "directive", dir_text(d));
+            self.put(id, "directive", dir_text(d, string));
         }
         if let Some(d) = dirs.iter().find(|d| d.name == "deprecated") {
             let reason = d
@@ -1595,18 +1677,10 @@ fn applied_of(r: &Reading, id: &str) -> String {
         let _ = write!(out, " {directive}");
     }
     if let Some(reason) = sorts(r, id, "deprecated").first() {
-        let _ = write!(
-            out,
-            " @deprecated(reason: {})",
-            string(reason).unwrap_or_default()
-        );
+        let _ = write!(out, " @deprecated(reason: {})", string(reason));
     }
     if let Some(url) = sorts(r, id, "specified-by").first() {
-        let _ = write!(
-            out,
-            " @specifiedBy(url: {})",
-            string(url).unwrap_or_default()
-        );
+        let _ = write!(out, " @specifiedBy(url: {})", string(url));
     }
     if !sorts(r, id, "one-of").is_empty() {
         out.push_str(" @oneOf");
@@ -1617,7 +1691,7 @@ fn applied_of(r: &Reading, id: &str) -> String {
 fn described(r: &Reading, id: &str, indent: &str) -> String {
     sorts(r, id, "description").first().map_or_else(
         || indent.to_owned(),
-        |d| format!("{indent}{}\n{indent}", string(d).unwrap_or_default()),
+        |d| format!("{indent}{}\n{indent}", string(d)),
     )
 }
 
@@ -1628,7 +1702,7 @@ fn input_of(r: &Reading, id: &str, name: &str) -> String {
         .unwrap_or_default();
     let desc = sorts(r, id, "description")
         .first()
-        .map(|d| format!("{}\n", string(d).unwrap_or_default()))
+        .map(|d| format!("{}\n", string(d)))
         .unwrap_or_default();
     format!(
         "{desc}{name}: {}{default}{}",
@@ -1659,7 +1733,7 @@ pub fn canonical_text(doc: &[Def]) -> Option<String> {
     let top = |id: &str| {
         sorts(&r, id, "description")
             .first()
-            .map(|d| format!("{}\n", string(d).unwrap_or_default()))
+            .map(|d| format!("{}\n", string(d)))
             .unwrap_or_default()
     };
     let mut out = top(SCHEMA);
