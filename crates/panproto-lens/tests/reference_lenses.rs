@@ -728,6 +728,14 @@ fn put_domain_reason(error: &PutDomainError) -> String {
             edge.kind,
             edge.name.as_deref()
         ),
+        PutDomainError::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => format!(
+            "CaseBranchSwitched {} {inverted:?} {selected:?}",
+            view_ref(elem)
+        ),
         PutDomainError::PlanCompilation { detail } => {
             format!("PlanCompilation {detail}")
         }
@@ -833,6 +841,14 @@ fn ref_put_domain_reason_with(
             edge.tgt,
             edge.kind,
             edge.name.as_deref()
+        ),
+        R::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => format!(
+            "CaseBranchSwitched {} {inverted:?} {selected:?}",
+            elem_reason(elem)
         ),
     }
 }
@@ -11857,7 +11873,14 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             Some(8),
             true,
         ),
-        ("baseline default disappears", 0, None, 1, Some(0), false),
+        (
+            "default left by a discriminator edit",
+            0,
+            None,
+            1,
+            Some(0),
+            true,
+        ),
         ("replay default appears", 1, None, 0, None, false),
     ];
     let mut accepted = [0_usize; 3];
@@ -11919,10 +11942,10 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             refused[1] += 1;
         }
     }
-    assert_eq!(accepted, [3, 3, 3]);
-    assert_eq!(refused, [2, 2]);
+    assert_eq!(accepted, [4, 4, 4]);
+    assert_eq!(refused, [1, 1]);
     println!(
-        "conditional default edits: graph=5, tree=5, table=3, accepted=9, refused=4, total=13"
+        "conditional default edits: graph=5, tree=5, table=4, accepted=12, refused=2, total=14"
     );
 }
 
@@ -12099,7 +12122,9 @@ fn declared_transform_conditional_absent_cells_agree_at_table_get() {
 
 /// Fixed independent layer for Drop(hidden); Case(g=0, Default(f,0)).
 /// Its baseline and replay inspect actual default insertion, not the set
-/// of fields named by either syntactic branch.
+/// of fields named by either syntactic branch. The case's predicate reads
+/// `g` alone, which no operation writes, so the baseline takes `g` from the
+/// view and selects the branch the view shows.
 struct ConditionalDefaultWithResidue;
 
 impl ConditionalDefaultWithResidue {
@@ -12112,9 +12137,9 @@ impl ValueLayer for ConditionalDefaultWithResidue {
     fn canonical_semantics(&self) -> ValueLayerSemantics {
         ValueLayerSemantics {
             domain: "panproto-reference/conditional-default-with-residue",
-            version: 1,
-            canonical_payload: b"a:drop(hidden);if(g=0):default(f,0);baseline-pullback-replay"
-                .to_vec(),
+            version: 2,
+            canonical_payload:
+                b"a:drop(hidden);if(g=0):default(f,0);baseline-g-from-view-pullback-replay".to_vec(),
         }
     }
 
@@ -12146,8 +12171,12 @@ impl ValueLayer for ConditionalDefaultWithResidue {
         if view.anchor != "a" {
             return RefRestored::admitted(view.fields.clone(), view.value.clone());
         }
-        let baseline = original_fields.unwrap_or(&view.fields);
-        let baseline_writes_f = Self::inserts_default(baseline);
+        let mut baseline = original_fields.unwrap_or(&view.fields).clone();
+        match view.fields.get("g") {
+            Some(g) => baseline.insert("g".to_owned(), g.clone()),
+            None => baseline.remove("g"),
+        };
+        let baseline_writes_f = Self::inserts_default(&baseline);
         let mut restored = view.fields.clone();
         match baseline.get("hidden") {
             Some(hidden) => restored.insert("hidden".to_owned(), hidden.clone()),
@@ -19409,8 +19438,9 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 use panproto_reference::enumerate::lenses::{
-    VALUE_STEP_FIELDS, VALUE_STEP_PARENT, value_step_alphabet, value_step_count_certificate,
-    value_step_schemas, value_step_sources, value_step_view_count, value_step_views,
+    VALUE_STEP_FIELDS, VALUE_STEP_PARENT, case_step_alphabet, case_step_count_certificate,
+    value_step_alphabet, value_step_count_certificate, value_step_schemas, value_step_sources,
+    value_step_view_count, value_step_views,
 };
 
 /// A value-level step as production instantiates it: a compiled stage (a
@@ -19521,6 +19551,71 @@ fn production_value_step_alphabet() -> Vec<ProductionValueStep> {
     ]
 }
 
+/// The production step of each entry of [`case_step_alphabet`]: the case
+/// transform the lens DSL compiles a `case` step to, with its guards and
+/// maps as expressions.
+fn production_case_step_alphabet() -> Vec<ProductionValueStep> {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::CoercionClass;
+    use panproto_inst::{CaseBranch, FieldTransform};
+    let var = |name: &str| Expr::Var(std::sync::Arc::from(name));
+    let int = |value: i64| Expr::Lit(Literal::Int(value));
+    let succ = |name: &str| Expr::Builtin(BuiltinOp::Add, vec![var(name), int(1)]);
+    let pred = |name: &str| Expr::Builtin(BuiltinOp::Sub, vec![var(name), int(1)]);
+    let is = |name: &str, value: i64| Expr::Builtin(BuiltinOp::Eq, vec![var(name), int(value)]);
+    let always = || Expr::Lit(Literal::Bool(true));
+    let rewrite = |expr: Expr, inverse: Option<Expr>| FieldTransform::ApplyExpr {
+        key: "n".to_owned(),
+        expr,
+        coercion_class: if inverse.is_some() {
+            CoercionClass::Iso
+        } else {
+            CoercionClass::Projection
+        },
+        inverse,
+    };
+    let compute = |inverse: Option<Expr>| FieldTransform::ComputeField {
+        target_key: "d".to_owned(),
+        expr: succ("n"),
+        coercion_class: if inverse.is_some() {
+            CoercionClass::Iso
+        } else {
+            CoercionClass::Projection
+        },
+        inverse,
+    };
+    let arm = |predicate, transforms| CaseBranch {
+        predicate,
+        transforms,
+    };
+    let case = |branches| ProductionValueStep::Stage {
+        chain: panproto_lens::ProtolensChain::new(Vec::new()),
+        transforms: vec![FieldTransform::Case { branches }],
+    };
+    vec![
+        case(vec![
+            arm(is("d", 0), vec![rewrite(succ("n"), Some(pred("n")))]),
+            arm(is("d", 1), vec![rewrite(pred("n"), Some(succ("n")))]),
+        ]),
+        case(vec![
+            arm(is("n", 0), vec![rewrite(succ("n"), Some(pred("n")))]),
+            arm(always(), vec![rewrite(pred("n"), Some(succ("n")))]),
+        ]),
+        case(vec![
+            arm(
+                is("d", 0),
+                vec![
+                    rewrite(succ("n"), Some(pred("n"))),
+                    rewrite(succ("n"), Some(pred("n"))),
+                ],
+            ),
+            arm(always(), vec![rewrite(succ("n"), None)]),
+        ]),
+        case(vec![arm(is("n", 0), vec![compute(None)])]),
+        case(vec![arm(is("d", 0), vec![compute(Some(pred("d")))])]),
+    ]
+}
+
 /// An evaluation failure's message is the expression evaluator's, which the
 /// reference does not model; its location and kind remain compared.
 fn without_evaluator_message(reason: &str) -> String {
@@ -19546,33 +19641,60 @@ fn without_evaluator_messages(outcome: PutOutcome) -> PutOutcome {
     }
 }
 
-/// Per-thread state of the value-level certificate.
+/// A reference term of a value-level carrier at a schema: its target,
+/// migration and value layer.
+type ValueStepTermAt = (RefSchema, RefMigration, &'static dyn ValueLayer);
+
+/// Per-thread state of a value-level certificate: the value-level steps of
+/// L-lenses-27 or the case steps of L-lenses-29, over the same carrier.
 struct ValueStepContext {
     production: Vec<ProductionValueStep>,
     schemas: Vec<RefSchema>,
     sources: Vec<RefGraph>,
+    terms: BTreeMap<(usize, usize), ValueStepTermAt>,
     applications: BTreeMap<(usize, usize), Result<Pair, String>>,
 }
 
 impl ValueStepContext {
     fn new() -> Self {
-        let production = production_value_step_alphabet();
+        let alphabet = value_step_alphabet();
+        Self::with(production_value_step_alphabet(), |kind, schema| {
+            let (target, migration, program) = alphabet[kind].at(schema);
+            (target, migration, Box::leak(Box::new(program)))
+        })
+    }
+
+    fn for_cases() -> Self {
+        let alphabet = case_step_alphabet();
+        Self::with(production_case_step_alphabet(), |kind, schema| {
+            let (target, migration, program) = alphabet[kind].at(schema);
+            (target, migration, Box::leak(Box::new(program)))
+        })
+    }
+
+    /// The context of the production steps `production`, the reference
+    /// term of kind `kind` at a schema being `at(kind, schema)`.
+    fn with(
+        production: Vec<ProductionValueStep>,
+        at: impl Fn(usize, &RefSchema) -> ValueStepTermAt,
+    ) -> Self {
         let schemas = value_step_schemas();
+        let mut terms = BTreeMap::new();
         let mut applications = BTreeMap::new();
-        for (kind, term) in value_step_alphabet().into_iter().enumerate() {
+        for (kind, step) in production.iter().enumerate() {
             for (index, schema) in schemas.iter().enumerate() {
-                let (target, migration, program) = term.at(schema);
-                let layer: &'static dyn ValueLayer = Box::leak(Box::new(program));
-                let application = match production[kind].instantiate(&prod_schema(schema)) {
+                let (target, migration, layer) = at(kind, schema);
+                let application = match step.instantiate(&prod_schema(schema)) {
                     Ok(lens) => Ok(Pair::with_production(
                         schema.clone(),
-                        target,
-                        migration,
+                        target.clone(),
+                        migration.clone(),
                         layer,
                         lens,
                     )),
                     Err(error) => Err(format!("{:?}", lens_reason(&error))),
                 };
+                terms.insert((kind, index), (target, migration, layer));
                 applications.insert((kind, index), application);
             }
         }
@@ -19580,6 +19702,7 @@ impl ValueStepContext {
             production,
             schemas,
             sources: value_step_sources(),
+            terms,
             applications,
         }
     }
@@ -19600,10 +19723,9 @@ impl ValueStepContext {
         schema: usize,
         source: &RefGraph,
     ) -> ElementaryApplication {
-        let (target, migration, program) = value_step_alphabet()[kind].at(&self.schemas[schema]);
+        let (target, migration, program) = &self.terms[&(kind, schema)];
         let plan =
-            match panproto_reference::restrict::compile(&self.schemas[schema], &target, &migration)
-            {
+            match panproto_reference::restrict::compile(&self.schemas[schema], target, migration) {
                 Ok(plan) => plan,
                 Err(error) => {
                     return ElementaryApplication::Refused(format!(
@@ -19614,16 +19736,16 @@ impl ValueStepContext {
             };
         let lens = RefGraphLens::new(
             &self.schemas[schema],
-            &target,
-            &migration,
+            target,
+            migration,
             &plan,
             &BTreeMap::new(),
-            &program,
+            *program,
         )
         .expect("a plan binds the schemas it was compiled for");
         match panproto_reference::lens::get(&lens, source) {
             Ok((view, complement)) => ElementaryApplication::Applied(Box::new((
-                target,
+                target.clone(),
                 view,
                 without_identity(&complement),
             ))),
@@ -21315,4 +21437,47 @@ fn graph_put_agrees_with_the_reference_where_a_hyper_edge_member_is_reanchored()
         disagreements.len()
     );
     assert_eq!(puts, 2657);
+}
+
+#[test]
+fn case_steps_agree_with_the_reference_exhaustively() {
+    let certificate = case_step_count_certificate();
+    assert_eq!(certificate.kinds, 5);
+    assert_eq!(certificate.schemas, 2);
+    assert_eq!(certificate.source_states, 182);
+    assert_eq!(certificate.get_cases, 910);
+    assert_eq!(certificate.inapplicable, 2);
+    assert_eq!(certificate.identifying, 0);
+    assert_eq!(certificate.instantiated, 8);
+    assert_eq!(certificate.get_refusals, 396);
+    assert_eq!(certificate.put_cases, 37_008);
+    let context = ValueStepContext::for_cases();
+    assert_eq!(
+        context.sources.len() * context.schemas.len(),
+        certificate.source_states
+    );
+    assert_eq!(
+        context
+            .applications
+            .values()
+            .filter(|application| application.is_ok())
+            .count(),
+        certificate.instantiated
+    );
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!("L-lenses-29 case steps: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        ValueStepContext::for_cases,
+        ValueStepContext::expand,
+        production_value_step_case,
+        reference_value_step_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
 }

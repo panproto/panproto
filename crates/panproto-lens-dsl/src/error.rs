@@ -131,6 +131,18 @@ pub enum LensDslError {
     #[diagnostic(code(panproto_lens_dsl::value_step_in_symmetric_leg))]
     ValueStepInSymmetricLeg,
 
+    /// A branch of a `case` step, or its `otherwise` list, holds a step that
+    /// is not value-level. A case selects its branch per record at run time,
+    /// while a schema-level step changes the schema of every record, so the
+    /// step cannot belong to one branch; it is refused rather than moved
+    /// outside the case.
+    #[error("a case branch cannot hold the schema-level step `{step}`")]
+    #[diagnostic(code(panproto_lens_dsl::structural_step_in_case))]
+    StructuralStepInCase {
+        /// The variant name of the refused step.
+        step: &'static str,
+    },
+
     /// The named references of `compose` bodies form a cycle.
     #[error("lens references form a cycle: {}", cycle.join(" -> "))]
     #[diagnostic(code(panproto_lens_dsl::ref_cycle))]

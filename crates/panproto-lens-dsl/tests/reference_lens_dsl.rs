@@ -125,8 +125,17 @@ fn directed(equation: &rd::Elementary) -> bool {
     coercion_laws::check_directed_equation_with_registry(&equation, &registry, &var).is_empty()
 }
 
+/// The fields an expression reads, as production's put judges a case
+/// predicate: `None` when it reads the element as a whole or other elements.
+fn reads(text: &str) -> Option<std::collections::BTreeSet<String>> {
+    let footprint = panproto_inst::FieldFootprint::of_predicate(&parse_expr(text)?);
+    (!footprint.reads_element && !footprint.reads_instance && !footprint.by_id.any)
+        .then_some(footprint.reads)
+}
+
 const ORACLES: rd::Oracles<'static> = rd::Oracles {
     expression: &expression,
+    reads: &reads,
     coercion: &coercion,
     directed: &directed,
 };
@@ -199,6 +208,9 @@ fn same_refusal(production: &LensDslError, reference: &rd::Refusal) -> bool {
             rd::Refusal::SymmetricRef(id),
         ) => lens_ref == id,
         (LensDslError::RefCycle { cycle }, rd::Refusal::RefCycle(expected)) => cycle == expected,
+        (LensDslError::StructuralStepInCase { step }, rd::Refusal::StructuralStepInCase(name)) => {
+            step == name
+        }
         (LensDslError::InRef { lens_ref, error }, rd::Refusal::InRef(id, inner)) => {
             lens_ref == id
                 && error.path().map(path).as_ref() == Some(&inner.0)
@@ -329,6 +341,37 @@ fn same_transform(production: &FieldTransform, reference: &rd::FieldTransform) -
         }
         (FieldTransform::KeepFields { keys }, rd::FieldTransform::Keep(expected)) => {
             keys == expected
+        }
+        (
+            FieldTransform::Case { branches },
+            rd::FieldTransform::Case {
+                branches: expected,
+                otherwise,
+            },
+        ) => {
+            let always = Expr::Lit(Literal::Bool(true));
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(predicate, transforms)| (expr(predicate), transforms))
+                .chain(
+                    otherwise
+                        .iter()
+                        .map(|transforms| (Some(always.clone()), transforms)),
+                )
+                .collect();
+            branches.len() == expected.len()
+                && branches
+                    .iter()
+                    .zip(expected)
+                    .all(|(branch, (predicate, transforms))| {
+                        predicate.as_ref() == Some(&branch.predicate)
+                            && branch.transforms.len() == transforms.len()
+                            && branch
+                                .transforms
+                                .iter()
+                                .zip(transforms)
+                                .all(|(p, r)| same_transform(p, r))
+                    })
         }
         _ => false,
     }
@@ -1044,13 +1087,13 @@ fn the_grammar_refuses_as_the_reference_on_every_mutated_document() {
     );
 }
 
-/// The values of the six grammar bases, counted by hand: 232 values, of
-/// which 187 are object members and 78 are objects.
-const SHAPE_VALUES: usize = 232;
+/// The values of the six grammar bases, counted by hand: 247 values, of
+/// which 198 are object members and 85 are objects.
+const SHAPE_VALUES: usize = 247;
 /// The object members of the six grammar bases.
-const SHAPE_MEMBERS: usize = 187;
+const SHAPE_MEMBERS: usize = 198;
 /// The objects of the six grammar bases.
-const SHAPE_OBJECTS: usize = 78;
+const SHAPE_OBJECTS: usize = 85;
 
 // ─── Composition laws ───────────────────────────────────────────────────
 
@@ -1170,9 +1213,10 @@ fn vertical_composition_is_concatenation_on_every_pair_of_short_step_lists() {
 }
 
 /// The step lists of at most one step that compile: the empty list and the
-/// 25 steps of the alphabet that the semantics page accepts (the other 11
-/// carry a malformed expression, term or default, or a dishonest class).
-const ACCEPTED_SHORT_LISTS: usize = 26;
+/// 28 steps of the alphabet that the semantics page accepts (the other 15
+/// carry a malformed expression, term or default, a dishonest class, or a
+/// structural step in a case branch).
+const ACCEPTED_SHORT_LISTS: usize = 29;
 
 #[test]
 fn vertical_composition_is_associative_with_the_empty_composition_as_identity() {
@@ -1322,9 +1366,9 @@ fn horizontal_composition_is_associative_up_to_its_elementary_structure() {
     assert_eq!(checked, ACCEPTED_CHAIN_STEPS.pow(3));
 }
 
-/// The steps of the alphabet that compile to a non-empty chain: the 25
-/// accepted steps but `apply_expr`, `compute_field` and the `scoped` step
-/// with no inner step.
+/// The steps of the alphabet that compile to a non-empty chain: the 28
+/// accepted steps but `apply_expr`, `compute_field`, the three `case` steps
+/// and the `scoped` step with no inner step.
 const ACCEPTED_CHAIN_STEPS: usize = 22;
 
 // ─── Longer documents ───────────────────────────────────────────────────

@@ -1410,6 +1410,9 @@ struct Restoration {
     /// The operations each restored view row's transforms executed on its
     /// baseline, or `None` where they refuse it.
     baseline: BTreeMap<RowId, Option<Vec<FieldTransform>>>,
+    /// The branch each case of a restored view row's baseline run selected,
+    /// where the run does not refuse.
+    choices: BTreeMap<RowId, Vec<panproto_inst::CaseChoice>>,
     /// The violations that leave a row without a source table or a pair
     /// without a source pair, and the edits of cells with no writer.
     errors: Vec<PutDomainError>,
@@ -1436,6 +1439,7 @@ fn restore_with_plan(
 
     let reference = source.clone();
     let mut baseline = BTreeMap::new();
+    let mut choices = BTreeMap::new();
     for id in restored_rows(view, &source, &errors) {
         let run = baseline_run(lens, &reference, plan, id);
         if let Some(baseline_run) = &run {
@@ -1455,11 +1459,17 @@ fn restore_with_plan(
                 ));
             }
         }
-        baseline.insert(id, run.map(|(trace, _)| trace.operations));
+        if let Some((trace, _)) = run {
+            choices.insert(id, trace.choices);
+            baseline.insert(id, Some(trace.operations));
+        } else {
+            baseline.insert(id, None);
+        }
     }
     Some(Restoration {
         source,
         baseline,
+        choices,
         errors,
     })
 }
@@ -1507,6 +1517,49 @@ fn is_inserted_row(complement: &TableComplement, id: RowId) -> bool {
             .original_absent_cells
             .iter()
             .any(|(row, _)| *row == id)
+}
+
+/// The baseline source row of a view row that is a source row: each source
+/// column takes its dropped or overwritten cell from the complement, else the
+/// view's cell, and stays absent where the source had none. A case
+/// discriminator takes the view's cell, so the baseline run selects the
+/// branch the view shows.
+fn baseline_row(
+    complement: &TableComplement,
+    id: RowId,
+    columns: &BTreeMap<String, Edge>,
+    view_row: &Row,
+    transforms: &[FieldTransform],
+) -> Row {
+    let mut row = Row::new();
+    for column in columns.keys() {
+        let key = (id, column.clone());
+        if complement.original_absent_cells.contains(&key) {
+            continue;
+        }
+        if let Some(value) = complement
+            .dropped_cells
+            .get(&key)
+            .or_else(|| complement.original_cells.get(&key))
+            .or_else(|| view_row.get(column))
+        {
+            row.insert(column.clone(), value.clone());
+        }
+    }
+    for key in FieldTransform::case_discriminators(transforms) {
+        if !columns.contains_key(&key) {
+            continue;
+        }
+        match view_row.get(&key) {
+            Some(value) => {
+                row.insert(key, value.clone());
+            }
+            None => {
+                row.remove(&key);
+            }
+        }
+    }
+    row
 }
 
 /// An inserted row whose view cells are written to their writers, with the
@@ -1591,22 +1644,7 @@ fn restore_rows(
             inserted.push((id, inverses));
             written
         } else {
-            let mut row = Row::new();
-            for column in columns.keys() {
-                let key = (id, column.clone());
-                if complement.original_absent_cells.contains(&key) {
-                    continue;
-                }
-                if let Some(value) = complement
-                    .dropped_cells
-                    .get(&key)
-                    .or_else(|| complement.original_cells.get(&key))
-                    .or_else(|| view_row.get(column))
-                {
-                    row.insert(column.clone(), value.clone());
-                }
-            }
-            row
+            baseline_row(complement, id, columns, view_row, &transforms)
         };
         if source.insert_row(source_table, id, row).is_err() {
             errors.push(PutDomainError::IdCollision {
@@ -1964,6 +2002,7 @@ fn replay_violations(
             continue;
         }
         let mut operations = baseline.clone().unwrap_or_default();
+        let selected = trace.choices;
         operations.extend(trace.operations);
         let boundary = plan.boundary.as_ref();
         let fates = boundary
@@ -1971,11 +2010,20 @@ fn replay_violations(
             .map_or(&[][..], Vec::as_slice);
         let columns =
             boundary.and_then(|boundary| Some(boundary.table.as_ref()?.source().columns(table)));
-        for field in differing_fields(shown, &replayed) {
-            let writer = cell_writer(fates, &field)
-                .filter(|writer| columns.is_some_and(|columns| columns.contains_key(writer)));
-            found.push(cell_refusal(&operations, id, field, writer.as_deref()));
-        }
+        let disagreements = differing_fields(shown, &replayed)
+            .into_iter()
+            .map(|field| {
+                let writer = cell_writer(fates, &field)
+                    .filter(|writer| columns.is_some_and(|columns| columns.contains_key(writer)));
+                cell_refusal(&operations, id, field, writer.as_deref())
+            })
+            .collect();
+        found.extend(crate::asymmetric::branch_switch_or(
+            ViewRef::Row(id),
+            restored.choices.get(&id).map_or(&[][..], Vec::as_slice),
+            &selected,
+            disagreements,
+        ));
     }
     found
 }
@@ -1994,8 +2042,8 @@ fn table_transform_trace(
     let mut node = panproto_inst::Node::new(id.0, table.clone());
     node.extra_fields.clone_from(row);
     let transforms = lens.compiled.value_transforms(table);
-    let operations = if transforms.is_empty() {
-        Vec::new()
+    let (operations, choices) = if transforms.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
         let ctx = panproto_inst::TransformContext::for_table(
             Some(&lens.src_schema),
@@ -2003,10 +2051,11 @@ fn table_transform_trace(
             id,
             &transforms,
         );
-        panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?
+        panproto_inst::apply_field_transforms_chosen(&mut node, &transforms, &ctx)?
     };
     Ok(TransformTrace {
         operations,
+        choices,
         fields: node.extra_fields,
         value: node.value,
         ..TransformTrace::default()

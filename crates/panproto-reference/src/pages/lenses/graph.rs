@@ -285,6 +285,13 @@ fn field_refusal(elem: ViewRef, refusal: PutFieldRefusal) -> PutDomainError {
         PutFieldRefusal::TransformNotInvertible { field } => {
             PutDomainError::TransformNotInvertible { elem, field }
         }
+        PutFieldRefusal::CaseBranchSwitched { inverted, selected } => {
+            PutDomainError::CaseBranchSwitched {
+                elem,
+                inverted,
+                selected,
+            }
+        }
     }
 }
 
@@ -799,7 +806,7 @@ impl GraphLens<'_> {
     /// on the restored source differs from the view. The second part finds
     /// what a layer that reads other nodes cannot judge from the node alone.
     /// A node whose transform refuses the restored source has no replay to
-    /// compare.
+    /// compare, and a branch switch stands alone for its node.
     pub(super) fn replay_violations(
         &self,
         view: &Graph,
@@ -809,6 +816,10 @@ impl GraphLens<'_> {
         let mut errs = Vec::new();
         for (id, refused) in refusals {
             let elem = ViewRef::Node(*id);
+            if let Some(switch) = refused.iter().find(|refusal| refusal.field().is_none()) {
+                errs.push(field_refusal(elem, switch.clone()));
+                continue;
+            }
             errs.extend(
                 refused
                     .iter()
@@ -825,7 +836,11 @@ impl GraphLens<'_> {
             errs.extend(
                 payload_differences(shown, &fields, value.as_ref())
                     .into_iter()
-                    .filter(|field| refused.iter().all(|refusal| refusal.field() != field))
+                    .filter(|field| {
+                        refused
+                            .iter()
+                            .all(|refusal| refusal.field() != Some(field.as_str()))
+                    })
                     .map(|field| field_refusal(elem.clone(), self.vl.replay_refusal(node, &field))),
             );
         }

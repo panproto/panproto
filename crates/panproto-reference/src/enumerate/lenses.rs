@@ -6893,6 +6893,31 @@ pub const fn value_step_view_count(nodes: u32) -> usize {
     2 * (VALUE_STEP_FIELDS.len() * VALUE_STEP_EDIT_VALUES.len() + 2).pow(nodes)
 }
 
+/// The number of views [`value_step_views`] lists for `view`.
+///
+/// Each node is unchanged, takes one of the choices for each field other
+/// than the one it shows (absent or a value of [`VALUE_STEP_EDIT_VALUES`])
+/// or is removed, with and without the fresh node. A node whose fields
+/// show only choices has [`value_step_view_count`]'s eight alternatives.
+#[must_use]
+pub fn value_step_view_count_of(view: &Graph) -> usize {
+    let choices = 1 + VALUE_STEP_EDIT_VALUES.len();
+    let alternatives = |node: &Node| {
+        2 + VALUE_STEP_FIELDS
+            .iter()
+            .map(|field| {
+                let shown_is_a_choice = node.fields.get(*field).is_none_or(|value| {
+                    VALUE_STEP_EDIT_VALUES
+                        .iter()
+                        .any(|edit| *value == Value::Int(*edit))
+                });
+                choices - usize::from(shown_is_a_choice)
+            })
+            .sum::<usize>()
+    };
+    2 * view.nodes.values().map(alternatives).product::<usize>()
+}
+
 /// A value-level step as the lens DSL compiles it, on the reference.
 #[derive(Clone, Debug)]
 pub struct ValueStepTerm {
@@ -7037,18 +7062,28 @@ pub fn value_step_alphabet() -> Vec<ValueStepTerm> {
 #[must_use]
 pub fn value_step_count_certificate() -> ProtolensCarrierCertificate {
     let alphabet = value_step_alphabet();
+    value_layer_count_certificate(alphabet.len(), |kind, schema| alphabet[kind].at(schema))
+}
+
+/// Count a value-level carrier of `kinds` terms, each instantiated at a
+/// schema by `at`: the sources, the reference's plan and get verdicts, and
+/// per source whose get succeeds the closed-form count of its put views.
+fn value_layer_count_certificate<L: crate::restrict::ValueLayer>(
+    kinds: usize,
+    at: impl Fn(usize, &Schema) -> (Schema, Migration, L),
+) -> ProtolensCarrierCertificate {
     let schemas = value_step_schemas();
     let sources = value_step_sources();
     let mut certificate = ProtolensCarrierCertificate {
-        kinds: alphabet.len(),
+        kinds,
         schemas: schemas.len(),
         source_states: schemas.len() * sources.len(),
         ..ProtolensCarrierCertificate::default()
     };
     certificate.get_cases = certificate.kinds * certificate.source_states;
-    for term in &alphabet {
+    for kind in 0..kinds {
         for schema in &schemas {
-            let (target, migration, program) = term.at(schema);
+            let (target, migration, program) = at(kind, schema);
             let Ok(plan) = crate::restrict::compile(schema, &target, &migration) else {
                 certificate.inapplicable += 1;
                 continue;
@@ -7066,18 +7101,152 @@ pub fn value_step_count_certificate() -> ProtolensCarrierCertificate {
             };
             for source in &sources {
                 match lens.get(source) {
-                    Ok((view, _)) => {
-                        certificate.put_cases +=
-                            value_step_view_count(u32::try_from(view.nodes.len()).unwrap_or_else(
-                                |_| unreachable!("a carrier view has at most two nodes"),
-                            ));
-                    }
+                    Ok((view, _)) => certificate.put_cases += value_step_view_count_of(&view),
                     Err(_) => certificate.get_refusals += 1,
                 }
             }
         }
     }
     certificate
+}
+
+/// A case step as the lens DSL compiles it, on the reference.
+#[derive(Clone, Debug)]
+pub struct CaseStepTerm {
+    /// The step, for diagnostics.
+    pub name: &'static str,
+    /// The arms of the case, in order.
+    pub arms: Vec<crate::lens::CaseArm>,
+}
+
+impl CaseStepTerm {
+    /// The target, migration and case program of the step at a schema: the
+    /// identity on the schema, with the case running at the parent and
+    /// declaring the fields its arms write.
+    #[must_use]
+    pub fn at(&self, schema: &Schema) -> (Schema, Migration, crate::lens::CaseProgram) {
+        let mut migration = Migration {
+            surviving_verts: schema.vertices.keys().cloned().collect(),
+            surviving_edges: schema.edges.clone(),
+            ..Migration::default()
+        };
+        let program = crate::lens::CaseProgram {
+            name: self.name,
+            vertices: vec![VALUE_STEP_PARENT.to_owned()],
+            arms: self.arms.clone(),
+        };
+        migration.transformed.insert(VALUE_STEP_PARENT.to_owned());
+        migration
+            .output_fields
+            .insert(VALUE_STEP_PARENT.to_owned(), program.output_fields());
+        (schema.clone(), migration, program)
+    }
+}
+
+/// Whether the integer field `field` is `value`; undefined where the node
+/// lacks the field.
+fn field_is(fields: &BTreeMap<String, Value>, field: &str, value: i64) -> Option<bool> {
+    fields.get(field).map(|found| *found == Value::Int(value))
+}
+
+/// The case alphabet of the L-lenses-29 certificate.
+///
+/// In order: arms guarded by `d = 0` and `d = 1` rewriting `n` by
+/// successor and by predecessor, each the other's inverse; an arm guarded
+/// by `n = 0` rewriting `n` by successor before an unguarded arm rewriting
+/// it by predecessor; an arm guarded by `d = 0` rewriting `n` twice by
+/// successor before an unguarded arm rewriting it by successor with no
+/// inverse; an arm guarded by `n = 0` computing `d` as the successor of
+/// `n` with no inverse; and an arm guarded by `d = 0` computing `d` as the
+/// successor of `n` with predecessor as inverse. The first, third and
+/// fourth read only fields no arm writes; the second and fifth read a
+/// field an arm writes.
+#[must_use]
+pub fn case_step_alphabet() -> Vec<CaseStepTerm> {
+    use crate::lens::{CaseArm, FieldStep, Guard, ValueMap};
+    let rewrite = |forward: ValueMap, inverse: Option<ValueMap>| FieldStep::Rewrite {
+        key: "n",
+        forward,
+        inverse,
+    };
+    let compute = |inverse: Option<ValueMap>| FieldStep::Compute {
+        target: "d",
+        source: "n",
+        forward: successor,
+        inverse,
+    };
+    let arm = |reads: Vec<&'static str>, guard: Guard, steps| CaseArm {
+        reads,
+        guard,
+        steps,
+    };
+    let d_is_0: Guard = |fields| field_is(fields, "d", 0);
+    let d_is_1: Guard = |fields| field_is(fields, "d", 1);
+    let n_is_0: Guard = |fields| field_is(fields, "n", 0);
+    let always: Guard = |_| Some(true);
+    let term = |name, arms| CaseStepTerm { name, arms };
+    vec![
+        term(
+            "arms on d rewriting n",
+            vec![
+                arm(
+                    vec!["d"],
+                    d_is_0,
+                    vec![rewrite(successor, Some(predecessor))],
+                ),
+                arm(
+                    vec!["d"],
+                    d_is_1,
+                    vec![rewrite(predecessor, Some(successor))],
+                ),
+            ],
+        ),
+        term(
+            "an arm on n rewriting n before an unguarded arm",
+            vec![
+                arm(
+                    vec!["n"],
+                    n_is_0,
+                    vec![rewrite(successor, Some(predecessor))],
+                ),
+                arm(
+                    Vec::new(),
+                    always,
+                    vec![rewrite(predecessor, Some(successor))],
+                ),
+            ],
+        ),
+        term(
+            "a two-step arm on d and an unguarded arm without inverse",
+            vec![
+                arm(
+                    vec!["d"],
+                    d_is_0,
+                    vec![
+                        rewrite(successor, Some(predecessor)),
+                        rewrite(successor, Some(predecessor)),
+                    ],
+                ),
+                arm(Vec::new(), always, vec![rewrite(successor, None)]),
+            ],
+        ),
+        term(
+            "an arm on n computing d",
+            vec![arm(vec!["n"], n_is_0, vec![compute(None)])],
+        ),
+        term(
+            "an arm on d computing d",
+            vec![arm(vec!["d"], d_is_0, vec![compute(Some(predecessor))])],
+        ),
+    ]
+}
+
+/// Count the case carrier as [`value_step_count_certificate`] counts the
+/// value-level one.
+#[must_use]
+pub fn case_step_count_certificate() -> ProtolensCarrierCertificate {
+    let alphabet = case_step_alphabet();
+    value_layer_count_certificate(alphabet.len(), |kind, schema| alphabet[kind].at(schema))
 }
 
 // ---------------------------------------------------------------------------

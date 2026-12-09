@@ -62,6 +62,13 @@ pub const STEPS: &[&str] = &[
     r#"{"apply_expr":{"field":"a","expr":"(("}}"#,
     r#"{"compute_field":{"target":"d","expr":"a"}}"#,
     r#"{"compute_field":{"target":"d","expr":"a","inverse":"(("}}"#,
+    r#"{"case":{"branches":[{"when":"k == 1","then":[{"apply_expr":{"field":"a","expr":"add a 1","inverse":"sub a 1","coercion":"iso"}},{"compute_field":{"target":"d","expr":"a"}}]},{"when":"k == 2","then":[]}],"otherwise":[{"apply_expr":{"field":"a","expr":"a"}}]}}"#,
+    r#"{"case":{"branches":[{"when":"k","then":[{"case":{"branches":[{"when":"j","then":[{"apply_expr":{"field":"a","expr":"add a 1","inverse":"sub a 1","coercion":"iso"}}]}]}}]}]}}"#,
+    r#"{"case":{"branches":[],"otherwise":[]}}"#,
+    r#"{"case":{"branches":[{"when":"((","then":[]}]}}"#,
+    r#"{"case":{"branches":[{"when":"k","then":[{"apply_expr":{"field":"a","expr":"(("}}]}]}}"#,
+    r#"{"case":{"branches":[{"when":"k","then":[{"remove_field":"a"}]}]}}"#,
+    r#"{"case":{"branches":[{"when":"k","then":[]}],"otherwise":[{"case":{"branches":[{"when":"j","then":[{"scoped":{"focus":"item","inner":[]}}]}]}}]}}"#,
     r#"{"hoist_field":{"parent":"body","intermediate":"m","child":"c"}}"#,
     r#"{"nest_field":{"parent":"body","child":"body.a","intermediate":"m","intermediate_kind":"object","edge_kind":"prop"}}"#,
     r#"{"nest_field":{"parent":"body","child":"body.a","intermediate":"m","intermediate_kind":"object","edge_kind":"prop","old_edge_name":"a","parent_to_intermediate":"mm","intermediate_to_child":"aa"}}"#,
@@ -220,6 +227,7 @@ pub const PARTS: &[&str] = &[
     r#"{"inline":{"steps":[{"rename_sort":{"old":"s","new":"t"}},{"apply_expr":{"field":"a","expr":"add a 1","inverse":"sub a 1","coercion":"iso"}}]}}"#,
     r#"{"inline":{"steps":[{"apply_expr":{"field":"a","expr":"(("}}]}}"#,
     r#"{"inline":{"steps":[{"compute_field":{"target":"d","expr":"a"}}]}}"#,
+    r#"{"inline":{"steps":[{"case":{"branches":[{"when":"k","then":[{"apply_expr":{"field":"a","expr":"add a 1","inverse":"sub a 1","coercion":"iso"}}]}]}}]}}"#,
     r#"{"ref":"steps.doc"}"#,
     r#"{"ref":"horizontal.doc"}"#,
     r#"{"ref":"after.doc"}"#,
@@ -263,6 +271,7 @@ pub const LEGS: &[&str] = &[
     r#"[{"scoped":{"focus":"item","inner":[{"rename_op":{"old":"f","new":"g"}}]}}]"#,
     r#"[{"add_field":{"name":"c","kind":"string","default":"x","expr":"a"}}]"#,
     r#"[{"apply_expr":{"field":"a","expr":"(("}}]"#,
+    r#"[{"case":{"branches":[{"when":"k","then":[{"apply_expr":{"field":"a","expr":"add a 1"}}]}]}}]"#,
 ];
 
 /// The `focus` axis of the symmetric scope: absent, empty, a vertex.
@@ -290,7 +299,7 @@ pub fn symmetric_documents() -> Vec<String> {
 /// The base documents the grammar scope mutates: one per body, together
 /// using every member of the grammar.
 pub const SHAPE_BASES: &[&str] = &[
-    r#"{"id":"g","description":"","source":"s","target":"t","steps":[{"remove_field":"a"},{"rename_field":{"old":"a","new":"b"}},{"add_field":{"name":"c","kind":"integer","default":0,"expr":"a"}},{"apply_expr":{"field":"a","expr":"a","inverse":"a","coercion":"iso"}},{"compute_field":{"target":"d","expr":"a","inverse":"a","coercion":"projection"}},{"hoist_field":{"parent":"p","intermediate":"m","child":"c"}},{"nest_field":{"parent":"p","child":"c","intermediate":"m","intermediate_kind":"object","edge_kind":"prop","old_edge_name":"c","parent_to_intermediate":"m","intermediate_to_child":"c"}},{"scoped":{"focus":"f","inner":[{"drop_sort":"x"}]}},{"pullback":{"name":"F","domain":"A","codomain":"B","sort_map":{"S":"T"},"op_map":{"f":"g"}}},{"coerce_sort":{"sort":"s","source_kind":"int","target_kind":"string","expr":"v","inverse":"v","coercion":"retraction"}},{"merge_sorts":{"sort_a":"a","sort_b":"b","merged":"c","expr":"a"}},{"add_sort":{"name":"s","kind":"boolean","default":false}},{"drop_sort":"s"},{"rename_sort":{"old":"s","new":"t"}},{"add_op":{"name":"f","src":"s","tgt":"t","kind":"prop"}},{"drop_op":"f"},{"rename_op":{"old":"f","new":"g"}},{"add_equation":{"name":"e","lhs":"x","rhs":"x"}},{"drop_equation":"e"}],"directed_equations":[{"name":"d","lhs":"x","rhs":"x","impl":"x","inverse":"x","source_kind":"int","target_kind":"int","coercion":"iso"}],"invertible":false,"extensions":{"k":1}}"#,
+    r#"{"id":"g","description":"","source":"s","target":"t","steps":[{"remove_field":"a"},{"rename_field":{"old":"a","new":"b"}},{"add_field":{"name":"c","kind":"integer","default":0,"expr":"a"}},{"apply_expr":{"field":"a","expr":"a","inverse":"a","coercion":"iso"}},{"compute_field":{"target":"d","expr":"a","inverse":"a","coercion":"projection"}},{"case":{"branches":[{"when":"k","then":[{"apply_expr":{"field":"a","expr":"a"}}]}],"otherwise":[{"compute_field":{"target":"d","expr":"a"}}]}},{"hoist_field":{"parent":"p","intermediate":"m","child":"c"}},{"nest_field":{"parent":"p","child":"c","intermediate":"m","intermediate_kind":"object","edge_kind":"prop","old_edge_name":"c","parent_to_intermediate":"m","intermediate_to_child":"c"}},{"scoped":{"focus":"f","inner":[{"drop_sort":"x"}]}},{"pullback":{"name":"F","domain":"A","codomain":"B","sort_map":{"S":"T"},"op_map":{"f":"g"}}},{"coerce_sort":{"sort":"s","source_kind":"int","target_kind":"string","expr":"v","inverse":"v","coercion":"retraction"}},{"merge_sorts":{"sort_a":"a","sort_b":"b","merged":"c","expr":"a"}},{"add_sort":{"name":"s","kind":"boolean","default":false}},{"drop_sort":"s"},{"rename_sort":{"old":"s","new":"t"}},{"add_op":{"name":"f","src":"s","tgt":"t","kind":"prop"}},{"drop_op":"f"},{"rename_op":{"old":"f","new":"g"}},{"add_equation":{"name":"e","lhs":"x","rhs":"x"}},{"drop_equation":"e"}],"directed_equations":[{"name":"d","lhs":"x","rhs":"x","impl":"x","inverse":"x","source_kind":"int","target_kind":"int","coercion":"iso"}],"invertible":false,"extensions":{"k":1}}"#,
     r#"{"id":"g","description":"","source":"s","target":"t","rules":[{"pattern":{"name":"h"},"replace":{"name":{"template":"h{l}"},"rename_attrs":{"a":"b"},"add_attrs":{"c":1},"drop_attrs":["d"],"keep_attrs":["e"],"map_attr_value":{"f":{"op":"add","value":1},"g":{"op":"negate"}}}},{"pattern":{"name":"x"},"replace":null}],"passthrough":"keep","directed_equations":[],"invertible":false,"extensions":{}}"#,
     r#"{"id":"g","description":"","source":"s","target":"t","compose":{"mode":"vertical","lenses":[{"ref":"r"},{"inline":{"steps":[{"drop_op":"f"}]}}]},"directed_equations":[],"invertible":true,"extensions":{}}"#,
     r#"{"id":"g","description":"","source":"s","target":"t","auto":{"quality_threshold":0.5,"enable_overlap":true,"max_results":3,"hints":{"anchors":{"a":"b"},"constraints":[{"type":"scope","under":"u","targets":"t"},{"type":"exclude_targets","vertices":["v"]},{"type":"exclude_sources","vertices":["w"]},{"type":"prefer","predicate":{"kind":"similar_name","threshold":0.5},"weight":1}],"stringency":"strict","alias_clusters":[["a","b"]]}},"directed_equations":[],"invertible":false,"extensions":{}}"#,

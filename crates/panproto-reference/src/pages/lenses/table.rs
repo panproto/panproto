@@ -970,6 +970,13 @@ fn row_refusal(row: u32, column: &str, refusal: &PutFieldRefusal) -> PutDomainEr
         PutFieldRefusal::TransformNotInvertible { .. } => {
             PutDomainError::TransformNotInvertible { elem, field }
         }
+        PutFieldRefusal::CaseBranchSwitched { inverted, selected } => {
+            PutDomainError::CaseBranchSwitched {
+                elem,
+                inverted: *inverted,
+                selected: *selected,
+            }
+        }
     }
 }
 
@@ -1576,6 +1583,20 @@ impl TableLens<'_> {
             let shown = &view.rows[row].1;
             let node = &graph.nodes[row];
             let table = node.anchor.as_str();
+            if let Some(switch) = restored
+                .refusals
+                .iter()
+                .find(|refusal| refusal.field().is_none())
+            {
+                errors.push(row_refusal(*row, "", switch));
+                errors.extend(restored.derived.iter().map(|column| {
+                    PutDomainError::DerivedCellEdited {
+                        elem: ViewRef::Row(*row),
+                        field: column.clone(),
+                    }
+                }));
+                continue;
+            }
             let replayed = if self.m.transformed.contains(table) {
                 self.vl
                     .transform(&graph, node)
@@ -1598,7 +1619,7 @@ impl TableLens<'_> {
                     restored
                         .refusals
                         .iter()
-                        .find(|refusal| refusal.field() == writer)
+                        .find(|refusal| refusal.field() == Some(writer.as_str()))
                         .cloned()
                 })
             };

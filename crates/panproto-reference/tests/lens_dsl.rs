@@ -13,6 +13,17 @@ fn expression(text: &str) -> bool {
     !text.contains("((")
 }
 
+/// The words of an expression, read as the fields it reads; `self` reads the
+/// whole element.
+fn reads(text: &str) -> Option<std::collections::BTreeSet<String>> {
+    let words: std::collections::BTreeSet<String> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| word.starts_with(|c: char| c.is_ascii_lowercase()))
+        .map(str::to_owned)
+        .collect();
+    (!words.contains("self")).then_some(words)
+}
+
 const fn honest(_: &str, _: Option<&str>, _: Class, _: Kind) -> bool {
     true
 }
@@ -23,6 +34,7 @@ fn directed(equation: &Elementary) -> bool {
 
 const ORACLES: Oracles<'static> = Oracles {
     expression: &expression,
+    reads: &reads,
     coercion: &honest,
     directed: &directed,
 };

@@ -12,8 +12,8 @@ use panproto_gat::{
     CoercionClass, DirectedEquation, Equation, Name, TheoryConstraint, TheoryEndofunctor,
     TheoryMorphism, TheoryTransform, ValueKind,
 };
-use panproto_inst::FieldTransform;
 use panproto_inst::value::Value;
+use panproto_inst::{CaseBranch, FieldTransform};
 use panproto_lens::{ProtolensChain, coercion_laws, combinators, elementary};
 
 /// Free-variable name under which a `coerce_sort` step binds the coerced
@@ -39,6 +39,7 @@ pub const fn variant_name(step: &Step) -> &'static str {
         Step::AddField { .. } => "add_field",
         Step::ApplyExpr { .. } => "apply_expr",
         Step::ComputeField { .. } => "compute_field",
+        Step::Case { .. } => "case",
         Step::HoistField { .. } => "hoist_field",
         Step::NestField { .. } => "nest_field",
         Step::Scoped { .. } => "scoped",
@@ -198,6 +199,10 @@ fn compile_one_step(
             compile_compute_field(compute_field, body_key, transforms)?;
         }
 
+        Step::Case { case } => {
+            compile_case(case, body_vertex, transforms)?;
+        }
+
         // -- Structural combinators --
         Step::HoistField { hoist_field } => {
             chains.push(combinators::hoist_field(
@@ -342,6 +347,86 @@ fn compile_compute_field(
     Ok(())
 }
 
+/// Whether a case branch admits `step`: the value-level steps, whose
+/// compilation is one field transform at the body vertex and no protolens.
+const fn is_value_level(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::ApplyExpr { .. } | Step::ComputeField { .. } | Step::Case { .. }
+    )
+}
+
+/// Compile the steps of a case branch, the list at `list`, to the field
+/// transforms they run at the body vertex, in order.
+///
+/// # Errors
+///
+/// [`LensDslError::StructuralStepInCase`] at `list/j` for a step that is not
+/// value-level, and a value-level step's own refusal under `list/j`.
+fn compile_branch_steps(
+    steps: &[Step],
+    list: &DocumentPath,
+    body_vertex: &str,
+) -> Result<Vec<FieldTransform>, LensDslError> {
+    let mut compiled = Vec::with_capacity(steps.len());
+    for (j, step) in steps.iter().enumerate() {
+        let here = list.index(j);
+        let variant = variant_name(step);
+        if !is_value_level(step) {
+            return Err(LensDslError::StructuralStepInCase { step: variant }.within(&here));
+        }
+        let mut chains = Vec::new();
+        let mut transforms = HashMap::new();
+        compile_one_step(step, body_vertex, &mut chains, &mut transforms)
+            .map_err(|e| e.within(&here.key(variant)))?;
+        compiled.extend(
+            transforms
+                .remove(&Name::from(body_vertex))
+                .unwrap_or_default(),
+        );
+    }
+    Ok(compiled)
+}
+
+/// Compile a `case` step to one [`FieldTransform::Case`] at the body vertex:
+/// a branch per document branch, in order, and a last branch whose predicate
+/// is `true` for a non-empty `otherwise`. An empty `otherwise` adds no
+/// branch, since a record no branch selects is left unchanged.
+///
+/// # Errors
+///
+/// A predicate refused at `branches/i/when`, and the refusals of
+/// [`compile_branch_steps`] under `branches/i/then` and `otherwise`, in
+/// document order.
+fn compile_case(
+    case: &crate::document::CaseSpec,
+    body_vertex: &str,
+    transforms: &mut HashMap<Name, Vec<FieldTransform>>,
+) -> Result<(), LensDslError> {
+    let mut branches = Vec::with_capacity(case.branches.len() + 1);
+    for (i, branch) in case.branches.iter().enumerate() {
+        let here = at("branches").index(i);
+        let predicate = resolve_expr(&branch.when).map_err(|e| e.within(&here.key("when")))?;
+        let steps = compile_branch_steps(&branch.then, &here.key("then"), body_vertex)?;
+        branches.push(CaseBranch {
+            predicate,
+            transforms: steps,
+        });
+    }
+    if !case.otherwise.is_empty() {
+        let steps = compile_branch_steps(&case.otherwise, &at("otherwise"), body_vertex)?;
+        branches.push(CaseBranch {
+            predicate: panproto_expr::Expr::Lit(panproto_expr::Literal::Bool(true)),
+            transforms: steps,
+        });
+    }
+    transforms
+        .entry(Name::from(body_vertex))
+        .or_default()
+        .push(FieldTransform::Case { branches });
+    Ok(())
+}
+
 /// Compile a `scoped` step: each inner step is compiled at the focus
 /// vertex, and each of its stages becomes one stage whose chain is the
 /// stage's fused chain mapped over the focus (`map_items`), keeping the
@@ -467,6 +552,7 @@ fn compile_theory_step(step: &Step, chains: &mut Vec<ProtolensChain>) -> Result<
         | Step::AddField { .. }
         | Step::ApplyExpr { .. }
         | Step::ComputeField { .. }
+        | Step::Case { .. }
         | Step::HoistField { .. }
         | Step::NestField { .. }
         | Step::Pullback { .. } => {

@@ -89,7 +89,7 @@ fn edited_view_put_domain_errors() -> Vec<(PutDomainError, &'static str)> {
 }
 
 /// The errors of the variants from `DuplicateKey` through
-/// `ViewNotReproduced`, in declaration order, with their serde tags.
+/// `CaseBranchSwitched`, in declaration order, with their serde tags.
 fn declared_constraint_put_domain_errors() -> Vec<(PutDomainError, &'static str)> {
     vec![
         (
@@ -156,6 +156,14 @@ fn declared_constraint_put_domain_errors() -> Vec<(PutDomainError, &'static str)
                 part: "__value__".into(),
             },
             "view_not_reproduced",
+        ),
+        (
+            PutDomainError::CaseBranchSwitched {
+                elem: ViewRef::Node(2),
+                inverted: Some(1),
+                selected: None,
+            },
+            "case_branch_switched",
         ),
     ]
 }
@@ -254,7 +262,7 @@ fn tag_of<T: Serialize>(value: &T) -> String {
 #[test]
 fn put_domain_error_serde_tags_and_order_are_fixed() {
     let errors = every_put_domain_error();
-    assert_eq!(errors.len(), 16);
+    assert_eq!(errors.len(), 17);
     for (index, (error, tag)) in errors.iter().enumerate() {
         assert_eq!(usize::from(error.variant_index()), index, "{tag}");
         assert_eq!(tag_of(error), *tag);

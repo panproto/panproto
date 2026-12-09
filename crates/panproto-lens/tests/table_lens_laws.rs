@@ -3041,3 +3041,110 @@ fn table_inverses_that_read_the_instance_are_evaluated_with_it() {
         expected
     );
 }
+
+/// A table lens over `t(kind: string, rating: int)` whose program at `t` is
+/// one case over `branches`, each adding its shift to `rating`.
+fn case_table(branches: Vec<(Expr, i64)>) -> (Protocol, Lens) {
+    let schema = tables(&[("t", &[("kind", "string"), ("rating", "int")])], &[]);
+    let mut lens = identity(&schema);
+    let shift = |by: i64| FieldTransform::ApplyExpr {
+        key: "rating".into(),
+        expr: Expr::Builtin(
+            BuiltinOp::Add,
+            vec![Expr::Var("rating".into()), Expr::Lit(Literal::Int(by))],
+        ),
+        inverse: Some(Expr::Builtin(
+            BuiltinOp::Sub,
+            vec![Expr::Var("rating".into()), Expr::Lit(Literal::Int(by))],
+        )),
+        coercion_class: CoercionClass::Iso,
+    };
+    lens.compiled.field_transforms.insert(
+        "t".into(),
+        vec![FieldTransform::Case {
+            branches: branches
+                .into_iter()
+                .map(|(predicate, by)| panproto_inst::CaseBranch {
+                    predicate,
+                    transforms: vec![shift(by)],
+                })
+                .collect(),
+        }],
+    );
+    (protocol(), lens)
+}
+
+fn kind_row(kind: &str, rating: i64) -> HashMap<String, Value> {
+    row(&[
+        ("kind", Value::Str(kind.into())),
+        ("rating", Value::Int(rating)),
+    ])
+}
+
+#[test]
+fn a_table_case_puts_a_discriminator_edit_back_through_the_branch_the_view_shows() {
+    let kind_is = |value: &str| {
+        Expr::Builtin(
+            BuiltinOp::Eq,
+            vec![
+                Expr::Var("kind".into()),
+                Expr::Lit(Literal::Str(value.into())),
+            ],
+        )
+    };
+    let (protocol, lens) = case_table(vec![(kind_is("a"), 1), (kind_is("b"), 10)]);
+    assert_eq!(lens.compiled.coercion_class(), CoercionClass::Iso);
+    let source = FInstance::new()
+        .with_rows("t", [(RowId(0), kind_row("a", 1))])
+        .unwrap();
+    let (view, complement) = table_lens::get(&lens, &source, contexts(&protocol)).unwrap();
+    assert_eq!(view.row(RowId(0)).unwrap(), &kind_row("a", 2));
+    assert_eq!(
+        table_lens::put(&lens, &view, &complement, contexts(&protocol)).unwrap(),
+        source
+    );
+    for (kind, shown, restored) in [("b", 12, 2), ("c", 7, 7), ("a", 5, 4)] {
+        let mut edited = view.clone();
+        *edited.row_mut(RowId(0)).unwrap() = kind_row(kind, shown);
+        let put = table_lens::put(&lens, &edited, &complement, contexts(&protocol)).unwrap();
+        assert_eq!(put.row(RowId(0)).unwrap(), &kind_row(kind, restored));
+        let (again, _) = table_lens::get(&lens, &put, contexts(&protocol)).unwrap();
+        assert_eq!(again.row(RowId(0)).unwrap(), &kind_row(kind, shown));
+    }
+}
+
+#[test]
+fn a_table_case_refuses_a_view_whose_pullback_switches_its_branch() {
+    // The predicate reads the rewritten field, so put keeps the branch get
+    // selected and refuses a view whose pullback no longer selects it.
+    let above = Expr::Builtin(
+        BuiltinOp::Gt,
+        vec![Expr::Var("rating".into()), Expr::Lit(Literal::Int(2))],
+    );
+    let (protocol, lens) = case_table(vec![(above, 1)]);
+    assert_eq!(lens.compiled.coercion_class(), CoercionClass::Opaque);
+    let source = FInstance::new()
+        .with_rows("t", [(RowId(0), kind_row("a", 3))])
+        .unwrap();
+    let (view, complement) = table_lens::get(&lens, &source, contexts(&protocol)).unwrap();
+    let mut within = view.clone();
+    *within.row_mut(RowId(0)).unwrap() = kind_row("a", 9);
+    assert_eq!(
+        table_lens::put(&lens, &within, &complement, contexts(&protocol))
+            .unwrap()
+            .row(RowId(0))
+            .unwrap(),
+        &kind_row("a", 8)
+    );
+    let mut switched = view;
+    *switched.row_mut(RowId(0)).unwrap() = kind_row("a", 2);
+    assert!(matches!(
+        table_lens::put(&lens, &switched, &complement, contexts(&protocol)),
+        Err(LensError::PutDomain(error))
+            if *error == PutDomainError::CaseBranchSwitched {
+                elem: ViewRef::Row(RowId(0)),
+                inverted: Some(0),
+                selected: None,
+            }
+    ));
+}
