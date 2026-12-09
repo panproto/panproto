@@ -4,7 +4,7 @@
 //! # The form
 //!
 //! A node-link JSON document is the form
-//! [`to_node_link_json`](panproto_inst::to_node_link_json) gives a graph
+//! [`to_node_link_json`] gives a graph
 //! instance: an object with a `nodes` array and an `edges` array, each
 //! entry an object whose members are the fields of a node or an edge, and
 //! each value written as serde writes a [`Value`](panproto_inst::Value) in
