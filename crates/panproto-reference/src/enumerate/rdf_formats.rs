@@ -440,6 +440,14 @@ pub const JSONLD_CONTEXTS: &[&str] = &[
     r#""@context": {"x": {"@id": "http://e/x", "@container": "@index"}}, "#,
     r#""@context": {"@vocab": "http://e/", "s": {"@id": "http://e/s", "@context": {}}}, "#,
     r#""@context": {"p": {"@id": 5}}, "#,
+    r#""@context": {"@vocab": "http://e/", "p": {"@context": {"@vocab": "http://f/"}}}, "#,
+    r#""@context": {"@vocab": "http://e/", "C": {"@context": {"p": "http://f/p"}}}, "#,
+    r#""@context": {"@vocab": "http://e/", "@protected": true, "p": {"@id": "http://e/p"}}, "#,
+    r#""@context": {"@vocab": "http://e/", "@propagate": false}, "#,
+    r#""@context": {"@propagate": "no"}, "#,
+    r#""@context": {"p": {"@id": "http://e/p", "@context": {"@vocab": 5}}}, "#,
+    r#""@context": {"p": {"@id": "http://e/p", "@protected": 1}}, "#,
+    r#""@context": [{"@vocab": "http://e/", "@type": {"@container": "@set", "@protected": true}}, {"@type": {"@protected": true}}], "#,
 ];
 
 /// The node object bodies of the JSON-LD document scope: each value form,
@@ -483,6 +491,9 @@ pub const JSONLD_BODIES: &[&str] = &[
     r#""p": {"@id": "http://e/a#b#c"}"#,
     r#""p": 1e400"#,
     r#""p": {"@value": "x", "@type": "_:t"}"#,
+    r#""@type": "C", "p": {"p": "x"}"#,
+    r#""p": {"@context": {"p": "http://f/p"}, "p": "x"}"#,
+    r#""p": {"@context": null, "http://e/q": "x"}"#,
 ];
 
 /// The bases the JSON-LD documents are read with.
@@ -520,7 +531,7 @@ pub fn jsonld_documents() -> Vec<(Option<&'static str>, String)> {
     out
 }
 
-/// The count of [`jsonld_documents`]: `2 * (20 * 38 + 9)`.
+/// The count of [`jsonld_documents`]: `2 * (28 * 41 + 9)`.
 #[must_use]
 pub const fn jsonld_documents_count() -> usize {
     JSONLD_BASES.len() * (JSONLD_CONTEXTS.len() * JSONLD_BODIES.len() + JSONLD_EXTRA.len())

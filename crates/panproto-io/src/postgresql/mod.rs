@@ -33,12 +33,13 @@ use panproto_schema::Schema;
 use tree_sitter::{Node, Parser, Tree};
 
 pub use data::{
-    DumpReading, PostgresqlCodec, SqlDataError, WriteRefusal, read_data, read_dump, write_data,
-    write_dump,
+    CellConstant, CellConstants, DumpReading, PostgresqlCodec, PostgresqlComplement, SqlDataError,
+    WriteRefusal, read_data, read_dump, write_data, write_dump, write_preserving,
 };
 pub use directory::{
     Dialect, MANIFEST, MANIFEST_VERSION, Manifest, TableDirectoryError, TableFile,
-    load_table_directory, read_table_directory, store_table_directory, write_table_directory,
+    load_table_directory, load_table_directory_within, read_table_directory,
+    read_table_directory_within, store_table_directory, write_table_directory,
 };
 pub use resolution::{ForeignKeyResolution, resolve_foreign_keys};
 pub use values::ValueRefusal;

@@ -1,0 +1,1 @@
+{"edges":[],"nodes":[{"anchor":"a","annotations":{},"discriminator":null,"extra_fields":{"inf":{"Float":"Infinity"},"nan":{"Float":"NaN"},"neginf":{"Float":"-Infinity"},"negnan":{"Float":"-NaN"},"payload":{"Float":"NaN:0x7ff0000000000001"}},"id":0,"position":null,"shape":{"kind":"plain"},"value":null}]}

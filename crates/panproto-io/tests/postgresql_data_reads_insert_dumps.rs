@@ -1,18 +1,20 @@
 //! `PostgreSQL` data scripts: `INSERT ... VALUES` rows read into a table
 //! instance against the schema the script's DDL declares, each value exact
 //! for its column's type, refused with its byte offset otherwise, and
-//! written back canonically.
+//! written back canonically or through the format-preserving route.
 
 #![cfg(feature = "tree-sitter")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use panproto_inst::value::{DecimalValue, FidelityReason, Temporal};
-use panproto_inst::{FInstance, Value};
+use panproto_inst::{FInstance, RowId, Value};
 use panproto_io::default_registry;
 use panproto_io::postgresql::{
-    SqlDataError, ValueRefusal, read_data, read_dump, write_data, write_dump,
+    PostgresqlCodec, PostgresqlComplement, SqlDataError, ValueRefusal, WriteRefusal, read_data,
+    read_dump, write_data, write_dump, write_preserving,
 };
 use panproto_protocols::database::postgresql::{OtherStatements, SqlDdlError, emit_ddl};
+use panproto_schema::Schema;
 
 const TYPES: &str = "CREATE TABLE t (
     id integer PRIMARY KEY,
@@ -519,4 +521,128 @@ fn the_registry_reads_and_writes_postgresql_tables() {
         .unwrap()
         .schema;
     assert!(registry.parse_table("postgresql", &other, &bytes).is_err());
+}
+
+/// A script read through the preserving route against the schema it
+/// declares.
+fn preserved(script: &str) -> (Schema, FInstance, PostgresqlComplement) {
+    let schema = read_dump(script, OtherStatements::List).unwrap().schema;
+    let (instance, complement) = PostgresqlCodec
+        .parse_table_preserving(&schema, script.as_bytes())
+        .unwrap();
+    (schema, instance, complement)
+}
+
+/// `instance` with cell `column` of row `row` set to `value`.
+fn set(instance: &FInstance, row: u32, column: &str, value: Value) -> FInstance {
+    let mut edited = instance.clone();
+    edited
+        .row_mut(RowId(row))
+        .unwrap()
+        .insert(column.to_owned(), value);
+    edited
+}
+
+const NOTES: &str = "CREATE TABLE n (id integer, note text, data bytea);\n";
+
+#[test]
+fn the_preserving_route_rewrites_only_the_constants_of_edited_cells() {
+    let script = format!(
+        "{NOTES}-- the rows\ninsert into n values (1, 'a',  '\\x00ff'),\n  ( 2 , E'b\\n'\n  'c', NULL);\n"
+    );
+    let (schema, instance, complement) = preserved(&script);
+    assert_eq!(
+        instance.rows("n")[1].1["note"],
+        Value::Str("b\nc".to_owned())
+    );
+    assert_eq!(
+        write_preserving(&schema, &instance, &complement).as_deref(),
+        Ok(script.as_str())
+    );
+    // The continued escape string is one constant, rewritten whole; the
+    // comment, the case of the keywords and the spacing are kept.
+    let edited = set(&instance, 1, "note", Value::Str("z".to_owned()));
+    let edited = set(&edited, 0, "data", Value::Bytes(vec![0xab]));
+    assert_eq!(
+        write_preserving(&schema, &edited, &complement).as_deref(),
+        Ok(format!(
+            "{NOTES}-- the rows\ninsert into n values (1, 'a',  '\\xab'),\n  ( 2 , 'z', NULL);\n"
+        )
+        .as_str())
+    );
+}
+
+#[test]
+fn a_preserving_edit_under_nonstandard_strings_writes_an_escape_string() {
+    let script = format!(
+        "SET standard_conforming_strings = off;\n{NOTES}INSERT INTO n VALUES (1, 'a', NULL);\n"
+    );
+    let (schema, instance, complement) = preserved(&script);
+    let edited = set(&instance, 0, "note", Value::Str("a\\b".to_owned()));
+    let edited = set(&edited, 0, "data", Value::Bytes(vec![1]));
+    let written = write_preserving(&schema, &edited, &complement).unwrap();
+    assert_eq!(
+        written,
+        format!(
+            "SET standard_conforming_strings = off;\n{NOTES}INSERT INTO n VALUES (1, E'a\\\\b', E'\\\\x01');\n"
+        )
+    );
+    assert_eq!(
+        read_dump(&written, OtherStatements::List).unwrap().instance,
+        edited
+    );
+}
+
+#[test]
+fn the_preserving_route_refuses_what_the_script_cannot_carry_in_place() {
+    let script = format!("{NOTES}INSERT INTO n (id, data) VALUES (1, DEFAULT);\n");
+    let (schema, instance, complement) = preserved(&script);
+    // `DEFAULT` is a constant, so its cell is rewritten in place.
+    let written = write_preserving(
+        &schema,
+        &set(&instance, 0, "data", Value::Bytes(vec![2])),
+        &complement,
+    )
+    .unwrap();
+    assert_eq!(
+        written,
+        format!("{NOTES}INSERT INTO n (id, data) VALUES (1, '\\x02');\n")
+    );
+    // `note` is left out, so no constant writes it.
+    assert_eq!(
+        write_preserving(
+            &schema,
+            &set(&instance, 0, "note", Value::Str("q".to_owned())),
+            &complement
+        ),
+        Err(SqlDataError::Unwritable {
+            table: "n".to_owned(),
+            column: Some("note".to_owned()),
+            reason: WriteRefusal::ImplicitCell { row: 0 },
+        })
+    );
+    let mut grown = instance.clone();
+    grown
+        .insert_row("n", RowId(1), instance.rows("n")[0].1.clone())
+        .unwrap();
+    assert!(matches!(
+        write_preserving(&schema, &grown, &complement),
+        Err(SqlDataError::Unwritable {
+            reason: WriteRefusal::StructuralEdit { .. },
+            ..
+        })
+    ));
+    // A value the column's type does not write is refused as the canonical
+    // writer refuses it.
+    assert!(matches!(
+        write_preserving(
+            &schema,
+            &set(&instance, 0, "id", Value::Str("one".to_owned())),
+            &complement
+        ),
+        Err(SqlDataError::Unwritable {
+            reason: WriteRefusal::Value(_),
+            ..
+        })
+    ));
 }

@@ -100,6 +100,8 @@ pub mod rdf;
 
 pub mod edgelist;
 
+pub mod nodelink;
+
 pub mod schema_documents;
 
 #[cfg(feature = "tree-sitter")]
@@ -165,6 +167,7 @@ pub fn default_registry() -> ProtocolRegistry {
     rdf::register_all(&mut registry);
     #[cfg(feature = "tree-sitter")]
     edgelist::register_all(&mut registry);
+    nodelink::register_all(&mut registry);
     web_document::register_all(&mut registry);
     registry
 }
@@ -177,10 +180,10 @@ mod tests {
     fn default_registry_has_expected_protocols() {
         let registry = default_registry();
 
-        // 50 protocols in the default build, plus, under the tree-sitter
-        // feature, the four generic text formats, the PostgreSQL table codec
-        // the N-Triples and Turtle graph codecs and the two edge-list graph
-        // codecs.
+        // 51 protocols in the default build, the node-link JSON graph codec
+        // among them, plus, under the tree-sitter feature, the four generic
+        // text formats, the PostgreSQL table codec, the N-Triples, Turtle and
+        // JSON-LD graph codecs and the two edge-list graph codecs.
         let base: &[&str] = &[
             // API (4)
             "openapi",
@@ -243,6 +246,8 @@ mod tests {
             "vcard_ical",
             "swift_mt",
             "edi_x12",
+            // Node-link JSON (1)
+            "nodelink",
         ];
 
         // The generic text-format codecs are format-preserving, the

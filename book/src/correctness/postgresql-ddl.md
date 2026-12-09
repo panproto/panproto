@@ -64,9 +64,11 @@ Every refusal is a [`SqlDdlError`](https://docs.rs/panproto-protocols/latest/pan
 | An identifier longer than 63 bytes, or containing `.` or `:` | `Unsupported` | PostgreSQL truncates the first; the second would make vertex ids ambiguous |
 | A reference to a table not yet declared | `UnknownTable` | PostgreSQL refuses it too |
 | A referenced column set with no primary or unique key | `NoMatchingKey` | PostgreSQL refuses it too |
+| A key part of type `json`, or of a domain over it | `NoKeyEquality`, naming the table, column and type | PostgreSQL refuses it too: `json` has no B-tree operator class |
+| A foreign-key column whose type PostgreSQL cannot compare with the referenced key column's ([L-postgresql-ddl-4](#L-postgresql-ddl-4)) | `IncomparableTypes`, naming both columns and types | PostgreSQL refuses it too |
 | A second primary key, column, table, type or constraint name | `Duplicate` | PostgreSQL refuses it too |
 
-The reader does not check that the columns of a foreign key have types PostgreSQL can compare with the referenced ones, which PostgreSQL refuses.
+A foreign key's columns must have types PostgreSQL compares with the referenced key's: an integer references any integer, `numeric`, `real` or `double precision`; `numeric` references `numeric` and the floats; the floats reference each other; `text`, `character varying` and `character` reference one another; `date` and both `timestamp` types reference one another; an enum references only its own type, and every other type only itself. A domain is its base type. An array references an array of the same element type, whatever its length, precision, scale or dimensions, a domain element being a type of its own. [L-postgresql-ddl-4](#L-postgresql-ddl-4) states the rule.
 
 ## Canonical output
 
@@ -192,3 +194,34 @@ $C$ is the canonical output defined above, restricted to the model: each table b
 - Reference test: `the_script_scope_has_its_closed_form_count; command: cargo nextest run -p panproto-reference --test postgresql_ddl --no-tests=fail -E 'test(=the_script_scope_has_its_closed_form_count)'`
 - File: `crates/panproto-protocols/src/database/postgresql/mod.rs`
 - File: `crates/panproto-reference/src/pages/postgresql_ddl.rs`
+
+## Foreign keys compare their column types as PostgreSQL compares them {#L-postgresql-ddl-4}
+
+### Statement
+
+For column types $f$ and $t$ of the scope `KEY_TYPES`, write $S(f, t)$ for the script that declares the enum types `e1` and `e2` and the domain `d_int` over `integer`, then `CREATE TABLE p (k t PRIMARY KEY)` and `CREATE TABLE f (k f REFERENCES p)`, and $F(f, t)$ for `foreign_key_types(f, t)`. The PostgreSQL route reads $S(f, t)$ when $F(f, t)$ is `Implemented`, refuses it with `NoKeyEquality` naming `p.k` when $F(f, t)$ is `KeyRefused`, and refuses it with `IncomparableTypes` naming `f.k` and `p.k`, at the offset of the `REFERENCES` clause, when $F(f, t)$ is `Incomparable`. On each of the 900 pairs, $F(f, t)$ is also what PostgreSQL 17.9 does with $S(f, t)$.
+
+### Outside the domain
+
+Types the reader refuses on their own (the `Unsupported` types of the table above) never reach a key. A composite foreign key checks each pair of columns by the same rule, which the fixed tests exercise on the conformance corpora; the scope has one column per key.
+
+### Definitions used
+
+$F$ follows `ATAddForeignKeyConstraint` of PostgreSQL 17 over the system catalogs. The key's type needs a default B-tree operator class (`pg_opclass`); `json` has none, so its key is refused. The foreign key takes the equality operator of the class's operator family between the key's type and the referencing type (`pg_amop`); failing that, it coerces the referencing type implicitly (`pg_cast`, context `i`) to the class's input type and takes the family's equality there. The families are `integer_ops` over the three integer widths, `float_ops` over `real` and `double precision`, `datetime_ops` over `date` and both timestamps, `text_ops` (whose class takes `text`, and `character varying` by a binary-coercible cast), and one family for each other type. A polymorphic class, `enum_ops` on `anyenum` or `array_ops` on `anyarray`, admits only the key's own type, since both sides of its operator resolve to one type. A domain is its base type, and an array of a domain is the domain's own array type.
+
+### Proof
+
+1. A key part of type `json` is refused by both: $F$ finds no operator class, and the reader refuses a key part whose type, after its domain, is `json` with no array dimensions.
+2. For scalar types, the reader admits a pair exactly when it falls in one of the classes listed in the section above. Each class is the set of pairs $F$ implements: the integer family holds all widths; an implicit cast widens an integer to `numeric`, `real` and `double precision`, and `numeric` to the floats, and no implicit cast narrows; the character types cast to one another implicitly onto the input type of each class; `datetime_ops` holds `date` and both timestamps; and each remaining type has a family of its own with no implicit cast into another's input type. A domain contributes its base type to both.
+3. For arrays, both sides use `array_ops`, so $F$ implements a pair exactly when the two array types are one `pg_type`, which holds when the element types agree up to their type modifiers, a domain element naming its own array type. The reader compares the element's declared type name and its built-in type with lengths, precisions and scales erased, which is the same condition; an array and a scalar never compare on either side.
+4. The differential checks the reader's outcome, the refusal's names and its offset against $F$ on all 900 pairs, and $F$ against the outcome measured on a PostgreSQL 17.9 server for each pair.
+
+### Executable counterpart
+
+- Law ID: `postgresql-ddl.foreign-key-types`
+- Reference: `panproto_reference::pages::postgresql_ddl::foreign_key_types`
+- Exhaustive differential test: `foreign_key_types_match_the_reference_and_postgresql; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_postgresql_ddl --no-tests=fail -E 'test(=foreign_key_types_match_the_reference_and_postgresql)'`
+- Reference test: `foreign_key_types_follow_the_casts_and_operator_families; command: cargo nextest run -p panproto-reference --test postgresql_ddl --no-tests=fail -E 'test(=foreign_key_types_follow_the_casts_and_operator_families)'`
+- File: `crates/panproto-protocols/src/database/postgresql/catalog.rs`
+- File: `crates/panproto-reference/src/pages/postgresql_ddl.rs`
+- File: `crates/panproto-io/tests/fixtures/postgresql-foreign-key-types/measure.py`

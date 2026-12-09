@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::error::SqlDdlError;
+use super::error::{SqlDdlError, TypeMismatch};
 use super::quote::quote_identifier;
 use super::statements::{
     AlterAction, BaseType, ColumnConstraintKind, ColumnDef, DomainConstraints,
@@ -696,6 +696,7 @@ impl Catalog {
         let table_name = self.tables[index].name.clone();
         for key in pending.keys {
             let columns = self.resolve_columns(index, &key.columns)?;
+            self.check_key_equality(index, &key.columns)?;
             let mut taken: BTreeSet<String> = self.relations.clone();
             taken.extend(self.tables.iter().map(|t| t.name.clone()));
             let name = match key.name {
@@ -752,6 +753,26 @@ impl Catalog {
         Ok(())
     }
 
+    /// Refuse a key part whose type has no B-tree equality: `json`, or a
+    /// domain over it, which `PostgreSQL` cannot index.
+    fn check_key_equality(&self, index: usize, columns: &[Name]) -> Result<(), SqlDdlError> {
+        let table = &self.tables[index];
+        for name in columns {
+            if let Some(column) = table.column(&name.text)
+                && column.ty.dims == 0
+                && column.ty.scalar == Scalar::Json
+            {
+                return Err(SqlDdlError::NoKeyEquality {
+                    offset: name.offset,
+                    table: table.name.clone(),
+                    column: column.name.clone(),
+                    ty: type_text(&column.ty),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_foreign_key(
         &self,
         index: usize,
@@ -803,6 +824,14 @@ impl Catalog {
         if target_columns.len() != columns.len() {
             return Err(no_key(target_columns));
         }
+        for ((column, written), target_column) in
+            columns.iter().zip(&fk.columns).zip(&target_columns)
+        {
+            check_comparable(
+                (&self.tables[index], column, written.offset),
+                (target_table, &target.text, target_column),
+            )?;
+        }
         // Pair the columns as written, then order the pairs by the key.
         let pairs: Vec<(&String, &String)> = columns.iter().zip(&target_columns).collect();
         let ordered: Vec<String> = key
@@ -843,6 +872,118 @@ impl Catalog {
             on_update,
         })
     }
+}
+
+/// Refuse a foreign-key column (its table, name and offset) whose type
+/// `PostgreSQL` cannot compare with the referenced key column's (its table,
+/// the table's written name, and the column's name).
+fn check_comparable(
+    (table, column, offset): (&Table, &str, usize),
+    (target_table, target_name, target_column): (&Table, &str, &str),
+) -> Result<(), SqlDdlError> {
+    let ty = table.column(column).map(|c| &c.ty);
+    let target_ty = target_table.column(target_column).map(|c| &c.ty);
+    match (ty, target_ty) {
+        (Some(ty), Some(target_ty)) if !comparable(ty, target_ty) => {
+            Err(SqlDdlError::IncomparableTypes {
+                offset,
+                mismatch: Box::new(TypeMismatch {
+                    column: column.to_owned(),
+                    ty: type_text(ty),
+                    target_table: target_name.to_owned(),
+                    target_column: target_column.to_owned(),
+                    target_ty: type_text(target_ty),
+                }),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether `PostgreSQL` 17 implements a foreign key from a column of type
+/// `from` to a key column of type `to`.
+///
+/// `PostgreSQL` looks for the equality operator of the key's B-tree
+/// operator family between the two types, or else for an implicit cast
+/// from `from` to the key's type (`ATAddForeignKeyConstraint`). For the
+/// types the reader carries that admits: any integer to an integer; an
+/// integer or `numeric` to `numeric`; an integer, `numeric`, `real` or
+/// `double precision` to `real` or `double precision`; `text`,
+/// `character varying` and `character` among themselves; `date` and both
+/// `timestamp` types among themselves; an enum to the same enum; and each
+/// other type to itself. A domain is its base type. An array references
+/// an array of the same element type, a domain element being its own
+/// type and a length, precision or scale not counting; an array and a
+/// scalar never compare.
+fn comparable(from: &ColumnType, to: &ColumnType) -> bool {
+    if from.dims > 0 || to.dims > 0 {
+        return from.dims > 0 && to.dims > 0 && element_identity(from) == element_identity(to);
+    }
+    match (&to.scalar, &from.scalar) {
+        (Scalar::Int(_), Scalar::Int(_))
+        | (Scalar::Numeric(_), Scalar::Int(_) | Scalar::Numeric(_))
+        | (
+            Scalar::Real | Scalar::Double,
+            Scalar::Int(_) | Scalar::Numeric(_) | Scalar::Real | Scalar::Double,
+        )
+        | (
+            Scalar::Text | Scalar::Varchar(_) | Scalar::Character(_),
+            Scalar::Text | Scalar::Varchar(_) | Scalar::Character(_),
+        )
+        | (Scalar::Date | Scalar::Timestamp(_), Scalar::Date | Scalar::Timestamp(_))
+        | (Scalar::Boolean, Scalar::Boolean)
+        | (Scalar::Bytea, Scalar::Bytea)
+        | (Scalar::Time, Scalar::Time)
+        | (Scalar::Uuid, Scalar::Uuid)
+        | (Scalar::Json, Scalar::Json)
+        | (Scalar::Jsonb, Scalar::Jsonb) => true,
+        (Scalar::Enum(_), Scalar::Enum(_)) => from.user == to.user,
+        _ => false,
+    }
+}
+
+/// An array's element type up to its length, precision and scale: the
+/// declared type it names, or its built-in type.
+fn element_identity(ty: &ColumnType) -> (Option<&str>, Scalar) {
+    let scalar = match &ty.scalar {
+        Scalar::Numeric(_) => Scalar::Numeric(None),
+        Scalar::Varchar(_) => Scalar::Varchar(None),
+        Scalar::Character(_) => Scalar::Character(0),
+        other => other.clone(),
+    };
+    (ty.user.as_deref(), scalar)
+}
+
+/// A column type as `PostgreSQL` names it: the declared type it names, or
+/// its built-in type, with `[]` per array dimension.
+fn type_text(ty: &ColumnType) -> String {
+    let element = match (&ty.user, &ty.scalar) {
+        (Some(name), _) => name.clone(),
+        (None, scalar) => match scalar {
+            Scalar::Int(16) => "smallint".to_owned(),
+            Scalar::Int(32) => "integer".to_owned(),
+            Scalar::Int(_) => "bigint".to_owned(),
+            Scalar::Numeric(None) => "numeric".to_owned(),
+            Scalar::Numeric(Some((precision, scale))) => format!("numeric({precision},{scale})"),
+            Scalar::Real => "real".to_owned(),
+            Scalar::Double => "double precision".to_owned(),
+            Scalar::Text => "text".to_owned(),
+            Scalar::Varchar(None) => "character varying".to_owned(),
+            Scalar::Varchar(Some(length)) => format!("character varying({length})"),
+            Scalar::Character(length) => format!("character({length})"),
+            Scalar::Boolean => "boolean".to_owned(),
+            Scalar::Bytea => "bytea".to_owned(),
+            Scalar::Date => "date".to_owned(),
+            Scalar::Time => "time without time zone".to_owned(),
+            Scalar::Timestamp(false) => "timestamp without time zone".to_owned(),
+            Scalar::Timestamp(true) => "timestamp with time zone".to_owned(),
+            Scalar::Uuid => "uuid".to_owned(),
+            Scalar::Json => "json".to_owned(),
+            Scalar::Jsonb => "jsonb".to_owned(),
+            Scalar::Enum(_) => "an enum".to_owned(),
+        },
+    };
+    format!("{element}{}", "[]".repeat(ty.dims))
 }
 
 /// The column a serial pseudo-type declares (Sec 8.1.4): an integer of

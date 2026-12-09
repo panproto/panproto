@@ -1,0 +1,1 @@
+{"edges":[{"tgt":0,"edge":{"kind":"item","tgt":"a","src":"a"},"src":0,"id":7},{"edge":{"name":"x","tgt":"b","kind":"prop","src":"a"},"id":3,"tgt":1,"src":0}],"nodes":[{"extra_fields":{},"anchor":"b","id":1},{"anchor":"a","id":0,"extra_fields":{}}]}

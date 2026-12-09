@@ -68,6 +68,7 @@ const DECLARED: &[(&str, InstanceShapeKind, InstanceShapeKind)] = &[
     ("naf", Tree, Graph),
     ("neo4j", Tree, Graph),
     ("nif", Tree, Graph),
+    ("nodelink", Graph, Graph),
     ("ntriples", Graph, Graph),
     ("odf", Tree, Graph),
     ("openapi", Tree, Tree),
@@ -88,7 +89,7 @@ const DECLARED: &[(&str, InstanceShapeKind, InstanceShapeKind)] = &[
     ("uima", Tree, Graph),
     ("vcard-ical", Tree, Tree),
     ("web-annotation", Tree, Graph),
-    ("yaml", Tree, Graph),
+    ("yaml", Tree, Tree),
 ];
 
 /// Protocols whose shape row is not yet declared. Each is checked to have

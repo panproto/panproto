@@ -81,18 +81,16 @@ The Turtle route is run against the W3C RDF 1.1 Turtle test suite, vendored besi
 
 The tree-sitter grammar alone reads 213 of the 219 positive and evaluation tests and rejects 77 of the 94 negative ones; the walker refuses the 17 it over-accepts: three IRIs whose escapes name an excluded character, two undefined prefixes, a TriG graph block, an N3 `is ... of` path and ten numeric escapes naming a surrogate.
 
-The JSON-LD route is run against the `toRdf` tests of the W3C JSON-LD 1.1 API test suite, vendored under `json-ld-api` with its licence and upstream commit: the manifest, every file of `tests/toRdf` and the one input of `tests/expand` the manifest names (`conformance_jsonld_api.rs`). An entry whose options ask for JSON-LD 1.0 processing, generalized RDF, an `rdfDirection` form or an `expandContext` is not run and counts as a limit of that class. Every other entry is read with the base its options give, or the manifest's `baseIri` followed by the input's path. A positive evaluation test passes when the route reads the input, the triples are isomorphic (by the exact check of the Turtle corpus) to those the N-Triples route reads from the expected N-Quads, the format-preserving route reads the same graph and writes the unedited graph back as the input's bytes, and canonical JSON-LD reads back as the same triples; a negative test passes when the route refuses the input with the API error code the manifest expects; a positive syntax test passes when the route reads the input. The route passes 213 of the 467 entries: 149 of the 345 positive evaluation tests, 48 of the 106 negative tests and all 16 positive syntax tests. Every other entry is a declared limit in `json-ld-api-limits.txt`, and the test fails if the list and the failing entries differ in either direction.
+The JSON-LD route is run against the `toRdf` tests of the W3C JSON-LD 1.1 API test suite, vendored under `json-ld-api` with its licence and upstream commit: the manifest, every file of `tests/toRdf` and the one input of `tests/expand` the manifest names (`conformance_jsonld_api.rs`). An entry whose options ask for JSON-LD 1.0 processing, generalized RDF, an `rdfDirection` form or an `expandContext` is not run and counts as a limit of that class. Every other entry is read with the base its options give, or the manifest's `baseIri` followed by the input's path. A positive evaluation test passes when the route reads the input, the triples are isomorphic (by the exact check of the Turtle corpus) to those the N-Triples route reads from the expected N-Quads, the format-preserving route reads the same graph and writes the unedited graph back as the input's bytes, and canonical JSON-LD reads back as the same triples; a negative test passes when the route refuses the input with the API error code the manifest expects; a positive syntax test passes when the route reads the input. The route passes 274 of the 467 entries: 191 of the 345 positive evaluation tests, 67 of the 106 negative tests and all 16 positive syntax tests. Every other entry is a declared limit in `json-ld-api-limits.txt`, and the test fails if the list and the failing entries differ in either direction.
 
 | Limit | Entries | What the reader does |
 |---|---|---|
-| `unsupported-scoped-context` | 35 | Refuses a term definition's `@context` with `Unsupported` |
-| `unsupported-@protected` | 34 | Refuses `@protected` with `Unsupported` |
-| `unsupported-@container-@graph`, `-@index`, `-@type`, `-@language`, `-@id` | 30, 12, 10, 7, 4 | Refuses the container mapping with `Unsupported` |
+| `unsupported-@container-@graph`, `-@index`, `-@type`, `-@language`, `-@id` | 34, 12, 10, 7, 4 | Refuses the container mapping with `Unsupported` |
 | `unsupported-@json` | 23 | Refuses a JSON literal with `Unsupported` |
 | `json-ld-1.0` | 19 | Not run: the entry asks for JSON-LD 1.0 processing |
-| `unsupported-@nest`, `-@import`, `-@included`, `-@direction`, `-@index`, `-@propagate` | 13, 9, 8, 7, 3, 2 | Refuses the keyword with `Unsupported` |
+| `unsupported-@nest`, `-@import`, `-@included`, `-@direction`, `-@index` | 16, 11, 8, 7, 3 | Refuses the keyword with `Unsupported` |
 | `named-graph` | 12 | Refuses a named graph with `NamedGraph` |
-| `unsupported-remote-context` | 6 | Refuses a remote context with `Unsupported` |
+| `unsupported-remote-context` | 7 | Refuses a remote context with `Unsupported` |
 | `refused-iri-character`, `refused-relative-iri`, `refused-malformed-iri` | 5, 2, 2 | Refuses the IRI the standard drops |
 | `rdf-direction-option`, `expand-context-option` | 4, 1 | Not run: the entry asks for an option the reader does not offer |
 | `refused-free-floating` | 3 | Refuses the free-floating value the standard drops |
@@ -110,7 +108,7 @@ The Turtle reader parses the document with the same bundled tree-sitter Turtle g
 | Construct | Reading |
 |---|---|
 | `@prefix` and `PREFIX` | The prefix maps to its IRI, resolved against the base in force, from this point on; a later directive for the same prefix replaces it |
-| IRI reference `<...>` | Its escapes decoded; when it is relative, resolved against the base in force by [`resolve_iri`](https://docs.rs/panproto-io/latest/panproto_io/rdf/turtle/fn.resolve_iri.html) |
+| IRI reference `<...>` | Its escapes decoded; when it is relative, resolved against the base in force by [`resolve_uri_reference`](https://docs.rs/panproto-io/latest/panproto_io/resolution/fn.resolve_uri_reference.html) |
 | Prefixed name | The prefix's IRI followed by the local name, each `\` escape of `PN_LOCAL_ESC` replaced by its character and each `%` escape kept as written |
 | `a` | `rdf:type` |
 | `;` and `,` | One triple per predicate and object, with the subject (and the predicate) repeated |
@@ -156,12 +154,14 @@ The route refuses, with an `RdfWriteError` naming the node, every edit it cannot
 
 The JSON-LD reader parses the document with the bundled tree-sitter JSON grammar, the grammar the JSON text route reads with, and builds the JSON value from the tree: each string token is decoded as RFC 8259 decodes it, each number token is checked against the RFC 8259 number grammar, and a comment (which the grammar admits), white space other than space, tab, line feed and carriage return, more than one top-level value and nesting deeper than 128 arrays and objects are refused. It then runs the Expansion algorithm (API Sec 5.1, with Context Processing, Create Term Definition, IRI Expansion and Value Expansion of Sec 4.1, 4.2, 5.2 and 5.3) and reads the triples of the expanded default graph as Deserialize JSON-LD to RDF (Sec 8.1 to 8.3) does. The processing mode is pinned to `json-ld-1.1`; a context's `@version` must be `1.1`.
 
-Contexts are inline. A codec made with [`JsonLdCodec::new`](https://docs.rs/panproto-io/latest/panproto_io/rdf/jsonld/struct.JsonLdCodec.html#method.new) reads with no base IRI, and one made with `with_base` reads with the base it is given, which is the API's `documentUrl`. An `@base` entry changes the base for the rest of its context's scope, and `null` in a context resets the active context to the initial one. The reader performs no network access: a context given as a string (a remote context) is refused.
+Contexts are inline. A codec made with [`JsonLdCodec::new`](https://docs.rs/panproto-io/latest/panproto_io/rdf/jsonld/struct.JsonLdCodec.html#method.new) reads with no base IRI, and one made with `with_base` reads with the base it is given, which is the API's `documentUrl`. An `@base` entry changes the base for the rest of its context's scope, and `null` in a context resets the active context to the initial one, unless a protected term is defined, which only a property-scoped context may clear (`invalid context nullification`). The reader performs no network access: a context given as a string (a remote context) is refused.
 
 | Feature | Reading |
 |---|---|
-| Context entries | `@base`, `@vocab` (expanded against the vocabulary mapping before it, then the base), `@language`, `@version` |
-| Term definitions | A string, `null`, or a map with `@id`, `@reverse`, `@type` (an IRI, `@id`, `@vocab` or `@none`), `@container` (`@list` or `@set`), `@language` and `@prefix`; compact IRIs, prefixes and keyword aliases; the `@type` term with `@container: @set` |
+| Context entries | `@base`, `@vocab` (expanded against the vocabulary mapping before it, then the base), `@language`, `@version`, `@propagate` (a context that does not propagate applies to the node object it is in and reverts on entering a nested one) and `@protected` (the default protection of the context's terms) |
+| Term definitions | A string, `null`, or a map with `@id`, `@reverse`, `@type` (an IRI, `@id`, `@vocab` or `@none`), `@container` (`@list` or `@set`), `@context`, `@language`, `@prefix` and `@protected`; compact IRIs, prefixes and keyword aliases; the `@type` term with `@container: @set` and `@protected` |
+| Scoped contexts | A term's `@context` is processed when the term is defined, any error reported as `invalid scoped context`. It applies, overriding protected terms, to the values of the term used as a property (property-scoped), and, without propagating, to a node object that has the term as a type, in lexicographic order of the types (type-scoped); a node object's `@type` values expand in the context before its type-scoped contexts |
+| Protected terms | A protected definition may be redefined only as itself, apart from the flag (`protected term redefinition`), except by a property-scoped context |
 | Node objects | `@id`, `@type`, properties, `@reverse`, and `@graph` on a top-level object that holds nothing else |
 | Values | Strings, numbers and booleans; value objects with `@value`, `@type` and `@language`; `@list` (lists of lists included) and `@set` |
 | Blank node identifiers | `_:` and a label: an N-Triples blank node label is kept, and any other identifier gets a fresh label |
@@ -177,7 +177,7 @@ Every refusal is a [`ParseInstanceError::Rdf`](https://docs.rs/panproto-io/lates
 | Input | Refusal |
 |---|---|
 | A document the API rejects | `Error`, with the API's error code (`invalid IRI mapping`, `cyclic IRI mapping`, `invalid value object` and the other codes of Sec 9.4.2 the subset can meet) |
-| A remote context, `@import`, `@protected`, `@propagate`, `@direction`, `@nest`, `@included`, `@index`, `@json`, a scoped context, a container other than `@list` and `@set`, any other keyword in a node object, `@language` in a node object | `Unsupported`, naming the feature |
+| A remote context, `@import`, `@direction`, `@nest`, `@included`, `@index`, `@json`, a container other than `@list` and `@set`, any other keyword in a node object, `@language` in a node object | `Unsupported`, naming the feature |
 | An object repeating a key | `DuplicateKey`: JSON leaves its meaning open |
 | A scalar, value object or list at the top level or in the top-level `@graph` | `FreeFloating`: the standard drops it |
 | A graph object other than the top-level `@graph` | `NamedGraph`: the RDF graph encoding holds one graph |
@@ -187,7 +187,7 @@ Every refusal is a [`ParseInstanceError::Rdf`](https://docs.rs/panproto-io/lates
 | A language tag that is not an RDF `LANGTAG` | `InvalidLanguageTag`: the standard drops the literal |
 | A number whose nearest binary64 value is infinite | `NumberOutOfRange` |
 
-Refusals come in processing order: the JSON faults; then the first repeated key in document order; then the expansion's refusals in the order the algorithm meets them (a map's `@context` before its other entries, a `@type` value of `@json` before the entries, the entries in document order); then the refusals of the triples in the walk's order.
+Refusals come in processing order: the JSON faults; then the first repeated key in document order; then the expansion's refusals in the order the algorithm meets them (a map's property-scoped context, then its `@context`, then its type-scoped contexts before its other entries, a `@type` value of `@json` before the entries, the entries in document order); then the refusals of the triples in the walk's order.
 
 ## Canonical JSON-LD
 
@@ -347,7 +347,7 @@ $T$ tokenizes by longest match, as Sec 6.5 of RDF 1.1 Turtle requires, reads `@p
 
 ### Statement
 
-For an absolute IRI $b$ and a reference $r$ of the bounded scope, write $R(b, r)$ for `resolve(b, r)`. The production resolution `rdf::turtle::resolve_iri(b, r)` equals $R(b, r)$.
+For an absolute IRI $b$ and a reference $r$ of the bounded scope, write $R(b, r)$ for `resolve(b, r)`. The production resolution `resolution::resolve_uri_reference(b, r)`, which the Turtle and JSON-LD readers and the resolution providers share, equals $R(b, r)$.
 
 ### Outside the domain
 
@@ -372,7 +372,7 @@ $R$ transcribes RFC 3986: the split of Appendix B, keeping a scheme only when it
 - Exhaustive differential test: `iri_resolution_matches_the_reference_on_every_bounded_pair; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_turtle --no-tests=fail -E 'test(=iri_resolution_matches_the_reference_on_every_bounded_pair)'`
 - Property differential test: `randomized_references_resolve_as_the_reference; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_turtle --no-tests=fail -E 'test(=randomized_references_resolve_as_the_reference)'`
 - Reference test: `resolution_follows_the_examples_of_rfc_3986; command: cargo nextest run -p panproto-reference --test rdf_formats_turtle --no-tests=fail -E 'test(=resolution_follows_the_examples_of_rfc_3986)'`
-- File: `crates/panproto-io/src/rdf/turtle.rs`
+- File: `crates/panproto-io/src/resolution/uri.rs`
 - File: `crates/panproto-reference/src/pages/rdf_formats/turtle.rs`
 
 ## The Turtle writer prints canonical Turtle {#L-rdf-formats-6}
@@ -452,20 +452,20 @@ Documents outside the scope are read by the same reader, and the conformance cor
 
 ### Definitions used
 
-$J$ reads $d$ with the reference's own RFC 8259 reader, refuses the first repeated key in document order, and then transcribes the algorithms of the API over the JSON value: Context Processing and Create Term Definition (Sec 4.1, 4.2) with the `defined` map and its cycle check, IRI Expansion (Sec 5.2) with the resolution of [L-rdf-formats-5](#L-rdf-formats-5), Expansion and Value Expansion (Sec 5.1, 5.3) in document order of keys, and the reading of triples of Sec 8.1 to 8.3 over the expanded default graph, with the numbers of [L-rdf-formats-9](#L-rdf-formats-9). It applies the subset and refusals of the section above, names each refusal by its kind and the pointer of the value at fault, and allocates fresh labels and orders triples as that section states. The scope is 1,538 documents: for each of two bases (none and `http://b/d/f`), each of 20 `@context` spellings (none, each feature of the subset and several refused ones, a cycle and an invalid term) followed by each of 38 node object bodies (each value form, keyword and refusal), and 9 whole documents (scalars, arrays, empty objects, free-floating values, a nested graph object, invalid JSON). 628 of them read.
+$J$ reads $d$ with the reference's own RFC 8259 reader, refuses the first repeated key in document order, and then transcribes the algorithms of the API over the JSON value: Context Processing and Create Term Definition (Sec 4.1, 4.2) with the `defined` map and its cycle check, protected terms, `@propagate` and the validation of scoped contexts, IRI Expansion (Sec 5.2) with the resolution of [L-rdf-formats-5](#L-rdf-formats-5), Expansion and Value Expansion (Sec 5.1, 5.3) in document order of keys with the reverting of non-propagated contexts and the property-scoped and type-scoped contexts of steps 7 to 11, and the reading of triples of Sec 8.1 to 8.3 over the expanded default graph, with the numbers of [L-rdf-formats-9](#L-rdf-formats-9). It applies the subset and refusals of the section above, names each refusal by its kind and the pointer of the value at fault, and allocates fresh labels and orders triples as that section states. The scope is 2,314 documents: for each of two bases (none and `http://b/d/f`), each of 28 `@context` spellings (none, each feature of the subset and several refused ones, a cycle and an invalid term, property-scoped and type-scoped contexts, a context that does not propagate, protected terms and protected `@type`, and the errors `invalid scoped context`, `invalid @propagate value`, `invalid @protected value` and `protected term redefinition`) followed by each of 41 node object bodies (each value form, keyword and refusal, a typed node over a nested one, and a nested node redefining a term or clearing the context), and 9 whole documents (scalars, arrays, empty objects, free-floating values, a nested graph object, invalid JSON). 1,013 of them read.
 
 ### Proof
 
 1. The JSON value production builds from the tree-sitter tree equals the value the reference reads: the JSON grammar's rules for objects, arrays, strings, numbers and literals are those of RFC 8259 apart from the comments and white space production refuses first; each string token is decoded by an RFC 8259 decoder and each number token checked against the RFC 8259 grammar; members keep their source order, as the reference keeps them. Both refuse the first repeated key in document order, since production checks each key before building its value.
-2. Production follows the same steps of the same algorithms on that value: the context entries in the order of Sec 4.1, each term definition's entries in the order of Sec 4.2 (`@protected`, `@type`, `@reverse` or `@id`, then `@container`, `@index`, `@context`, `@language`, `@direction`, `@nest`, `@prefix`, and unknown entries last), and each map's `@context`, then its `@json` check, then its entries in document order. Each step tests the same conditions, so both meet the same first refusal at the same value, and its pointer, which both build by RFC 6901 from the path to that value, agrees.
+2. Production follows the same steps of the same algorithms on that value: the context entries in the order of Sec 4.1, each term definition's entries in the order of Sec 4.2 (`@protected`, `@type`, `@reverse` or `@id`, then `@container`, `@index`, `@context`, `@language`, `@direction`, `@nest`, `@prefix`, and unknown entries last), and each map's reverting of a non-propagated context, its property-scoped context, its `@context`, its type-scoped contexts, then its `@json` check, then its entries in document order. Each step tests the same conditions, so both meet the same first refusal at the same value, and its pointer, which both build by RFC 6901 from the path to that value, agrees.
 3. On a document both read, the expanded items agree item for item, since each step produces the same node, value and list objects; both walk them in the same order, allocate fresh labels by the same counter skipping the same kept labels, and convert numbers by [L-rdf-formats-9](#L-rdf-formats-9), so the lists of triples agree element for element.
-4. The exhaustive differential checks the agreement on all 1,538 documents, and the property differential on objects of one to three bodies under each context and base, nested as a property value or not.
+4. The exhaustive differential checks the agreement on all 2,314 documents, and the property differential on objects of one to three bodies under each context and base, nested as a property value or not.
 
 ### Executable counterpart
 
 - Law ID: `rdf-formats.jsonld-reading`
 - Reference: `panproto_reference::pages::rdf_formats::jsonld::read_document`
-- Enumerator: `panproto_reference::enumerate::rdf_formats::jsonld_documents; bound: documents=1538`
+- Enumerator: `panproto_reference::enumerate::rdf_formats::jsonld_documents; bound: documents=2314`
 - Exhaustive differential test: `jsonld_documents_read_as_the_reference_on_every_bounded_document; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_jsonld --no-tests=fail -E 'test(=jsonld_documents_read_as_the_reference_on_every_bounded_document)'`
 - Property differential test: `randomized_jsonld_documents_read_as_the_reference; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_jsonld --no-tests=fail -E 'test(=randomized_jsonld_documents_read_as_the_reference)'`
 - Reference test: `jsonld_reads_contexts_values_lists_and_reverse_properties; command: cargo nextest run -p panproto-reference --test rdf_formats_jsonld --no-tests=fail -E 'test(=jsonld_reads_contexts_values_lists_and_reverse_properties)'`
@@ -551,7 +551,7 @@ Structural edits are refused with `StructuralEdit` before any other check; the s
 
 ### Definitions used
 
-The scope is the 320 documents of the reading scope that read with the base `http://b/d/f`; each of their term nodes is set to each of two values for its anchor (`http://e/new` and `http://e/a#b#c` for an IRI, `z` and `b0` for a blank node, `y` and `7` for a literal, `fr` and `en-GB` for a tag), 2,040 edits, of which 900 are written.
+The scope is the 517 documents of the reading scope that read with the base `http://b/d/f`; each of their term nodes is set to each of two values for its anchor (`http://e/new` and `http://e/a#b#c` for an IRI, `z` and `b0` for a blank node, `y` and `7` for a literal, `fr` and `en-GB` for a tag), 3,906 edits, of which 1,713 are written.
 
 ### Proof
 
@@ -564,7 +564,7 @@ The scope is the 320 documents of the reading scope that read with the base `htt
 
 - Law ID: `rdf-formats.jsonld-preservation`
 - Reference: `panproto_reference::pages::rdf_formats::jsonld::read_document`
-- Enumerator: `panproto_reference::enumerate::rdf_formats::jsonld_documents; bound: documents=320`
+- Enumerator: `panproto_reference::enumerate::rdf_formats::jsonld_documents; bound: documents=517`
 - Exhaustive differential test: `preserving_edits_read_back_under_the_reference_on_every_bounded_document; command: cargo nextest run -p panproto-io --features tree-sitter --test reference_jsonld --no-tests=fail -E 'test(=preserving_edits_read_back_under_the_reference_on_every_bounded_document)'`
 - Reference test: `the_jsonld_scopes_have_their_closed_form_counts; command: cargo nextest run -p panproto-reference --test rdf_formats_jsonld --no-tests=fail -E 'test(=the_jsonld_scopes_have_their_closed_form_counts)'`
 - File: `crates/panproto-io/src/rdf/jsonld/reader.rs`

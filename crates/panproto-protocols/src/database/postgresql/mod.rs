@@ -35,7 +35,7 @@ use panproto_schema::{
     SqlPad,
 };
 
-pub use error::SqlDdlError;
+pub use error::{SqlDdlError, TypeMismatch};
 pub use quote::quote_identifier;
 pub use statements::{
     AlterAction, BaseType, ColumnConstraint, ColumnConstraintKind, ColumnDef, DomainConstraints,

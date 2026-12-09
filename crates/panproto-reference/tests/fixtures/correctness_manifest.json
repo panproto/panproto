@@ -1116,6 +1116,15 @@
               "test": "bounded_canonical_scalar_parsing_matches_reference"
             },
             {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_scalar_and_cst_parsing_matches_reference",
+              "features": [
+                "tree-sitter"
+              ]
+            },
+            {
               "role": "reference",
               "crate": "panproto-reference",
               "binary": "panproto-reference::schema_v2",
@@ -6961,6 +6970,28 @@
               "test": "directory_fields_are_written_as_copy_writes_them"
             }
           ]
+        },
+        {
+          "id": "postgresql-data.preserving-edits",
+          "anchor": "L-postgresql-data-5",
+          "references": [
+            "panproto_reference::pages::postgresql_data::edit",
+            "panproto_reference::pages::postgresql_data::render"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_postgresql_data",
+              "test": "preserving_edits_match_the_reference_on_every_bounded_script"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::postgresql_data",
+              "test": "a_preserving_edit_rewrites_only_the_constant_of_the_cell"
+            }
+          ]
         }
       ]
     },
@@ -7037,6 +7068,27 @@
               "crate": "panproto-reference",
               "binary": "panproto-reference::postgresql_ddl",
               "test": "the_script_scope_has_its_closed_form_count"
+            }
+          ]
+        },
+        {
+          "id": "postgresql-ddl.foreign-key-types",
+          "anchor": "L-postgresql-ddl-4",
+          "references": [
+            "panproto_reference::pages::postgresql_ddl::foreign_key_types"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_postgresql_ddl",
+              "test": "foreign_key_types_match_the_reference_and_postgresql"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::postgresql_ddl",
+              "test": "foreign_key_types_follow_the_casts_and_operator_families"
             }
           ]
         }
@@ -7454,6 +7506,91 @@
               "crate": "panproto-reference",
               "binary": "panproto-reference::edge_lists",
               "test": "the_edge_list_scopes_have_their_closed_form_counts"
+            }
+          ]
+        }
+      ]
+    },
+    "node-link-json": {
+      "reference_files": [
+        "crates/panproto-reference/src/pages/node_link_json.rs",
+        "crates/panproto-reference/src/enumerate/node_link_json.rs"
+      ],
+      "laws": [
+        {
+          "id": "node-link-json.reading",
+          "anchor": "L-node-link-json-1",
+          "references": [
+            "panproto_reference::pages::node_link_json::read"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "node_link_documents_read_as_the_reference_on_every_bounded_document"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "randomized_floats_and_strings_write_and_read_as_the_reference"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "node_link_refusals_follow_the_order_the_page_states"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "the_node_link_scopes_have_their_closed_form_counts"
+            }
+          ]
+        },
+        {
+          "id": "node-link-json.canonical-writing",
+          "anchor": "L-node-link-json-2",
+          "references": [
+            "panproto_reference::pages::node_link_json::canonical_text",
+            "panproto_reference::pages::node_link_json::write"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "canonical_node_link_text_matches_the_reference_on_every_bounded_graph"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "node_link_floats_and_strings_print_by_the_page_rule"
+            }
+          ]
+        },
+        {
+          "id": "node-link-json.round-trip",
+          "anchor": "L-node-link-json-3",
+          "references": [
+            "panproto_reference::pages::node_link_json::read",
+            "panproto_reference::pages::node_link_json::canonical_text"
+          ],
+          "consumers": [
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_node_link_json",
+              "test": "node_link_graphs_read_back_as_written_on_every_bounded_graph"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::node_link_json",
+              "test": "canonical_node_link_text_reads_back_as_its_graph_on_every_bounded_graph"
             }
           ]
         }

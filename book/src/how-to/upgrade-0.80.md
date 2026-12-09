@@ -44,7 +44,7 @@ The `bson` instance codec read JSON text in 0.79 and no BSON at all. It now deco
 
 ## The `sql` protocol is the `postgresql` protocol
 
-The protocol is renamed from `sql` to `postgresql`, with no alias, and its module from `database::sql` to [`database::postgresql`](https://docs.rs/panproto-protocols/latest/panproto_protocols/database/postgresql/index.html). Every lookup of `sql`, in Rust, in a binding or in a `panproto.toml`, now finds no protocol. The reader, [`postgresql::read_ddl`](https://docs.rs/panproto-io/latest/panproto_io/postgresql/fn.read_ddl.html) in `panproto-io`, reads PostgreSQL 17 through the PostgreSQL grammar and refuses what it does not read by name, where `parse_ddl` of 0.79 mapped an unknown column type to `string`, dropped `CHECK` constraints and referential actions, and skipped every statement it did not recognise. Unquoted names fold to lowercase as PostgreSQL folds them, an unresolved foreign key is refused, and the `PRIMARY KEY`, `UNIQUE` and `FOREIGN KEY` constraint sorts give way to the schema's key and reference declarations.
+The protocol is renamed from `sql` to `postgresql`, with no alias, and its module from `database::sql` to [`database::postgresql`](https://docs.rs/panproto-protocols/latest/panproto_protocols/database/postgresql/index.html). Every lookup of `sql`, in Rust, in a binding or in a `panproto.toml`, now finds no protocol. The reader, [`postgresql::read_ddl`](https://docs.rs/panproto-io/latest/panproto_io/postgresql/fn.read_ddl.html) in `panproto-io`, reads PostgreSQL 17 through the PostgreSQL grammar and refuses what it does not read by name, where `parse_ddl` of 0.79 mapped an unknown column type to `string`, dropped `CHECK` constraints and referential actions, and skipped every statement it did not recognise. Unquoted names fold to lowercase as PostgreSQL folds them, an unresolved foreign key is refused, a foreign key between column types PostgreSQL cannot compare is refused with `IncomparableTypes`, whose `TypeMismatch` names both columns and types, and a key on a `json` column with `NoKeyEquality`, and the `PRIMARY KEY`, `UNIQUE` and `FOREIGN KEY` constraint sorts give way to the schema's key and reference declarations.
 
 ```rust
 use panproto_core::io::postgresql::read_ddl;
@@ -62,6 +62,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A script that also holds views, functions or grants is refused statement by statement with [`OtherStatements::Refuse`](https://docs.rs/panproto-protocols/latest/panproto_protocols/database/postgresql/enum.OtherStatements.html); with `OtherStatements::List` those statements are listed in `not_read` and the tables are read.
+
+## Readers refuse input past their bounds
+
+Every parse through a `ProtocolRegistry` is now held to [`ResourceLimits::defaults()`](../reference/resource-limits.md#readers): input over 64 MiB, an instance with more than a million elements, and a tree deeper than 128 levels are refused with `ParseInstanceError::LimitExceeded`. A caller that reads larger input it trusts raises the bound with `ProtocolRegistry::with_limits`. A tree reader that stops at its nesting bound used to return `ParseInstanceError::Parse` with a message naming the nesting; it now returns `ParseInstanceError::LimitExceeded` with `resource` `"depth"`, so a caller that matched the message matches the variant instead.
 
 ## A stopped morphism search is an error
 

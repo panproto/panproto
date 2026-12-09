@@ -10,11 +10,15 @@ use std::fmt::Write as _;
 
 use panproto_inst::Value;
 use panproto_inst::value::{DecimalClass, DecimalValue, FidelityReason};
-use panproto_io::postgresql::{SqlDataError, ValueRefusal, read_dump, write_data};
+use panproto_io::postgresql::{
+    PostgresqlCodec, SqlDataError, ValueRefusal, WriteRefusal, read_dump, write_data,
+    write_preserving,
+};
 use panproto_protocols::database::postgresql::{OtherStatements, SqlDdlError};
 use panproto_reference::enumerate::postgresql_data::{scripts, statements, value_cases};
 use panproto_reference::pages::postgresql_data::{
-    Insert, Refusal, Rows, SCHEMA, ScriptRefusal, canonical_text, input_value, read_script, render,
+    EditRefusal, Insert, Refusal, Rows, SCHEMA, ScriptRefusal, canonical_text, edit, input_value,
+    read_script, render,
 };
 use proptest::prelude::*;
 
@@ -214,4 +218,91 @@ fn directory_fields_match_the_reference_on_every_bounded_field() {
             assert_eq!(back, src, "{dialect:?} {field:?}");
         }
     }
+}
+
+/// The values each cell of the preserving scope is set to: a value of the
+/// column's type with a quote where it is text, and `NULL`.
+fn edit_values(column: &str) -> [Value; 2] {
+    match column {
+        "y" => [Value::Str("o'k".to_owned()), Value::Null],
+        _ => [Value::Int(42), Value::Null],
+    }
+}
+
+#[test]
+fn preserving_edits_match_the_reference_on_every_bounded_script() {
+    let schema = read_dump(SCHEMA, OtherStatements::Refuse).unwrap().schema;
+    let codec = PostgresqlCodec;
+    let (mut documents, mut edits, mut written, mut unchanged_edits, mut implicit) =
+        (0, 0, 0, 0, 0);
+    for script in scripts() {
+        if read_script(&script).is_err() {
+            continue;
+        }
+        documents += 1;
+        let src = format!("{SCHEMA}{}", render(&script));
+        let (instance, complement) = codec
+            .parse_table_preserving(&schema, src.as_bytes())
+            .unwrap();
+        assert_eq!(
+            codec
+                .emit_table_preserving(&schema, &instance, &complement)
+                .unwrap(),
+            src.as_bytes()
+        );
+        for (table, into_b, columns) in
+            [("a", false, &["x", "y", "z"][..]), ("b", true, &["x"][..])]
+        {
+            for (row, (id, cells)) in instance.rows(table).into_iter().enumerate() {
+                for (column, name) in columns.iter().enumerate() {
+                    for value in edit_values(name) {
+                        edits += 1;
+                        let unchanged = cells[*name] == value;
+                        let mut edited = instance.clone();
+                        edited
+                            .row_mut(id)
+                            .unwrap()
+                            .insert((*name).to_owned(), value.clone());
+                        let output = write_preserving(&schema, &edited, &complement);
+                        if unchanged {
+                            unchanged_edits += 1;
+                            assert_eq!(output.as_deref(), Ok(src.as_str()), "{src}");
+                            continue;
+                        }
+                        match edit(&script, into_b, row, column, canonical(&value).as_deref()) {
+                            Ok(model) => {
+                                written += 1;
+                                assert_eq!(
+                                    output.as_deref(),
+                                    Ok(format!("{SCHEMA}{}", render(&model)).as_str()),
+                                    "{src}: row {row} of {table}, {name} to {value:?}"
+                                );
+                                let (a, b) = read_script(&model).unwrap();
+                                let again = production(&model).unwrap();
+                                assert_eq!((again.0, again.1), (a, b));
+                            }
+                            Err(EditRefusal::Implicit) => {
+                                implicit += 1;
+                                assert!(
+                                    matches!(
+                                        output,
+                                        Err(SqlDataError::Unwritable {
+                                            reason: WriteRefusal::ImplicitCell { .. },
+                                            ..
+                                        })
+                                    ),
+                                    "{src}: row {row} of {table}, {name}: {output:?}"
+                                );
+                            }
+                            Err(EditRefusal::NoSuchRow) => panic!("{src}: no row {row}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        (documents, edits, written, unchanged_edits, implicit),
+        (228, 1358, 839, 381, 138)
+    );
 }

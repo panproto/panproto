@@ -138,6 +138,7 @@ const NEW_IN_0_75: &[&str] = &[
     "jsonld",
     "edgelist-csv",
     "edgelist-tsv",
+    "nodelink",
 ];
 
 fn shared(name: &str, sorts: &[&str]) -> Theory {

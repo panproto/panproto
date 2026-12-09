@@ -403,6 +403,14 @@ pub enum CstExtractError {
         byte_offset: Option<u64>,
     },
 
+    /// A YAML alias (`*name`), which would make the tree a graph and which
+    /// the tree route does not resolve.
+    #[error("YAML alias at byte {byte_offset:?} is not read: the YAML route reads a tree")]
+    UnsupportedAlias {
+        /// Zero-based byte offset of the alias.
+        byte_offset: Option<u64>,
+    },
+
     /// A value has no faithful representation in the output format.
     #[error(transparent)]
     Value(#[from] EmitValueError),
@@ -460,6 +468,14 @@ pub enum CstCodecError {
         byte_offset: Option<u64>,
     },
 
+    /// A YAML alias (`*name`), which would make the tree a graph and which
+    /// the tree route does not resolve.
+    #[error("YAML alias at byte {byte_offset:?} is not read: the YAML route reads a tree")]
+    UnsupportedAlias {
+        /// Zero-based byte offset of the alias.
+        byte_offset: Option<u64>,
+    },
+
     /// A value has no faithful representation in the output format.
     #[error(transparent)]
     Value(#[from] EmitValueError),
@@ -492,6 +508,9 @@ impl From<CstCodecError> for CstExtractError {
                 container_kind,
                 byte_offset,
             },
+            CstCodecError::UnsupportedAlias { byte_offset } => {
+                Self::UnsupportedAlias { byte_offset }
+            }
             CstCodecError::Value(error) => Self::Value(error),
             CstCodecError::UnsupportedStructuralEdit { format, detail } => {
                 Self::UnsupportedStructuralEdit { format, detail }
@@ -1163,6 +1182,37 @@ fn find_unique_yaml_document(cst: &Schema) -> Result<String, CstCodecError> {
 /// Recursively extract a JSON value node from the CST into a `WInstance`
 /// node, one level deeper than the caller and no deeper than
 /// [`MAX_EXTRACT_DEPTH`].
+/// Refuse a mapping or sequence read at a vertex the domain declares a
+/// scalar of a definite kind, as the canonical readers do: the structure
+/// cannot populate the vertex, and reading it as a subtree would leave the
+/// declared scalar silently absent. A vertex whose kind holds any value, and
+/// a vertex whose kind is not a value kind, read the structure as before.
+fn refuse_structure_at_scalar_vertex(
+    (cst, cst_vertex): (&Schema, &Name),
+    (domain_schema, protocol, domain_vertex): (&Schema, &Protocol, &str),
+    format: &str,
+    cst_kind: &str,
+) -> Result<(), CstCodecError> {
+    let Some(declaration) = domain_schema
+        .vertices
+        .get(domain_vertex)
+        .filter(|declaration| protocol.value_kinds.contains_key(declaration.kind.as_str()))
+    else {
+        return Ok(());
+    };
+    if ValueSpec::for_vertex(domain_schema, protocol, &declaration.id).kind == ScalarKind::Any {
+        return Ok(());
+    }
+    let offset = cst_byte_offset(cst, cst_vertex).map_or_else(
+        || "an unrecorded byte".to_owned(),
+        |byte| format!("byte {byte}"),
+    );
+    Err(CstCodecError::SchemaMismatch(format!(
+        "{format} {cst_kind} at {offset} cannot populate scalar vertex '{domain_vertex}' of kind '{}'",
+        declaration.kind
+    )))
+}
+
 fn extract_json_value(
     cst: &Schema,
     domain_schema: &Schema,
@@ -1178,6 +1228,14 @@ fn extract_json_value(
 
     state.node_to_cst_struct.insert(node_id, cst_vertex.clone());
 
+    if matches!(kind.as_str(), "object" | "array") {
+        refuse_structure_at_scalar_vertex(
+            (cst, cst_vertex),
+            (domain_schema, protocol, domain_vertex),
+            "JSON",
+            &kind,
+        )?;
+    }
     let extracted = match kind.as_str() {
         "object" => extract_json_object(
             cst,
@@ -3096,6 +3154,14 @@ fn extract_toml_value(
         .ok_or_else(|| CstCodecError::VertexNotFound(cst_vertex.to_string()))?;
     state.node_to_cst_struct.insert(node_id, cst_vertex.clone());
 
+    if matches!(kind.as_str(), "inline_table" | "array") {
+        refuse_structure_at_scalar_vertex(
+            (cst, cst_vertex),
+            (domain_schema, protocol, domain_vertex),
+            "TOML",
+            &kind,
+        )?;
+    }
     let extracted = if kind == "inline_table" {
         toml_inline_table(cst, cst_vertex).and_then(|table| {
             extract_toml_table(
@@ -3968,6 +4034,26 @@ fn extract_xml_element(
         }
     }
 
+    // An element with no content and no child element at a vertex that
+    // declares a definite scalar kind holds the empty text, as the canonical
+    // reader reads it: `Str("")` under a text kind, a fidelity refusal under
+    // a kind the empty lexeme does not hold.
+    if node.value.is_none()
+        && !state.arcs.iter().any(|(parent, _, _)| *parent == node_id)
+        && ValueSpec::for_vertex(domain_schema, protocol, &Name::from(domain_vertex)).kind
+            != ScalarKind::Any
+    {
+        node.value = Some(coerce_cst_scalar(
+            cst,
+            cst_vertex,
+            domain_schema,
+            protocol,
+            domain_vertex,
+            &Lexeme::new("", LexClass::String),
+            state,
+        ));
+    }
+
     state.nodes.insert(node_id, node);
     state.leave();
     Ok(())
@@ -4443,6 +4529,20 @@ pub fn inject_xml_cst_with_protocol(
                         format!("node {node_id} has no recorded element carrier"),
                     )
                 })?;
+                // An empty element still holding the value it reads as is
+                // left as written.
+                let empty_reading = crate::json_pathway::coerce_exact_lexeme(
+                    &Lexeme::new("", LexClass::String),
+                    &spec,
+                );
+                if existing_nil.is_none()
+                    && empty_reading.is_ok_and(|value| presence_matches_value(presence, &value))
+                {
+                    if !node.extra_fields.is_empty() {
+                        inject_xml_attributes(&mut cst, cst_struct, &node.extra_fields, &site)?;
+                    }
+                    continue;
+                }
                 if !node.extra_fields.is_empty() {
                     inject_xml_attributes(&mut cst, cst_struct, &node.extra_fields, &site)?;
                 }
@@ -4998,10 +5098,16 @@ pub fn extract_yaml_cst_with_protocol(
     root_vertex: &str,
 ) -> Result<(WInstance, CstComplement), CstCodecError> {
     validate_cst_has_no_recovery_markers(cst, "YAML")?;
-    if cst.vertices.values().any(|vertex| *vertex.kind == *"alias") {
-        return Err(CstCodecError::Structure(
-            "YAML aliases require anchor resolution and are not supported".into(),
-        ));
+    validate_yaml_comment_characters(cst)?;
+    // The first alias in document order is the one refused.
+    if let Some(byte_offset) = cst
+        .vertices
+        .iter()
+        .filter(|(_, vertex)| *vertex.kind == *"alias")
+        .map(|(name, _)| cst_span(cst, name).map(|(start, _)| start as u64))
+        .min()
+    {
+        return Err(CstCodecError::UnsupportedAlias { byte_offset });
     }
     if !domain_schema.has_vertex(root_vertex) {
         return Err(CstCodecError::SchemaMismatch(format!(
@@ -5089,6 +5195,44 @@ pub fn extract_yaml_cst_with_protocol(
     );
 
     Ok((instance, complement))
+}
+
+/// Refuse a YAML comment holding a character outside `nb-char`.
+///
+/// A comment's text is `nb-char*` (YAML 1.2.2 Sec 6.6): printable
+/// characters (Sec 5.1) other than a line break and the byte-order mark,
+/// so DEL, the C1 controls but NEL, U+FFFE and U+FFFF may not appear in
+/// one, though a quoted scalar may hold them.
+fn validate_yaml_comment_characters(cst: &Schema) -> Result<(), CstCodecError> {
+    let nb_char = |character: char| {
+        matches!(
+            u32::from(character),
+            0x09 | 0x20..=0x7e | 0x85 | 0xa0..=0xd7ff | 0xe000..=0xfefe | 0xff00..=0xfffd
+                | 0x0001_0000..=0x0010_ffff
+        )
+    };
+    let mut faults: Vec<(Option<u64>, char)> = cst
+        .vertices
+        .iter()
+        .filter(|(_, vertex)| vertex.kind.as_ref() == "comment")
+        .filter_map(|(name, _)| {
+            let text = cst_source_text(cst, name);
+            let character = text.chars().find(|character| !nb_char(*character))?;
+            Some((cst_byte_offset(cst, name), character))
+        })
+        .collect();
+    faults.sort_unstable();
+    match faults.first() {
+        None => Ok(()),
+        Some((offset, character)) => Err(CstCodecError::Structure(format!(
+            "YAML comment at {} holds U+{:04X}, which a comment may not hold",
+            offset.map_or_else(
+                || "an unrecorded byte".to_owned(),
+                |byte| format!("byte {byte}")
+            ),
+            u32::from(*character)
+        ))),
+    }
 }
 
 /// Check the directives that open a YAML document against the domain this
@@ -5563,6 +5707,9 @@ fn yaml_value_lexeme(
 
 fn yaml_scalar_value_text(value: yaml_serde::Value, source: &str, class: &LexClass) -> String {
     match value {
+        // A tagged empty node has the empty string as its content (YAML
+        // 1.2.2 Sec 7.2); only a written `null` is the text "null".
+        yaml_serde::Value::Null if source.trim().is_empty() => String::new(),
         yaml_serde::Value::Null => "null".to_owned(),
         yaml_serde::Value::Bool(value) => value.to_string(),
         yaml_serde::Value::Number(_) => normalize_yaml_number(source, &LexClass::Number),
@@ -5606,7 +5753,7 @@ fn yaml_tag_payload(raw: &str) -> &str {
         return after[end + 1..].trim_start();
     }
     raw.find(char::is_whitespace)
-        .map_or(raw, |split| raw[split..].trim_start())
+        .map_or("", |split| raw[split..].trim_start())
 }
 
 /// Recursively extract a YAML value from the CST into a `WInstance` node,
@@ -5629,6 +5776,17 @@ fn extract_yaml_value(
     let kind = cst_vertex_kind(cst, cst_vertex).unwrap_or_default();
     state.node_to_cst_struct.insert(node_id, cst_vertex.clone());
 
+    if matches!(
+        kind.as_str(),
+        "block_mapping" | "flow_mapping" | "flow_pair" | "block_sequence" | "flow_sequence"
+    ) {
+        refuse_structure_at_scalar_vertex(
+            (cst, cst_vertex),
+            (domain_schema, protocol, domain_vertex),
+            "YAML",
+            &kind,
+        )?;
+    }
     let extracted = match kind.as_str() {
         "block_mapping" | "flow_mapping" | "flow_pair" => extract_yaml_mapping(
             cst,
@@ -6341,21 +6499,35 @@ fn align_yaml_document(
             check_yaml_scalar_decoding(cst, vertex, &semantic, value)?;
             check_yaml_continuation_indent(cst, &semantic, place.indent)?;
             let token = literal_text_deep(cst, &semantic);
-            let raw = cst_source_text(cst, vertex);
-            let source_tag = yaml_explicit_tag(&raw).map(|(tag, _)| tag);
-            // The tag written in the source classifies the decoded payload,
-            // as coercion reads it; the non-specific tag `!` makes it a
-            // string whatever it spells.
-            let (text, class) = yaml_semantic_lexeme(value, token.trim());
-            let lexeme = match source_tag {
-                None => (text, class),
-                Some("!") => (text, LexClass::String),
-                Some(tag) => (text, LexClass::Tagged(Name::from(tag))),
-            };
+            let lexeme = yaml_decoded_lexeme(&cst_source_text(cst, vertex), value, token.trim());
             scalars.insert(vertex.clone(), lexeme);
         }
     }
     Ok(())
+}
+
+/// The lexeme of a YAML scalar node written `raw` in the source, which the
+/// whole-document decoder reads as `value` from the semantic token `token`.
+/// The tag written in the source classifies the decoded payload, as
+/// coercion reads it; the non-specific tag `!` makes it a string whatever
+/// it spells. A tag with nothing after it tags the empty node, whose
+/// content is the empty string (YAML 1.2.2 Sec 7.2), not a written `null`.
+fn yaml_decoded_lexeme(raw: &str, value: &YamlNode, token: &str) -> (String, LexClass) {
+    let source_tag = yaml_explicit_tag(raw).map(|(tag, _)| tag);
+    let (text, class) = yaml_semantic_lexeme(value, token);
+    match (source_tag, value) {
+        (None, YamlNode::Tagged(tag, inner)) if inner.is_null() => {
+            let class = if matches!(tag.as_str(), "" | "!") {
+                LexClass::String
+            } else {
+                LexClass::Tagged(Name::from(tag.as_str()))
+            };
+            (String::new(), class)
+        }
+        (None, _) => (text, class),
+        (Some("!"), _) => (text, LexClass::String),
+        (Some(tag), _) => (text, LexClass::Tagged(Name::from(tag))),
+    }
 }
 
 /// The entries of a YAML mapping, in source order: its pairs, and in a
@@ -7083,13 +7255,20 @@ fn tsv_lines(source: &str) -> Vec<(usize, &str)> {
 }
 
 /// The text of one CSV or TSV field vertex, as [`decode_tabular_field`]
-/// reads it, refusing a CSV field that opens with a quote and is not an
-/// RFC 4180 quoted field: one whose closing quote is followed by more text,
-/// or that holds a `"` not doubled. A field that does not open with a quote
-/// is read as its text, quotes included.
+/// reads it, refusing a CSV field that is neither RFC 4180 `escaped` nor
+/// `non-escaped` (Sec 2): a field that opens with a quote and whose closing
+/// quote is followed by more text or that holds a `"` not doubled, and a
+/// field that does not open with a quote but holds one, since `TEXTDATA`
+/// excludes `DQUOTE`.
 fn read_tabular_field(cst: &Schema, field: &Name) -> Result<String, CstCodecError> {
     let raw = literal_text_deep(cst, field);
     let format = cst.protocol.as_ref();
+    if format == "csv" && !raw.starts_with('"') && raw.contains('"') {
+        return Err(CstCodecError::Structure(format!(
+            "unquoted CSV field holds a quote at byte {}",
+            cst_byte_offset(cst, field).unwrap_or_default()
+        )));
+    }
     if format == "csv" && raw.starts_with('"') {
         let well_formed = raw.len() >= 2
             && raw.ends_with('"')

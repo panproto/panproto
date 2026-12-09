@@ -72,9 +72,9 @@ limits = []
 grammars = ["tsv"]
 
 [[format]]
-name = "PostgreSQL DDL and data scripts"
+name = "PostgreSQL DDL, data scripts and table directories"
 protocols = ["postgresql"]
-standard = "PostgreSQL 17 (release 17.12): DDL, and `INSERT ... VALUES` data scripts"
+standard = "PostgreSQL 17 (release 17.12): DDL, `INSERT ... VALUES` data scripts, and table directories of `COPY` `csv` or `text` files with a version 1 manifest"
 pinned = "17.12"
 pages = ["postgresql-ddl", "postgresql-data"]
 corpora = ["postgresql-docs", "sakila"]
@@ -120,6 +120,16 @@ pages = ["edge-lists"]
 corpora = ["edgelist"]
 limits = []
 grammars = ["csv", "tsv"]
+
+[[format]]
+name = "Node-link JSON"
+protocols = ["nodelink"]
+standard = "RFC 8259 JSON in the node-link vocabulary of a graph instance"
+pinned = "RFC 8259"
+pages = ["node-link-json"]
+corpora = ["nodelink"]
+limits = []
+grammars = []
 
 [[format]]
 name = "Kubernetes CRDs"

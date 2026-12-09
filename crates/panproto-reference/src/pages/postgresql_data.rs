@@ -464,6 +464,69 @@ pub fn read_script(script: &[Insert]) -> Result<(Rows, Rows), ScriptRefusal> {
     Ok((a, b))
 }
 
+/// Why the preserving route refuses an edit of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditRefusal {
+    /// No constant writes the cell: its statement leaves its column out.
+    Implicit,
+    /// The script has no such row.
+    NoSuchRow,
+}
+
+/// The script the preserving route writes when a cell is given a value.
+///
+/// The cell is column `column` of row `row` of table `b` (when `into_b`)
+/// or `a`, and `value` is written as [`Rows`] writes a cell. The script is
+/// `script` with the constant that writes the cell replaced by the constant
+/// the canonical text writes for `value`, every other constant and
+/// statement as it was.
+///
+/// Rows are counted within their table in script order. A cell is written
+/// by the constant in its row's position of its column among the target
+/// columns (`DEFAULT` included); a column left out of the targets, or past
+/// the row's last value, has no constant.
+///
+/// # Errors
+///
+/// [`EditRefusal::Implicit`] for a cell no constant writes, and
+/// [`EditRefusal::NoSuchRow`] for a row the table does not have.
+pub fn edit(
+    script: &[Insert],
+    into_b: bool,
+    row: usize,
+    column: usize,
+    value: Option<&str>,
+) -> Result<Vec<Insert>, EditRefusal> {
+    let replacement = value.map_or(Cell::Null, |v| match v.split_once(':') {
+        Some(("int", n)) if let Ok(n) = n.parse() => Cell::Int(n),
+        Some((_, t)) => Cell::Text(t.to_owned()),
+        None => Cell::Text(v.to_owned()),
+    });
+    let mut out = script.to_vec();
+    let mut count = 0;
+    for insert in out.iter_mut().filter(|i| i.into_b == into_b) {
+        let width = if into_b { B.len() } else { A.len() };
+        let targets: Vec<usize> = insert
+            .columns
+            .clone()
+            .unwrap_or_else(|| (0..width).collect());
+        for cells in &mut insert.rows {
+            if count == row {
+                let place = targets
+                    .iter()
+                    .zip(0..cells.len())
+                    .find(|(target, _)| **target == column)
+                    .map(|(_, place)| place)
+                    .ok_or(EditRefusal::Implicit)?;
+                cells[place] = replacement;
+                return Ok(out);
+            }
+            count += 1;
+        }
+    }
+    Err(EditRefusal::NoSuchRow)
+}
+
 /// The canonical `INSERT` text of the rows of `a` and `b`.
 ///
 /// It has one statement per table holding rows, tables in name order, every column listed in

@@ -652,6 +652,18 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         bundle_project: false,
     },
     ProtocolDescriptor {
+        name: "nodelink",
+        aliases: &["node-link"],
+        parser: Parser::Programmatic,
+        protocol: text::nodelink::protocol,
+        register_theories: |r| {
+            text::nodelink::register_theories(r);
+            Ok(())
+        },
+        bundle: false,
+        bundle_project: false,
+    },
+    ProtocolDescriptor {
         name: "ntriples",
         aliases: &["n-triples"],
         parser: Parser::Programmatic,

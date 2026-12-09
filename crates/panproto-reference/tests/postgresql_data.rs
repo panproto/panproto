@@ -8,7 +8,8 @@ use panproto_reference::enumerate::postgresql_data::{
     SCRIPTS_COUNT, SPELLINGS, STATEMENTS_COUNT, scripts, statements, value_cases,
 };
 use panproto_reference::pages::postgresql_data::{
-    Cell, Insert, Refusal, ScriptRefusal, TYPES, canonical_text, input_value, read_script, render,
+    Cell, EditRefusal, Insert, Refusal, ScriptRefusal, TYPES, canonical_text, edit, input_value,
+    read_script, render,
 };
 
 #[test]
@@ -56,6 +57,43 @@ fn input_forms_read_as_the_type_documentation_gives_them() {
         input_value("uuid", "{A0EEBC999C0B4EF8BB6D6BB9BD380A11}"),
         Ok("text:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11".to_owned())
     );
+}
+
+#[test]
+fn a_preserving_edit_rewrites_only_the_constant_of_the_cell() {
+    let script = vec![
+        Insert {
+            into_b: false,
+            columns: Some(vec![1, 0, 2]),
+            rows: vec![vec![
+                Cell::Text("it's".to_owned()),
+                Cell::Default,
+                Cell::Int(1),
+            ]],
+        },
+        Insert {
+            into_b: false,
+            columns: Some(vec![0, 2]),
+            rows: vec![vec![Cell::Int(-1), Cell::Int(2)]],
+        },
+    ];
+    // `DEFAULT` is the constant that writes `x` of the first row.
+    let edited = edit(&script, false, 0, 0, Some("int:5")).expect("a written cell");
+    assert_eq!(
+        render(&edited),
+        "INSERT INTO a (y, x, z) VALUES ('it''s', 5, 1);\nINSERT INTO a (x, z) VALUES (-1, 2);\n"
+    );
+    let edited = edit(&script, false, 1, 0, None).expect("a written cell");
+    assert_eq!(
+        render(&edited),
+        "INSERT INTO a (y, x, z) VALUES ('it''s', DEFAULT, 1);\nINSERT INTO a (x, z) VALUES (NULL, 2);\n"
+    );
+    // The second statement leaves `y` out: no constant writes it.
+    assert_eq!(
+        edit(&script, false, 1, 1, Some("text:q")),
+        Err(EditRefusal::Implicit)
+    );
+    assert_eq!(edit(&script, true, 0, 0, None), Err(EditRefusal::NoSuchRow));
 }
 
 #[test]

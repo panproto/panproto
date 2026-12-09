@@ -4,13 +4,13 @@ The text formats carry most configuration and tabular data, and each one fixes, 
 
 | Format | Standard read | Syntax read as | Data read as |
 |---|---|---|---|
-| YAML | YAML 1.2.2, one document, core schema | tree | graph |
+| YAML | YAML 1.2.2, one document, core schema | tree | tree |
 | TOML | TOML 1.0.0 | tree | tree |
 | CSV | RFC 4180, with a header record | table | table |
 | TSV | IANA `text/tab-separated-values`, with a header record | table | table |
-| Node-link JSON | the node-link form of [`GInstance`](https://docs.rs/panproto-inst/latest/panproto_inst/ginstance/struct.GInstance.html) | graph | graph |
+| Node-link JSON | RFC 8259 JSON in the node-link vocabulary of [`GInstance`](https://docs.rs/panproto-inst/latest/panproto_inst/ginstance/struct.GInstance.html), stated with its laws on the [Node-link JSON](node-link-json.md) page | graph | graph |
 
-The shapes in the table are the ones each protocol declares in `panproto_protocols::semantics`; a YAML document is a tree as written and a graph once its anchors and aliases are resolved, and the route refuses an alias today. The CSV and TSV dialects are stated in full in the documentation of [`UnifiedCodec`](https://docs.rs/panproto-io/latest/panproto_io/unified_codec/struct.UnifiedCodec.html).
+The shapes in the table are the ones each protocol declares in `panproto_protocols::semantics`; a YAML document is read as a tree and stays one, since the route refuses an alias, the one construct that would make it a graph, with [`ParseInstanceError::UnsupportedFeature`](https://docs.rs/panproto-io/latest/panproto_io/error/enum.ParseInstanceError.html) naming `YAML alias` and its byte offset. The CSV and TSV dialects are stated in full in the documentation of [`UnifiedCodec`](https://docs.rs/panproto-io/latest/panproto_io/unified_codec/struct.UnifiedCodec.html).
 
 The executable reference for the page's four laws is [`panproto_reference::pages::text_formats`](https://docs.rs/panproto-reference/latest/panproto_reference/pages/text_formats/). It models a document as the statements, directives or block tree that decide its structure, reads scalars with the route scalar functions of the [Value I/O](value-io.md) page, and the production differentials render each modelled document as text and read it through the preserving route.
 
@@ -26,7 +26,7 @@ The YAML route passes 296 of the 402 cases of the yaml-test-suite data release (
 |---|---|---|
 | `no-json-form` | 29 | The case is valid YAML with no JSON form, so the suite gives no expected data. The route refuses 28 of them under the limits below and reads one, a lone `!`. |
 | `multiple-documents` | 20 | Refuses a stream of more than one document: one document is one instance. |
-| `alias` | 14 | Refuses an alias, which would make the tree a graph. |
+| `alias` | 14 | Refuses an alias, which would make the tree a graph, with `UnsupportedFeature` naming `YAML alias` and the byte offset of the first alias. |
 | `container-tag` | 9 | Refuses a tag on a mapping or sequence with `UnsupportedTaggedContainer`. |
 | `decoder-refuses` | 7 | Refuses a document libyaml does not decode and whose scalars do not all read the same alone (no block scalar, anchor, tag or multi-line flow scalar); when they do, it reads the document scalar by scalar. |
 | `decoder-disagrees` | 6 | Refuses a scalar where libyaml departs from YAML 1.2.2: an anchor name outside `[A-Za-z0-9_-]`, a `?` inside a flow collection, a single-line scalar decoded differently in place and alone, and a block scalar ending the stream on a line of spaces. |

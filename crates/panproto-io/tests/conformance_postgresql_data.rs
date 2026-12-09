@@ -3,8 +3,10 @@
 //! source, and a bounded subset of the Sakila sample data.
 //!
 //! A case passes when the reader reads it, its foreign keys resolve, the
-//! shared validation reports nothing, and the canonical script it writes
-//! reads back as the same schema and instance. A case that does not pass
+//! shared validation reports nothing, the canonical script it writes
+//! reads back as the same schema and instance, and the format-preserving
+//! route reads the same instance and writes the unedited instance back as
+//! the script's bytes. A case that does not pass
 //! is a declared limit: `postgresql-data-limits.txt` lists it with the
 //! limit's name and the refusal class it shows, and the test fails if the
 //! list and the failing cases differ in either direction.
@@ -18,7 +20,9 @@ use std::path::{Path, PathBuf};
 
 use panproto_inst::validation::validate_table;
 use panproto_io::ResolveOptions;
-use panproto_io::postgresql::{SqlDataError, read_dump, resolve_foreign_keys, write_dump};
+use panproto_io::postgresql::{
+    PostgresqlCodec, SqlDataError, read_dump, resolve_foreign_keys, write_dump,
+};
 use panproto_protocols::database::postgresql::{OtherStatements, emit_ddl, protocol};
 
 fn corpus() -> PathBuf {
@@ -83,6 +87,17 @@ fn outcome(text: &str) -> Result<(usize, usize), (String, String)> {
     );
     assert_eq!(again.instance, reading.instance);
     assert_eq!(write_dump(&again.schema, &again.instance).unwrap(), written);
+    let codec = PostgresqlCodec;
+    let (preserved, complement) = codec
+        .parse_table_preserving(&reading.schema, text.as_bytes())
+        .unwrap();
+    assert_eq!(preserved, reading.instance);
+    assert_eq!(
+        codec
+            .emit_table_preserving(&reading.schema, &preserved, &complement)
+            .unwrap(),
+        text.as_bytes()
+    );
     let edges = graph
         .edges_sorted()
         .filter(|(_, e)| e.edge.kind == "foreign-key")

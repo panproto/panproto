@@ -534,9 +534,9 @@ fn all_protocols_have_roundtrip_tests() {
     // below are gated the same way.
     let reg = registry();
     let expected = if cfg!(feature = "tree-sitter") {
-        60
+        61
     } else {
-        50
+        51
     };
     assert_eq!(
         reg.len(),
@@ -645,6 +645,39 @@ fn roundtrip_tsv() {
         instance.row_count("table"),
         reparsed.row_count("table"),
         "tsv: row count mismatch after round-trip"
+    );
+}
+
+// ── Node-link JSON graph protocol ──────────────────────────────────────
+
+#[test]
+fn roundtrip_nodelink() {
+    let protocol = panproto_protocols::text::nodelink::protocol();
+    let schema = panproto_schema::SchemaBuilder::new(&protocol)
+        .vertex("a", "object", None)
+        .unwrap()
+        .vertex("b", "object", None)
+        .unwrap()
+        .edge("a", "b", "prop", Some("to"))
+        .unwrap()
+        .build()
+        .unwrap();
+    let reg = registry();
+    let input = br#"{"edges": [{"edge": {"kind": "prop", "name": "to", "src": "a", "tgt": "b"},
+        "id": 0, "src": 0, "tgt": 1}],
+        "nodes": [{"anchor": "a", "extra_fields": {}, "id": 0},
+                  {"anchor": "b", "extra_fields": {"n": {"Int": 3}}, "id": 1,
+                   "value": {"Present": {"Str": "x"}}}]}"#;
+    let graph = reg
+        .parse_graph("nodelink", &schema, input)
+        .unwrap_or_else(|e| panic!("parse nodelink: {e}"));
+    assert_eq!(graph.node_count(), 2);
+    let emitted = reg.emit_graph("nodelink", &schema, &graph).unwrap();
+    let reparsed = reg.parse_graph("nodelink", &schema, &emitted).unwrap();
+    assert_eq!(
+        reg.emit_graph("nodelink", &schema, &reparsed).unwrap(),
+        emitted,
+        "nodelink: canonical text changed after round-trip"
     );
 }
 
