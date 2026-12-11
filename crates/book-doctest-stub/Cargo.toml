@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Stub dep aggregator: gives the test-book xtask a single cargo build whose --message-format=json output yields one rmeta per crate the book examples reference."
+description = "Re-exports the dependencies available to Rust examples in the panproto book."
 
 [dependencies]
 panproto-core = { workspace = true, features = ["full-parse", "tree-sitter"] }
