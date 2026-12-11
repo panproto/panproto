@@ -1,11 +1,6 @@
-//! Stub crate re-exporting the crates the book examples reference.
-//!
-//! `xtask/src/bin/test-book.rs` builds this crate with
-//! `cargo build -p book-doctest-stub --message-format=json` so that
-//! each dependency the book examples reference produces exactly one
-//! compiler artifact. Those artifacts are then handed to
-//! `rustdoc --test` via `--extern` flags. The re-exports make each of
-//! them a used dependency of this crate.
+//! The book driver imports these re-exports into each Rust example.
+//! Cargo chooses the dependencies linked into this library, including
+//! when a build script uses another build of the same crate.
 
 pub use anyhow;
 pub use miette;

@@ -60,19 +60,16 @@ defined elsewhere.
 If a new book example needs a crate not yet in scope:
 
 1. Add it as a dependency of `crates/book-doctest-stub/Cargo.toml`.
-2. Add its crate name (with underscores) to `ALLOWED_EXTERN_CRATES`
-   in `xtask/src/bin/test-book.rs`.
+2. Re-export the crate in `crates/book-doctest-stub/src/lib.rs`
+   with `pub use crate_name;`. The driver imports the stub's re-exports
+   into each example.
 3. Run `cargo run -p xtask --bin test-book` to confirm rustdoc finds
    it.
 
 ### Common failure modes
 
-- `cannot find module or crate panproto_core` — the stub crate was
-  not built or `--extern` was not passed. Re-run the xtask; it builds
-  the stub fresh on every invocation.
-- `multiple different versions of crate X` — the workspace has two
-  feature-unification contexts for `X` and the xtask picked the
-  wrong one. Open `book-doctest-stub/Cargo.toml` and pin the feature
-  set the consumer crate uses (e.g. `serde_json` with `preserve_order`).
+- `cannot find module or crate` — check that the stub lists the
+  dependency in its manifest and re-exports it under the name used
+  in the example.
 - `the ? operator can only be used in a function that returns Result`
   — wrap the body in a hidden `# fn main() -> Result<(), Box<dyn std::error::Error>> { ... # Ok(()) }`.
