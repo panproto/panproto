@@ -29,6 +29,7 @@ mod exact {
     fn decimal_lexemes_of_json_sql_and_xsd_read_exactly() {
         let cases = [
             ("0", false, "0", 0),
+            ("-0", true, "0", 0),
             ("-0.00", true, "0", -2),
             ("1.50", false, "150", -2),
             ("1.5", false, "15", -1),
@@ -274,7 +275,8 @@ mod exact {
             // Invariants.
             prop_assert!(!a.digits.is_empty());
             prop_assert!(a.digits == "0" || !a.digits.starts_with('0'));
-            prop_assert!(!(a.is_zero() && a.negative));
+            prop_assert_eq!(a.negative, negative, "sign of {}", plain);
+            prop_assert_eq!(b.negative, negative, "sign of {}", padded);
             prop_assert_eq!(a.scale(), WideInt::from(frac_part.len()));
             prop_assert_eq!(b.scale(), WideInt::from(padded_frac.len()));
             // Trailing zeros change the representation, never the number.
