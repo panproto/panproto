@@ -13,11 +13,6 @@
 -- @crates\/panproto-py\/src\/lens.rs@), but produce a migration
 -- mapping rather than a protolens chain.
 --
--- 'pipeline' chains a list of edits with the structural 'Semigroup'
--- @('<>')@, so the edits apply left to right under the composition of
--- "Panproto.Migration" (its 'Semigroup' is left-to-right data flow).
--- An empty list is the 'Panproto.Migration.emptyMigration'.
---
 -- These constructors are /structural/: they assemble the mapping a
 -- caller would then 'Panproto.Migration.compile' and validate against
 -- concrete schemas through a 'Panproto.Migration.MigrationBackend'.
@@ -27,7 +22,6 @@ module Panproto.Migration.Combinators
     , removeField
     , renameField
     , hoistField
-    , pipeline
     ) where
 
 import Data.HashMap.Strict qualified as HM
@@ -72,8 +66,10 @@ addField parent name kind =
 -- vertex appears nowhere in the vertex map, so the surviving-set
 -- computation drops it and its incident edges. The resulting migration
 -- has no positive mappings of its own (it is the empty
--- 'Panproto.Migration.emptyMigration'); composed against a concrete
--- source schema it omits @field@ from the target.
+-- 'Panproto.Migration.emptyMigration'); a caller adds the vertices that
+-- stay. What lies below the field and stays is contracted to the nearest
+-- vertex above it that stays; 'Panproto.Migration.severed' drops it
+-- instead.
 removeField :: Text -> Migration
 removeField _field = emptyMigration
 
@@ -121,16 +117,3 @@ hoistField parent intermediate child =
         Edge {src = intermediate, tgt = child, kind = "prop", name = Just child}
     hoistedEdge =
         Edge {src = parent, tgt = child, kind = "prop", name = Just child}
-
--- | Chain a list of structural edits into one 'Migration' by folding
--- the structural 'Semigroup' @('<>')@ across them: the edits apply left
--- to right under the composition of "Panproto.Migration". An empty list
--- is the 'Panproto.Migration.emptyMigration'. Mirrors the Python
--- @pipeline(chains)@ (vertical composition).
---
--- ('Migration' has no lawful 'Monoid', so this folds @('<>')@ directly
--- rather than using @mconcat@, whose @mempty@ seed is an annihilator
--- under drop-on-miss composition.)
-pipeline :: [Migration] -> Migration
-pipeline [] = emptyMigration
-pipeline ms = foldr1 (<>) ms

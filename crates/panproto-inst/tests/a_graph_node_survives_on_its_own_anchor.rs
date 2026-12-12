@@ -43,6 +43,7 @@ fn migration(surviving: &[&str], remap: &[(&str, &str)]) -> CompiledMigration {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     }
 }
 

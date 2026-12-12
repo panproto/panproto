@@ -15,8 +15,8 @@ use crate::error::WasmError;
 use crate::slab::{self, Resource};
 
 use super::helpers::{
-    FactorizationStepInfo, LawCheckResult, ProtolensStepInfo, ProtolensStepSpec,
-    build_chain_from_step_spec, extract_migration_owned,
+    FactorizationStepInfo, LawCheckResult, ProtolensStepInfo, ProtolensStepSpec, alloc_staged_lens,
+    build_chain_from_step_spec, staged_lens,
 };
 
 /// Map a JS-side stringency string into the engine [`Stringency`].
@@ -349,13 +349,7 @@ pub fn check_lens_laws(migration: u32, instance_bytes: &[u8]) -> Result<Vec<u8>,
         })?;
 
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        match lens::check_laws(&lens_obj, &instance) {
+        match staged_lens(r)?.check_stages(&instance, lens::check_laws) {
             Ok(()) => Ok(LawCheckResult {
                 holds: true,
                 violation: None,
@@ -388,13 +382,7 @@ pub fn check_get_put(migration: u32, instance_bytes: &[u8]) -> Result<Vec<u8>, J
         })?;
 
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        match lens::check_get_put(&lens_obj, &instance) {
+        match staged_lens(r)?.check_stages(&instance, lens::check_get_put) {
             Ok(()) => Ok(LawCheckResult {
                 holds: true,
                 violation: None,
@@ -430,13 +418,7 @@ pub fn check_put_get(migration: u32, instance_bytes: &[u8]) -> Result<Vec<u8>, J
         })?;
 
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        match lens::check_put_get(&lens_obj, &instance) {
+        match staged_lens(r)?.check_stages(&instance, lens::check_put_get) {
             Ok(()) => Ok(LawCheckResult {
                 holds: true,
                 violation: None,
@@ -493,41 +475,21 @@ pub fn invert_migration(mapping: &[u8], src: u32, tgt: u32) -> Result<Vec<u8>, J
 
 /// Compose two lenses sequentially.
 ///
-/// Returns a handle to the composed lens.
+/// Returns a handle to the composed lens, of one stage where one migration
+/// composes the two.
 ///
 /// # Errors
 ///
 /// Returns `JsError` if either handle is invalid or composition fails.
 #[wasm_bindgen]
 pub fn compose_lenses(l1: u32, l2: u32) -> Result<u32, JsError> {
-    let (lens1, lens2) = slab::with_two_resources(l1, l2, |r1, r2| {
-        let (c1, s1_src, s1_tgt) = extract_migration_owned(r1)?;
-        let (c2, s2_src, s2_tgt) = extract_migration_owned(r2)?;
-        Ok((
-            lens::Lens {
-                compiled: c1,
-                src_schema: s1_src,
-                tgt_schema: s1_tgt,
-            },
-            lens::Lens {
-                compiled: c2,
-                src_schema: s2_src,
-                tgt_schema: s2_tgt,
-            },
-        ))
-    })?;
-
-    let composed = lens::compose(&lens1, &lens2)
-        .and_then(lens::LensPath::into_single)
-        .map_err(|e| WasmError::ComposeFailed {
-            reason: e.to_string(),
-        })?;
-
-    Ok(slab::alloc(Resource::MigrationWithSchemas {
-        compiled: composed.compiled,
-        src_schema: std::sync::Arc::new(composed.src_schema),
-        tgt_schema: std::sync::Arc::new(composed.tgt_schema),
-    }))
+    let (lens1, lens2) =
+        slab::with_two_resources(l1, l2, |r1, r2| Ok((staged_lens(r1)?, staged_lens(r2)?)))?;
+    let failed = |e: lens::LensError| WasmError::ComposeFailed {
+        reason: e.to_string(),
+    };
+    let composed = lens1.compose(&lens2).map_err(failed)?;
+    Ok(alloc_staged_lens(composed))
 }
 
 // ---------------------------------------------------------------------------
@@ -538,14 +500,11 @@ pub fn compose_lenses(l1: u32, l2: u32) -> Result<u32, JsError> {
 ///
 /// When `chain` is a handle from [`compile_lens_document`] (a directional
 /// `CompiledLensDoc`), this uses the accepted document's authoritative ordered
-/// stages, instantiates each stage at its running schema, and normalizes the
-/// resulting lens path. This single-lens API accepts the result only when
-/// normalization produces one group; callers that need multiple ordered
-/// groups must retain the compiled document until a path-aware API is used.
-/// A plain `ProtolensChain` instantiates unchanged.
+/// stages, each instantiated at its running schema.
 ///
-/// Returns a handle to the resulting compiled lens (stored as
-/// `MigrationWithSchemas`).
+/// Returns a handle to the resulting lens: a compiled migration with its
+/// schemas where one migration composes the stages, and a lens of several
+/// stages otherwise.
 ///
 /// # Errors
 ///
@@ -564,26 +523,18 @@ fn instantiate_protolens_engine(chain: u32, schema: u32) -> Result<u32, WasmErro
 
     let protocol = super::helpers::protocol_of(&schema_val);
 
-    let lens_obj = if let Some(compiled) = compiled_doc {
-        compiled
-            .instantiate(&schema_val, &protocol)
-            .and_then(lens::LensPath::into_single)
+    let staged = if let Some(compiled) = compiled_doc {
+        compiled.instantiate_staged(&schema_val, &protocol)
     } else {
-        chain_val
-            .ok_or_else(|| WasmError::LensConstructionFailed {
-                reason: "missing protolens chain".to_owned(),
-            })?
-            .instantiate(&schema_val, &protocol)
+        let chain = chain_val.ok_or_else(|| WasmError::LensConstructionFailed {
+            reason: "missing protolens chain".to_owned(),
+        })?;
+        chain.instantiate_staged(&schema_val, &protocol)
     }
     .map_err(|e| WasmError::LensConstructionFailed {
         reason: e.to_string(),
     })?;
-
-    Ok(slab::alloc(Resource::MigrationWithSchemas {
-        compiled: lens_obj.compiled,
-        src_schema: std::sync::Arc::new(lens_obj.src_schema),
-        tgt_schema: std::sync::Arc::new(lens_obj.tgt_schema),
-    }))
+    Ok(alloc_staged_lens(staged))
 }
 
 /// Get the complement spec for a protolens chain at a schema.
@@ -1707,7 +1658,13 @@ mod tests {
     }
 
     #[test]
-    fn a_compiled_document_with_multiple_groups_is_not_a_single_lens() {
+    fn a_compiled_document_with_multiple_groups_is_a_lens_of_stages() {
+        #[derive(serde::Deserialize)]
+        struct GetJson {
+            view: serde_json::Value,
+            complement: Vec<u8>,
+        }
+
         let protocol = default_protocol("test");
         let schema = panproto_core::schema::SchemaBuilder::new(&protocol)
             .entry("post")
@@ -1725,7 +1682,7 @@ mod tests {
             .expect("schema builds");
         let schema_handle = slab::alloc(Resource::Schema(std::sync::Arc::new(schema)));
         // The schema declares `derived`, the attribute `compute_field`
-        // writes, so instantiation reaches the group refusal.
+        // writes.
         let doc = serde_json::json!({
             "id": "ordered",
             "source": "s",
@@ -1742,16 +1699,28 @@ mod tests {
 
         let chain_handle =
             compile_lens_document(doc.as_bytes(), "json", "post").expect("document compiles");
-        let error = instantiate_protolens_engine(chain_handle, schema_handle)
-            .expect_err("two normal-form groups are not one lens");
-        assert!(
-            matches!(
-                error,
-                WasmError::LensConstructionFailed { ref reason }
-                    if reason.contains("lens path has 2 normal-form groups")
-            ),
-            "{error}"
-        );
+        let lens_handle = instantiate_protolens_engine(chain_handle, schema_handle)
+            .expect("the document is a lens of stages");
+        let stages = slab::try_get(lens_handle, |r| Ok(staged_lens(r)?.stage_count()));
+        assert!(matches!(stages, Ok(2)), "{stages:?}");
+
+        let source = serde_json::json!({ "text": "t" });
+        let bytes =
+            crate::api::schema::get_json_engine(lens_handle, source.to_string().as_bytes(), "post")
+                .expect("get succeeds");
+        let got: GetJson = rmp_serde::from_slice(&bytes).expect("get payload decodes");
+        assert_eq!(got.view["derived"], "t!");
+        let restored = crate::api::schema::put_json_engine(
+            lens_handle,
+            got.view.to_string().as_bytes(),
+            &got.complement,
+            "post",
+        )
+        .expect("put succeeds");
+        let restored: serde_json::Value =
+            serde_json::from_slice(&restored).expect("put returns JSON");
+        assert_eq!(restored, source);
+        slab::free(lens_handle);
 
         slab::free(chain_handle);
         slab::free(schema_handle);

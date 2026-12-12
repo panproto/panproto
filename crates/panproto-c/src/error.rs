@@ -128,38 +128,13 @@ pub enum FfiError {
     #[error("operation error: {0}")]
     Operation(String),
 
-    /// A lens path normalized to more than one group where the entry point
-    /// returns one concrete lens.
-    ///
-    /// The stages of such a path cannot be collapsed into one lens without
-    /// changing what get and put observe, so the entry point refuses rather
-    /// than fusing them.
-    #[error("{operation}: the lens path has {stages} normal-form groups, and one lens is required")]
+    /// A lens of several stages where the entry point takes one compiled
+    /// migration.
+    #[error("the lens has {stages} stages, and one compiled migration is required")]
     NotSingleStage {
-        /// The entry point's operation name, e.g. `"compose"`.
-        operation: &'static str,
-        /// The number of normal-form groups.
+        /// The number of stages.
         stages: usize,
     },
-}
-
-impl FfiError {
-    /// Map a lens error from an operation that must return one lens: a
-    /// multi-group path is [`FfiError::NotSingleStage`], and every other
-    /// error is an [`FfiError::Operation`] prefixed with `operation`.
-    #[must_use]
-    pub fn from_single_lens_error(
-        operation: &'static str,
-        error: &panproto_core::lens::LensError,
-    ) -> Self {
-        match error {
-            panproto_core::lens::LensError::NotSingleStage { stages } => Self::NotSingleStage {
-                operation,
-                stages: *stages,
-            },
-            other => Self::Operation(format!("{operation}: {other}")),
-        }
-    }
 }
 
 impl FfiError {
@@ -322,11 +297,7 @@ mod tests {
             PpStatus::Internal
         );
         assert_eq!(
-            FfiError::NotSingleStage {
-                operation: "compose",
-                stages: 2
-            }
-            .status(),
+            FfiError::NotSingleStage { stages: 2 }.status(),
             PpStatus::NotSingleStage
         );
     }
@@ -427,10 +398,7 @@ mod tests {
             ErrorEnvelope::from(&FfiError::Panic("p".into())),
             ErrorEnvelope::from(&FfiError::Internal("i".into())),
             ErrorEnvelope::from(&FfiError::Operation("o".into())),
-            ErrorEnvelope::from(&FfiError::NotSingleStage {
-                operation: "compose",
-                stages: 2,
-            }),
+            ErrorEnvelope::from(&FfiError::NotSingleStage { stages: 2 }),
         ];
         let tags: Vec<&str> = envs.iter().map(|e| e.tag.as_str()).collect();
         let unique: std::collections::HashSet<&str> = tags.iter().copied().collect();

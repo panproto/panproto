@@ -21,7 +21,7 @@
 //! Complement policies (from the schema's policy sorts) determine how
 //! the complement reacts to view edits.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use panproto_gat::{CoercionClass, DirectedEquation, Name, Theory};
@@ -444,8 +444,8 @@ impl EditLens {
     /// The classification follows from the data-preservation properties
     /// of the compiled migration:
     ///
-    /// - **Iso**: all source vertices and edges survive (bijection) *and*
-    ///   every value transform is invertible.
+    /// - **Iso**: all source vertices and edges survive, none severed
+    ///   (bijection), *and* every value transform is invertible.
     /// - **Lens**: some vertices or edges are dropped but none added
     ///   (projection), or the structure is a bijection but a value
     ///   transform loses information.
@@ -470,11 +470,11 @@ impl EditLens {
             .vertices
             .keys()
             .all(|v| self.compiled.surviving_verts.contains(v));
-        let all_src_edges_survive = self
-            .src_schema
-            .edges
-            .keys()
-            .all(|e| self.compiled.surviving_edges.contains(e));
+        // A severed edge is in the target, but get removes what lies below
+        // it, so it is not kept.
+        let all_src_edges_survive = self.src_schema.edges.keys().all(|e| {
+            self.compiled.surviving_edges.contains(e) && !self.compiled.severed.contains(e)
+        });
         let values_are_invertible = self.compiled.coercion_class() == CoercionClass::Iso;
 
         if all_src_verts_survive && all_src_edges_survive {
@@ -947,13 +947,17 @@ impl EditLens {
                 panproto_inst::complement::tree_id_floor(pipeline.source()).unwrap_or(u32::MAX),
             );
         }
-        // Step 1: anchor survival.
+        // Step 1: anchor survival. A node inserted along a severed edge, or
+        // below one, is dropped whatever its anchor.
         let target_anchor = self
             .compiled
             .vertex_remap
             .get(&node.anchor)
             .unwrap_or(&node.anchor);
-        if !self.compiled.surviving_verts.contains(target_anchor) {
+        if self.compiled.severed.contains(&edge)
+            || self.below_severed_arc(parent)
+            || !self.compiled.surviving_verts.contains(target_anchor)
+        {
             self.complement.dropped_nodes.insert(child_id, node);
             self.complement.dropped_arcs.push((parent, child_id, edge));
             return Ok(TreeEdit::Identity);
@@ -1005,6 +1009,30 @@ impl EditLens {
             node: remapped_node,
             edge: remapped_edge,
         })
+    }
+
+    /// Whether the path from `id` up to its nearest ancestor in the view
+    /// crosses an arc of a severed edge, so that nothing below `id` is in the
+    /// view.
+    fn below_severed_arc(&self, id: u32) -> bool {
+        if self.compiled.severed.is_empty() {
+            return false;
+        }
+        let Some(pipeline) = self.pipeline.as_ref() else {
+            return false;
+        };
+        let mut current = id;
+        let mut seen = HashSet::new();
+        while self.complement.dropped_nodes.contains_key(&current) && seen.insert(current) {
+            let Some((_, Some((parent, edge)))) = pipeline.node_snapshot(current) else {
+                return false;
+            };
+            if self.compiled.severed.contains(&edge) {
+                return true;
+            }
+            current = parent;
+        }
+        false
     }
 
     /// The source parent of `id` in the source as the edits seen so far
@@ -1476,6 +1504,10 @@ impl EditLens {
     /// put refuses, or the translated source disagrees with whole-state put
     /// or its forward replay. No refusal changes the lens. Successful calls
     /// retain the translated word and refresh the complement from get.
+    ///
+    /// The source a call commits is thus the one whole-state tree put
+    /// returns, which that put's gate admitted, and get of it shows the
+    /// edited view node for node.
     pub fn put_edit(&mut self, edit: TreeEdit) -> Result<TreeEdit, EditLensError> {
         if edit.is_identity() {
             return Ok(TreeEdit::Identity);
@@ -1492,6 +1524,8 @@ impl EditLens {
         let translated = with_payloads_of(staged.put_edit_work(edit)?, &expected_source);
         let mut actual_source = source;
         translated.apply(&mut actual_source)?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        let actual_source = crate::fault::apply_edit(actual_source);
         if !crate::laws::tree_identical(&actual_source, &expected_source) {
             return Err(EditLensError::TranslationFailed(
                 "the translated tree edit does not produce the whole-state put source".to_owned(),
@@ -2307,7 +2341,7 @@ mod tests {
     }
 
     use panproto_gat::Name;
-    use panproto_inst::{GInstance, GraphDelta, Node, TreeEdit, WInstance};
+    use panproto_inst::{GInstance, GraphDelta, Node, PutDomainError, TreeEdit, WInstance};
     use panproto_schema::{Edge, Protocol};
     use std::collections::HashMap;
 
@@ -2488,6 +2522,54 @@ mod tests {
             }
             other => panic!("expected SetField, got {other:?}"),
         }
+    }
+
+    /// `put_edit` returns only the source tree put's gate admits: with the
+    /// candidates of that put corrupted it refuses with the gate's refusal,
+    /// and with the source its translated edit gives corrupted it refuses
+    /// as well, the lens unchanged either way.
+    #[test]
+    fn put_edit_ends_with_the_gate_under_an_injected_fault() {
+        let schema = three_node_schema();
+        let instance = three_node_instance();
+        let edit = || TreeEdit::SetField {
+            node_id: 1,
+            field: Name::from("text"),
+            value: panproto_inst::Value::Str("updated".into()),
+        };
+        let fresh = || {
+            let mut lens = EditLens::from_lens(identity_lens(&schema), test_protocol());
+            lens.initialize(&instance).unwrap();
+            lens
+        };
+        let mut unfaulted = fresh();
+        assert!(unfaulted.put_edit(edit()).is_ok());
+
+        let mut gated = fresh();
+        let saved = serde_json::to_value(&gated.complement).unwrap();
+        let refused =
+            crate::fault::with_fault(crate::fault::faults::added_field, || gated.put_edit(edit()));
+        assert!(
+            matches!(&refused, Err(EditLensError::WholeState(error))
+                if matches!(&**error, crate::LensError::PutDomain(violation)
+                    if matches!(**violation, PutDomainError::ViewNotReproduced { .. }))),
+            "{refused:?}"
+        );
+        assert_eq!(serde_json::to_value(&gated.complement).unwrap(), saved);
+
+        let mut translated = fresh();
+        let refused = crate::fault::with_edit_fault(crate::fault::faults::added_field, || {
+            translated.put_edit(edit())
+        });
+        assert!(
+            matches!(&refused, Err(EditLensError::TranslationFailed(_))),
+            "{refused:?}"
+        );
+        assert_eq!(serde_json::to_value(&translated.complement).unwrap(), saved);
+        assert!(crate::instances_equivalent(
+            translated.pipeline.as_ref().unwrap().source(),
+            &instance,
+        ));
     }
 
     #[test]

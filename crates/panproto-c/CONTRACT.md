@@ -29,12 +29,15 @@ conventions for each function.
   `2` Panic, `3` InvalidHandle, `4` TypeMismatch, `5` Serialization,
   `6` Internal, `7` Operation, `8` NotSingleStage. On a non-zero status
   the host calls `pp_last_error_take` to retrieve a CBOR `ErrorEnvelope`.
-- `8` NotSingleStage (envelope tag `not_single_stage`) is returned by
-  `pp_lens_compose` and by `pp_protolens_instantiate` on a compiled
-  document when the resulting lens path normalizes to more than one group.
-  These entry points return one concrete lens, and the groups of such a
-  path cannot be collapsed into one without changing what get and put
-  observe. The message names the operation and the group count.
+- `8` NotSingleStage (envelope tag `not_single_stage`) is returned by an
+  entry point that takes one compiled migration, such as
+  `pp_mig_lift_record`, `pp_mig_serialize_compiled`, and `pp_mig_compose`,
+  for a lens of several stages. `pp_lens_compose` and
+  `pp_protolens_instantiate` return such a lens when no one migration
+  composes the stages. `pp_lens_get_record`, `pp_lens_put_record`,
+  `pp_lens_put_json`, `pp_lens_align_view`, and the law checks take it; its
+  complement is one CBOR value, the map `{ stages: [bytes, ...] }` of the
+  complements of its stages. The message names the number of stages.
 
 ## Resource handle taxonomy
 
@@ -113,7 +116,7 @@ the ordered path normalizes to one concrete lens group.
 | --- | --- |
 | `int32_t pp_hom_find_span(uint32_t src, uint32_t tgt, uint32_t protocol, slice_ref_uint8_t opts, slice_ref_uint8_t constraints, Vec_uint8_t *out)` | CBOR `SearchOptions` and `DomainConstraints` in, `SchemaSpan` out (`apex`, `left`, `right`, `quality`, `quality_lo`, `quality_hi`, `apex_coverage`, `proven_optimal`, `is_total`, `apex_digest`, `legs_are_functorial`); calls `hom_search::find_span_constrained`. The apex is a schema and a schema is well formed only against a protocol, so `protocol` is a `Protocol` handle rather than something read off `src`. Total: two schemas with nothing in common get an empty apex, not an error. |
 | `int32_t pp_hom_span_to_overlap(slice_ref_uint8_t span, Vec_uint8_t *out)` | CBOR `SchemaSpan` in, with `apex_digest` and `legs_are_functorial` optional so a host encoder written against the nine-field form still decodes, `SchemaOverlap` out (`vertex_pairs`, `edge_pairs`, each `(source, target)` and sorted by key); the identification list `schema::schema_pushout` takes. |
-| `int32_t pp_hom_find_morphisms(uint32_t src, uint32_t tgt, slice_ref_uint8_t opts, Vec_uint8_t *out)` | CBOR `SearchOptions` in, `Vec<FoundMorphism>` out; calls `hom_search::find_morphisms`. Returns the morphisms **attaining the optimum**, capped by `max_results`, not the whole hom-set: every element carries the same quality, and empty means no total morphism exists. The engine's own cap of 1024 bounds every value of `max_results` and not only `0`, so no request through this entry point is unbounded. |
+| `int32_t pp_hom_find_morphisms(uint32_t src, uint32_t tgt, slice_ref_uint8_t opts, Vec_uint8_t *out)` | CBOR `SearchOptions` in, `Vec<FoundMorphism>` out; calls `hom_search::find_morphisms`. Returns the morphisms **attaining the optimum**, capped by `max_results`, not the whole hom-set: every element carries the same quality, and empty means no total morphism exists; a search a budget stopped before it proved an answer optimal returns `PpStatus::Operation`. The engine's own cap of 1024 bounds every value of `max_results` and not only `0`, so no request through this entry point is unbounded. |
 | `int32_t pp_hom_find_best_morphism(uint32_t src, uint32_t tgt, slice_ref_uint8_t opts, Vec_uint8_t *out)` | CBOR `Option<FoundMorphism>` out; calls `hom_search::find_best_morphism`. CBOR `null` exactly when no total morphism exists, which for most real schema pairs is the case; `pp_hom_find_span` is the entry point that answers with what they do share. |
 | `int32_t pp_hom_morphism_to_migration(slice_ref_uint8_t morphism, uint32_t *out_handle)` | CBOR `FoundMorphism` in; new `Migration` handle. |
 | `int32_t pp_hom_induce_schema_morphism(slice_ref_uint8_t theory_morphism, uint32_t src, Vec_uint8_t *out)` | CBOR `TheoryMorphism` in, `SchemaMorphism` out; calls `cascade::induce_schema_morphism`. |

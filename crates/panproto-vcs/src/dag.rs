@@ -263,11 +263,17 @@ pub fn log_walk_with_ids(
 ///
 /// Given a path `[c0, c1, c2, ..., cn]` (in chronological order),
 /// composes the migrations `c0→c1`, `c1→c2`, ..., `c(n-1)→cn` into
-/// a single migration `c0→cn`.
+/// a single migration `c0→cn` by composing each step with the suffix
+/// after it. By the [two-step law](fn@panproto_mig::compose), each accepted
+/// suffix is defined on the same inputs as its sequence and gives equivalent
+/// views at `cn`. The induction prepends an original step and uses equivalence
+/// only at `cn`. A later migration could observe differences in an intermediate
+/// view, such as the position of a child it makes unnamed.
 ///
 /// # Errors
 ///
-/// Returns an error if any commit lacks a migration or composition fails.
+/// Returns an error if loading commits, migrations, or schemas fails, or
+/// composing a step with its suffix is refused.
 pub fn compose_path(store: &dyn Store, path: &[ObjectId]) -> Result<Migration, VcsError> {
     Ok(compose_path_reporting(store, path)?.0)
 }
@@ -275,43 +281,63 @@ pub fn compose_path(store: &dyn Store, path: &[ObjectId]) -> Result<Migration, V
 /// Compose migrations along a path, returning the composite together with
 /// a human-readable note for every entry dropped at a composition step.
 ///
-/// Each step composes through [`compose_with_report`](panproto_mig::compose_with_report),
-/// so a vertex, edge, hyper-edge, resolver entry, or label removed because
-/// an intermediate migration did not carry it is reported rather than
-/// vanishing silently.
+/// [`compose_with_report`](panproto_mig::compose_with_report) treats the
+/// preceding path step as its first migration and the suffix as its second.
+/// Reports identify this step and are returned in path order.
 ///
 /// # Errors
 ///
-/// Returns an error if any commit lacks a migration or composition fails.
+/// Returns an error if any commit lacks a migration or a schema, or if
+/// composing a step with its suffix is refused.
 fn compose_path_reporting(
     store: &dyn Store,
     path: &[ObjectId],
 ) -> Result<(Migration, Vec<String>), VcsError> {
-    if path.len() < 2 {
+    let [earlier @ .., before_last, last] = path else {
         return Ok((Migration::empty(), Vec::new()));
-    }
+    };
 
-    // Load the first migration.
-    let first_commit = get_commit(store, path[1])?;
-    let mut composed = get_migration(store, first_commit.migration_id)?;
+    let last_commit = get_commit(store, *last)?;
+    let mut suffix = get_migration(store, last_commit.migration_id)?;
+    let mut suffix_start = get_commit(store, *before_last)?;
+    let mut suffix_start_schema = get_schema(store, suffix_start.schema_id)?;
+    let final_schema = get_schema(store, last_commit.schema_id)?;
+    let last_step = path.len() - 1;
     let mut drop_notes = Vec::new();
 
-    // Compose subsequent migrations, collecting every dropped entry.
-    for window in path.windows(2).skip(1) {
-        let commit = get_commit(store, window[1])?;
-        let mig = get_migration(store, commit.migration_id)?;
-        let (next, report) = panproto_mig::compose_with_report(&composed, &mig)?;
-        drop_notes.extend(report.to_lines());
-        composed = next;
+    for (index, &first_id) in earlier.iter().enumerate().rev() {
+        let first_migration = get_migration(store, suffix_start.migration_id)?;
+        let first_commit = get_commit(store, first_id)?;
+        let first_schema = get_schema(store, first_commit.schema_id)?;
+        let (next, report) = panproto_mig::compose_with_report(
+            &first_migration,
+            &suffix,
+            &first_schema,
+            &suffix_start_schema,
+            &final_schema,
+        )?;
+        let step = index + 1;
+        let notes: Vec<_> = report
+            .to_lines()
+            .into_iter()
+            .map(|note| {
+                format!("{note} [path step {step} followed by suffix ending at step {last_step}]")
+            })
+            .collect();
+        drop_notes.push(notes);
+        suffix_start = first_commit;
+        suffix_start_schema = first_schema;
+        suffix = next;
     }
 
-    Ok((composed, drop_notes))
+    Ok((suffix, drop_notes.into_iter().rev().flatten().collect()))
 }
 
 /// Compose migrations along a path and check composition coherence.
 ///
-/// Given a path `[c0, c1, ..., cn]`, composes step-wise migrations
-/// and then validates the result against GAT-level coherence conditions:
+/// Given a path `[c0, c1, ..., cn]`, composes its migrations as in
+/// [`compose_path`] and validates the result against GAT-level coherence
+/// conditions:
 ///
 /// 1. **Structural coherence**: every vertex in the composed migration's
 ///    image actually exists in the target schema.
@@ -915,6 +941,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig01_id = store.put(&Object::Migration {
             src: s0_id,
@@ -937,6 +964,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig12_id = store.put(&Object::Migration {
             src: s1_id,
@@ -968,6 +996,106 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_path_refuses_a_relabel_that_exposes_reordered_siblings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use panproto_mig::{ComposeError, ComposeRefusal};
+        use panproto_schema::{Edge, Protocol, SchemaBuilder};
+
+        let edge = |src: &str, tgt: &str, name: Option<&str>| Edge {
+            src: src.into(),
+            tgt: tgt.into(),
+            kind: "prop".into(),
+            name: name.map(Name::from),
+        };
+        let schema = |vertices: &[&str], edges: &[Edge]| {
+            let protocol = Protocol::default();
+            let mut builder = SchemaBuilder::new(&protocol);
+            for vertex in vertices {
+                builder = builder.vertex(vertex, "object", None)?;
+            }
+            for edge in edges {
+                builder = builder.edge(&edge.src, &edge.tgt, &edge.kind, edge.name.as_deref())?;
+            }
+            builder.build()
+        };
+        let migration = |vertices: &[&str], images: &[(Edge, Edge)]| Migration {
+            vertex_map: vertices.iter().map(|&v| (v.into(), v.into())).collect(),
+            edge_map: images.iter().cloned().collect(),
+            ..Migration::empty()
+        };
+
+        let (ad, dx) = (edge("a", "d", Some("d")), edge("d", "x", Some("x")));
+        let (aq, qy) = (edge("a", "q", Some("q")), edge("q", "y", Some("y")));
+        let (named_x, y) = (edge("a", "x", Some("x")), edge("a", "y", None));
+        let unnamed_x = edge("a", "x", None);
+        let src = schema(
+            &["a", "d", "q", "x", "y"],
+            &[ad, dx, aq.clone(), qy.clone()],
+        )?;
+        let first = schema(
+            &["a", "q", "x", "y"],
+            &[aq.clone(), qy.clone(), named_x.clone()],
+        )?;
+        let second = schema(&["a", "x", "y"], &[named_x.clone(), y.clone()])?;
+        let last = schema(&["a", "x", "y"], &[unnamed_x.clone(), y.clone()])?;
+
+        // The first two steps synthesize x and y in that order. A prefix
+        // composite can change their relative order while x is named. The
+        // final relabel makes both arcs unnamed, so the order is observed.
+        let steps = [
+            (
+                first,
+                migration(&["a", "q", "x", "y"], &[(aq.clone(), aq), (qy.clone(), qy)]),
+            ),
+            (
+                second,
+                migration(&["a", "x", "y"], &[(named_x.clone(), named_x.clone())]),
+            ),
+            (
+                last,
+                migration(&["a", "x", "y"], &[(named_x, unnamed_x), (y.clone(), y)]),
+            ),
+        ];
+        let mut store = MemStore::new();
+        let mut src = crate::tree::store_schema_as_tree(&mut store, src)?;
+        let mut parent = store.put(&Object::Commit(
+            CommitObject::builder(src, "test", "test", "source")
+                .timestamp(0)
+                .build(),
+        ))?;
+        let mut path = vec![parent];
+        for (schema, mapping) in steps {
+            let tgt = crate::tree::store_schema_as_tree(&mut store, schema)?;
+            let migration_id = store.put(&Object::Migration { src, tgt, mapping })?;
+            parent = store.put(&Object::Commit(
+                CommitObject::builder(tgt, "test", "test", "step")
+                    .timestamp(1)
+                    .parents(vec![parent])
+                    .migration_id(migration_id)
+                    .build(),
+            ))?;
+            path.push(parent);
+            src = tgt;
+        }
+
+        compose_path(&store, &path[..3])?;
+        let plain = compose_path(&store, &path);
+        let checked = compose_path_with_coherence(&store, &path);
+        for result in [plain, checked.map(|result| result.migration)] {
+            assert!(
+                matches!(
+                    &result,
+                    Err(VcsError::Compose(ComposeError::Inexpressible(
+                        ComposeRefusal::SiblingOrder { vertex },
+                    ))) if vertex == "a"
+                ),
+                "{result:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn coherence_short_path_no_warnings() -> Result<(), Box<dyn std::error::Error>> {
         let (store, ids) = build_migration_history()?;
         let result = compose_path_with_coherence(&store, &ids[0..1])?;
@@ -996,6 +1124,11 @@ mod tests {
             result.migration.vertex_map.get(&Name::from("a")),
             Some(&Name::from("a")),
         );
+
+        assert!(result.coherence_warnings.iter().any(|warning| {
+            warning.contains("compose dropped vertex `b`")
+                && warning.ends_with("[path step 1 followed by suffix ending at step 2]")
+        }));
 
         // No structural coherence warnings: "a" exists in target schema.
         assert!(
@@ -1030,6 +1163,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let bad_mig_id = store.put(&Object::Migration {
             src: s_src_id,
@@ -1085,6 +1219,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig_id = store.put(&Object::Migration {
             src: s_src_id,
@@ -1166,6 +1301,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig01_id = store.put(&Object::Migration {
             src: s0_id,
@@ -1189,6 +1325,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig12_id = store.put(&Object::Migration {
             src: s1_id,
@@ -1276,6 +1413,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig01_id = store.put(&Object::Migration {
             src: s0_id,
@@ -1299,6 +1437,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         let mig12_id = store.put(&Object::Migration {
             src: s1_id,

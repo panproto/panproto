@@ -1,0 +1,11 @@
+person = {
+  age: int,
+  name: tstr,
+  employer: tstr,
+}
+
+dog = {
+  age: int,
+  name: tstr,
+  leash-length: float,
+}

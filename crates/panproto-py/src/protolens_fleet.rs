@@ -8,7 +8,6 @@
 //! the chain's stages, as ``ProtolensChain.instantiate`` does.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use pyo3::prelude::*;
 
@@ -95,15 +94,7 @@ pub fn apply_to_fleet(
             continue;
         }
         match chain.instantiate_at(&schema.inner, &protocol.inner) {
-            Ok(lens) => applied.push((
-                name,
-                Py::new(
-                    py,
-                    PyLens {
-                        inner: Arc::new(lens),
-                    },
-                )?,
-            )),
+            Ok(inner) => applied.push((name, Py::new(py, PyLens { inner })?)),
             Err(e) => {
                 skipped.insert(name, vec![format!("instantiation failed: {e}")]);
             }

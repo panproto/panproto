@@ -207,6 +207,62 @@ pub enum PutDomainError {
         /// The refusal.
         reason: crate::keys::KeyingError,
     },
+    /// A dropped source edge would be restored at a view node whose restored
+    /// anchor is not the edge's endpoint.
+    ResidueEndpointMoved {
+        /// The node.
+        elem: ViewRef,
+        /// The label of the dropped edge.
+        edge: Box<SEdge>,
+        /// The node's restored anchor.
+        found: Name,
+    },
+    /// Put pulled the element back through one branch of a case and the
+    /// restored source selects another, on which get does not show the view;
+    /// the branches of the first case at which the runs differ.
+    CaseBranchSwitched {
+        /// The element.
+        elem: ViewRef,
+        /// The branch put pulled the element back through.
+        inverted: Option<usize>,
+        /// The branch get selects on the restored source.
+        selected: Option<usize>,
+    },
+}
+
+/// The clause on restored residue: each dropped edge of `complement` that the
+/// restored source holds, whose label is a schema edge, at a view node (of no
+/// dropped id) whose restored anchor is not the label's endpoint.
+pub(super) fn moved_residue(
+    schema: &Schema,
+    view: &Graph,
+    complement: &crate::restrict::Complement,
+    restored: &Graph,
+) -> Vec<PutDomainError> {
+    let mut errors = Vec::new();
+    for (id, edge) in &complement.dropped_edges {
+        if !schema.edges.contains(&edge.label) || restored.edges.get(id) != Some(edge) {
+            continue;
+        }
+        let (Some(src), Some(tgt)) = (restored.nodes.get(&edge.src), restored.nodes.get(&edge.tgt))
+        else {
+            continue;
+        };
+        for (node, found, endpoint) in [
+            (edge.src, &src.anchor, &edge.label.src),
+            (edge.tgt, &tgt.anchor, &edge.label.tgt),
+        ] {
+            let kept = !complement.dropped_nodes.contains_key(&node);
+            if kept && view.nodes.contains_key(&node) && found != endpoint {
+                errors.push(PutDomainError::ResidueEndpointMoved {
+                    elem: ViewRef::Node(node),
+                    edge: Box::new(edge.label.clone()),
+                    found: found.clone(),
+                });
+            }
+        }
+    }
+    errors
 }
 
 impl PutDomainError {
@@ -229,6 +285,8 @@ impl PutDomainError {
             Self::MalformedFan { node, .. } => (10, Some(ViewRef::Node(*node))),
             Self::SurvivalPredicateRefused { elem, .. } => (11, Some(elem.clone())),
             Self::KeyRefused { .. } => (12, None),
+            Self::ResidueEndpointMoved { elem, .. } => (13, Some(elem.clone())),
+            Self::CaseBranchSwitched { elem, .. } => (14, Some(elem.clone())),
         }
     }
 
@@ -273,6 +331,14 @@ impl PutDomainError {
                 ) => left_table
                     .cmp(right_table)
                     .then_with(|| left_key.cmp(right_key)),
+                (
+                    Self::ResidueEndpointMoved {
+                        edge: left_edge, ..
+                    },
+                    Self::ResidueEndpointMoved {
+                        edge: right_edge, ..
+                    },
+                ) => left_edge.cmp(right_edge),
                 _ => Ordering::Equal,
             })
     }

@@ -1329,24 +1329,37 @@ impl<'a> Search<'a> {
             || TreeRuns::new(&baseline, self.plan),
             |outside| TreeRuns::with_outside(&baseline, outside.source, self.plan),
         );
+        // An inverse reads the source structure, whatever the contents
+        // tried, as the candidates' inverses do: what it gives depends on
+        // no coordinate's search.
+        let config = panproto_expr::EvalConfig::default();
+        let invert = |id: u32, expr: &panproto_expr::Expr, env: &panproto_expr::Env| {
+            panproto_inst::eval_with_instance(expr, env, &config, &self.structure, Some(id)).ok()
+        };
         for &id in world.ids.iter() {
             let run = runs.run(id);
             #[cfg(test)]
             self.runs.set(self.runs.get() + 1);
+            let refused = run.error.is_some();
             error = error.or(run.error);
             let trace = asymmetric::TransformTrace {
                 operations: run.operations,
                 fields: run.fields,
                 value: run.value,
                 columns: self.columns.get(&id).cloned().unwrap_or_default(),
+                refused,
+                choices: run.case_choices,
             };
-            if let Some(node) = source.nodes.get_mut(&id) {
+            // A run that refuses carries no edit back: the node keeps its
+            // baseline payload, and the replay alone decides it.
+            if !refused && let Some(node) = source.nodes.get_mut(&id) {
                 asymmetric::restore_traced_fields(
                     node,
                     &world.view.nodes[&id],
                     &trace,
                     self.complement.original_extra_fields.contains_key(&id)
                         || self.complement.identity.is_some(),
+                    &|expr, env| invert(id, expr, env),
                 );
             }
             traces.insert(id, trace);
@@ -1356,6 +1369,7 @@ impl<'a> Search<'a> {
             &traces,
             &world.children,
             &mut source.nodes,
+            &invert,
         );
         let restored: Vec<Content> = part
             .iter()

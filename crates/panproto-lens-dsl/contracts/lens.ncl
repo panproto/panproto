@@ -26,7 +26,7 @@
   AddFieldSpec = {
     name | String,
     kind | String,
-    fallback | optional,
+    "default" | optional,
     expr | String | optional,
   },
 
@@ -42,6 +42,22 @@
     expr | String,
     inverse | String | optional,
     coercion | Coercion | optional,
+  },
+
+  # A case branch: a predicate over the record's full fiber and the
+  # value-level steps it runs. `then` is a Nickel keyword, so the field name
+  # is quoted.
+  CaseBranchSpec = {
+    when | String,
+    "then" | Array Dyn,
+  },
+
+  # Ordered branches, the first whose predicate is `true` running; a record
+  # no branch selects runs `otherwise`, which, absent or empty, leaves it
+  # unchanged.
+  CaseSpec = {
+    branches | Array CaseBranchSpec,
+    otherwise | Array Dyn | optional,
   },
 
   HoistSpec = {
@@ -88,7 +104,7 @@
   AddSortSpec = {
     name | String,
     kind | String,
-    fallback | optional,
+    "default" | optional,
   },
 
   AddOpSpec = {
@@ -110,6 +126,7 @@
     add_field | AddFieldSpec | optional,
     apply_expr | ApplyExprSpec | optional,
     compute_field | ComputeFieldSpec | optional,
+    case | CaseSpec | optional,
     hoist_field | HoistSpec | optional,
     nest_field | NestSpec | optional,
     scoped | { focus | String, inner | Array Dyn } | optional,
@@ -129,8 +146,7 @@
   # -- Rule contracts --
 
   FeaturePattern = {
-    name | String | optional,
-    type_id | String | optional,
+    name | String,
   },
 
   Replacement = {
@@ -188,9 +204,15 @@
     weight | Number | optional,
   },
 
+  Stringency = std.contract.from_predicate (fun x =>
+    x == "strict" || x == "balanced" || x == "lenient" || x == "exploratory"
+  ),
+
   HintSpec = {
     anchors | { _ : String } | optional,
     constraints | Array Constraint | optional,
+    stringency | Stringency | optional,
+    alias_clusters | Array (Array String) | optional,
   },
 
   AutoSpec = {
@@ -218,6 +240,19 @@
     rules | Array Rule | optional,
     compose | ComposeSpec | optional,
     auto | AutoSpec | optional,
+    from_diff | {} | optional,
+    symmetric | { left | Array Step, right | Array Step, focus | String | optional } | optional,
+
+    directed_equations | Array {
+      name | String,
+      lhs | String,
+      rhs | String,
+      impl | String,
+      inverse | String | optional,
+      source_kind | String | optional,
+      target_kind | String | optional,
+      coercion | Coercion | optional,
+    } | optional,
 
     passthrough | Passthrough | optional,
     invertible | Bool | optional,
@@ -237,12 +272,12 @@
 
   rename = fun _old _new => { rename_field = { old = _old, new = _new } },
 
-  add = fun _name _kind _fallback => {
-    add_field = { name = _name, kind = _kind, fallback = _fallback }
+  add = fun _name _kind _default => {
+    add_field = { name = _name, kind = _kind, "default" = _default }
   },
 
-  add_computed = fun _name _kind _fallback _expr => {
-    add_field = { name = _name, kind = _kind, fallback = _fallback, expr = _expr }
+  add_computed = fun _name _kind _default _expr => {
+    add_field = { name = _name, kind = _kind, "default" = _default, expr = _expr }
   },
 
   apply = fun _field _expr => {
@@ -259,6 +294,12 @@
 
   compute_invertible = fun _target _expr _inverse => {
     compute_field = { target = _target, expr = _expr, inverse = _inverse, coercion = "iso" }
+  },
+
+  when = fun _when _then => { when = _when, "then" = _then },
+
+  case_of = fun _branches _otherwise => {
+    case = { branches = _branches, otherwise = _otherwise }
   },
 
   hoist = fun _parent _intermediate _child => {
@@ -317,8 +358,8 @@
     }
   },
 
-  add_sort = fun _name _kind _fallback => {
-    add_sort = { name = _name, kind = _kind, fallback = _fallback }
+  add_sort = fun _name _kind _default => {
+    add_sort = { name = _name, kind = _kind, "default" = _default }
   },
 
   drop_sort = fun _name => { drop_sort = _name },
@@ -374,10 +415,10 @@
   # -- Template helpers --
 
   counter_fields = fun _fields =>
-    _fields |> std.array.map (fun _f => { add_field = { name = _f, kind = "integer", fallback = 0 } }),
+    _fields |> std.array.map (fun _f => { add_field = { name = _f, kind = "integer", "default" = 0 } }),
 
   string_fields = fun _fields =>
-    _fields |> std.array.map (fun _f => { add_field = { name = _f, kind = "string", fallback = "" } }),
+    _fields |> std.array.map (fun _f => { add_field = { name = _f, kind = "string", "default" = "" } }),
 
   map_name = fun _from _to => {
     pattern = { name = _from },

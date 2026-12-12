@@ -29,7 +29,7 @@
 --   record is reified to an "Panproto.Instance" 'Instance', CBOR-encoded
 --   with 'encodeInstance', and the result is decoded with
 --   'decodeInstance' and re-ingested.
--- * 'composeMigrations' → @pp_mig_compose@ (@helpers::compose_compiled@).
+-- * 'composeMigrations' → @pp_mig_compose@ (@mig::compose_compiled@).
 --   Two compiled handles in, one fresh bare-@Migration@ handle out.
 -- * 'invertMigration' → @pp_mig_invert@ (@mig::invert@). CBOR
 --   'Migration' in and out, decoded with 'decodeMigration'.
@@ -107,8 +107,7 @@ import Panproto.Rust.Handle
 
 -- | The compiled-migration representation for the 'Rust' backend: an
 -- opaque slab handle pointing at a @MigrationWithSchemas@ resource (the
--- output of @pp_mig_compile@) or, after 'composeMigrations', a bare
--- @Migration@ resource. The Rust @CompiledMigration@ is handle-backed
+-- output of @pp_mig_compile@ and of 'composeMigrations'). The Rust @CompiledMigration@ is handle-backed
 -- rather than a serializable value, so this is just the @u32@.
 newtype RustCompiled = RustCompiled Word32
     deriving stock (Eq, Show)

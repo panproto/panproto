@@ -1835,9 +1835,8 @@ fn validation_neutral_graph_anchor(lens: &GraphLens<'_>, target: &str) -> bool {
 }
 
 fn graph_node_restore_is_identity(lens: &GraphLens<'_>, candidate: &Node) -> bool {
-    lens.vl
-        .restore(candidate, None, None)
-        .is_ok_and(|(fields, value)| fields == candidate.fields && value == candidate.value)
+    lens.vl.restore(candidate, None, None)
+        == crate::restrict::Restored::admitted(candidate.fields.clone(), candidate.value.clone())
 }
 
 fn graph_reserved_node_isolated(view: &Graph, complement: &Complement, id: u32) -> bool {
@@ -4474,8 +4473,8 @@ mod graph_basis_tests {
     use crate::pages::lenses::domain::PutDomainError;
     use crate::pages::lenses::graph::{GraphLens, LensError};
     use crate::restrict::{
-        Complement, LayerRefusal, NoValueLayer, PredicateRefusal, PutFieldRefusal, SynthKey,
-        ValueLayer, ValueLayerSemantics, compile,
+        Complement, LayerRefusal, NoValueLayer, PredicateRefusal, PutFieldRefusal, Restored,
+        SynthKey, ValueLayer, ValueLayerSemantics, compile,
     };
     use crate::schema::{
         Cardinality, HyperEdge, Key, KeyPart, KeyRole, KeyScope, NullMatch, OnUnresolved,
@@ -4512,17 +4511,21 @@ mod graph_basis_tests {
             view: &Node,
             _: Option<&BTreeMap<String, Value>>,
             _: Option<&Option<Presence>>,
-        ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
+        ) -> Restored {
             match view.anchor.as_str() {
-                "a" => Err(PutFieldRefusal::TransformNotInvertible {
-                    field: "refused".to_owned(),
-                }),
+                "a" => Restored {
+                    fields: view.fields.clone(),
+                    value: view.value.clone(),
+                    refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                        field: "refused".to_owned(),
+                    }],
+                },
                 "b" => {
                     let mut fields = view.fields.clone();
                     fields.insert("changed".to_owned(), Value::Bool(true));
-                    Ok((fields, view.value.clone()))
+                    Restored::admitted(fields, view.value.clone())
                 }
-                _ => Ok((view.fields.clone(), view.value.clone())),
+                _ => Restored::admitted(view.fields.clone(), view.value.clone()),
             }
         }
     }
@@ -4555,8 +4558,8 @@ mod graph_basis_tests {
             view: &Node,
             _: Option<&BTreeMap<String, Value>>,
             _: Option<&Option<Presence>>,
-        ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-            Ok((view.fields.clone(), view.value.clone()))
+        ) -> Restored {
+            Restored::admitted(view.fields.clone(), view.value.clone())
         }
     }
 

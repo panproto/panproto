@@ -310,14 +310,29 @@ fn put_preserves_view_edit_via_json_reparse_and_remap() {
 
     // The reparse turns the `bio` field the lens adds into a `user.bio`
     // child node, which no source vertex can hold: `put` is strict and
-    // refuses that arc rather than dropping it, since `get` of any source
-    // it wrote back would not give it again.
+    // refuses it rather than dropping it, since `get` of any source it wrote
+    // back would not give it again. The node's anchor has no preimage, so the
+    // domain reports it with no candidates, and the arc into it has no
+    // source edge between restored anchors; the arc comes first in report
+    // order, so `put` refuses it.
     let (bio_id, bio_arc) = remapped
         .arcs
         .iter()
         .find(|(_, child, _)| remapped.nodes[child].anchor == "user.bio")
         .map(|(parent, child, _)| (*child, (*parent, *child)))
         .expect("the reparse adds a user.bio node");
+    let violations = asymmetric::check_put_domain(&lens, &remapped, &complement)
+        .expect_err("the user.bio node is outside the put domain");
+    assert!(
+        violations.iter().any(|violation| matches!(
+            violation,
+            panproto_lens::PutDomainError::AmbiguousReverseAnchor {
+                elem: panproto_inst::ViewRef::Node(node),
+                candidates,
+            } if *node == bio_id && candidates.is_empty()
+        )),
+        "the user.bio node is refused with no candidates: {violations:?}"
+    );
     match asymmetric::put(&lens, &remapped, &complement) {
         Err(panproto_lens::LensError::PutDomain(error)) => match *error {
             panproto_lens::PutDomainError::UnrepresentableViewEdge {
@@ -476,6 +491,7 @@ fn put_preserves_view_edit_with_handcrafted_compiled_migration() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let lens = Lens {

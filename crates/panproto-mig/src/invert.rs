@@ -18,6 +18,19 @@ use rustc_hash::FxHashSet;
 use crate::error::InvertError;
 use crate::migration::Migration;
 
+/// Refuse a migration that severs an edge, whose elements no migration brings
+/// back.
+fn refuse_severed(migration: &Migration) -> Result<(), InvertError> {
+    migration.severed.first().map_or(Ok(()), |edge| {
+        Err(InvertError::EdgeNotBijective {
+            detail: format!(
+                "edge {} -> {} ({}) is severed, so its elements cannot be brought back",
+                edge.src, edge.tgt, edge.kind
+            ),
+        })
+    })
+}
+
 /// Check invertibility and return the inverse migration if possible.
 ///
 /// A migration is invertible iff its vertex map and edge map are both
@@ -29,7 +42,8 @@ use crate::migration::Migration;
 ///
 /// Returns `InvertError` describing why the migration is not invertible:
 /// - `NotBijective` if the vertex map maps distinct sources to the same target
-/// - `EdgeNotBijective` if the edge map is not injective
+/// - `EdgeNotBijective` if the edge map is not injective, or an edge is
+///   severed
 /// - `DroppedVertices` if target vertices are not in the image
 /// - `DroppedEdges` if target edges are not in the image
 /// - `CoercionNotInvertible` if a coercion records no inverse term, so the
@@ -40,6 +54,7 @@ pub fn invert(
     tgt: &Schema,
 ) -> Result<Migration, InvertError> {
     validate_bijectivity(migration, tgt)?;
+    refuse_severed(migration)?;
 
     // Build the inverse migration by swapping keys and values.
     let inv_vertex_map: HashMap<Name, Name> = migration
@@ -164,6 +179,7 @@ pub fn invert(
         // exists to make: it skips composability when either side is `None`.
         domain: migration.codomain.clone(),
         codomain: migration.domain.clone(),
+        severed: std::collections::BTreeSet::new(),
     })
 }
 
@@ -333,6 +349,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result = invert(&mig, &src, &tgt);
@@ -372,6 +389,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let tgt2 = test_schema(&[("a", "object")], &[]);

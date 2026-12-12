@@ -420,9 +420,9 @@ fn assert_recursive_put_domain_refusals(
     fixture: &RecursiveContractionFixture,
 ) {
     let (view, complement) = observation.graph.get.as_ref().unwrap();
-    // The graph checker reports only IdCollision here, but the replacement
-    // changes the source anchor at the endpoint of restored dropped edges.
-    // Thus this counterfactual is not a structurally valid source witness.
+    // The graph checker reports IdCollision alone here: the replacement also
+    // changes the source anchor at the endpoint of restored dropped edges, and
+    // a node of a dropped id is no moved endpoint.
     let mut exact_graph = view.clone();
     let mut colliding = exact_graph.nodes[&0].clone();
     colliding.id = 1;
@@ -440,17 +440,15 @@ fn assert_recursive_put_domain_refusals(
         stripped.dropped_nodes.remove(&1).is_some(),
         "the counterfactual removes exactly the colliding dropped node"
     );
-    assert_eq!(lens.check_put_domain(&exact_graph, &stripped), Ok(()));
-    let restored = lens.put(&exact_graph, &stripped).unwrap();
+    let moved = |src: &str| panproto_reference::lens::PutDomainError::ResidueEndpointMoved {
+        elem: ViewRef::Node(1),
+        edge: Box::new(SEdge::new(src, "m", "prop", Some("m"))),
+        found: "r".to_owned(),
+    };
     assert_eq!(
-        panproto_reference::validation::validate_graph(
-            &fixture.source_schema,
-            &BTreeMap::new(),
-            &restored,
-        )
-        .status,
-        panproto_reference::validation::CheckStatus::Failed,
-        "the checker-admitted replacement must expose its edge-endpoint mismatch"
+        lens.check_put_domain(&exact_graph, &stripped),
+        Err(vec![moved("m"), moved("r")]),
+        "the replacement stands at the endpoints of dropped edges of another anchor"
     );
 
     // Reusing a dropped edge id also inserts an edge with no unique source

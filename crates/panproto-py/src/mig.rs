@@ -96,6 +96,7 @@ pub struct PyMigrationBuilder {
     vertex_map: HashMap<String, String>,
     #[allow(clippy::type_complexity)]
     resolver: HashMap<(String, String), (String, String, String, Option<String>)>,
+    severed: std::collections::BTreeSet<Edge>,
 }
 
 #[pymethods]
@@ -105,6 +106,7 @@ impl PyMigrationBuilder {
         Self {
             vertex_map: HashMap::new(),
             resolver: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -134,6 +136,19 @@ impl PyMigrationBuilder {
                 edge_name.map(str::to_owned),
             ),
         );
+    }
+
+    /// Sever a source edge: ``get`` removes what lies below an arc of it,
+    /// instead of contracting to the nearest vertex above that stays, and the
+    /// complement keeps it.
+    #[pyo3(signature = (edge_src, edge_tgt, edge_kind, edge_name=None))]
+    fn sever(&mut self, edge_src: &str, edge_tgt: &str, edge_kind: &str, edge_name: Option<&str>) {
+        self.severed.insert(Edge {
+            src: Name::from(edge_src),
+            tgt: Name::from(edge_tgt),
+            kind: Name::from(edge_kind),
+            name: edge_name.map(Name::from),
+        });
     }
 
     /// Build the migration specification.
@@ -172,6 +187,7 @@ impl PyMigrationBuilder {
                 coercions: HashMap::new(),
                 domain: None,
                 codomain: None,
+                severed: self.severed.clone(),
             },
         }
     }
@@ -277,7 +293,7 @@ impl PyCompiledMigration {
             inner: view,
             schema: Arc::clone(&self.tgt_schema),
         };
-        Ok((view_inst, PyComplement { inner: complement }))
+        Ok((view_inst, PyComplement::single(complement)))
     }
 
     /// Put: reconstruct the source from a view and the complement a prior
@@ -303,13 +319,8 @@ impl PyCompiledMigration {
     /// Instance
     ///     The reconstructed instance of the source schema.
     fn put(&self, view: &PyInstance, complement: &PyComplement) -> PyResult<PyInstance> {
-        let lens_obj = self.as_lens();
-        let restored = panproto_core::lens::put(&lens_obj, &view.inner, &complement.inner)
-            .map_err(|e| crate::error::MigrationError::new_err(format!("put failed: {e}")))?;
-        Ok(PyInstance {
-            inner: restored,
-            schema: Arc::clone(&self.src_schema),
-        })
+        self.to_lens()
+            .put_with(view, complement, crate::error::MigrationError::new_err)
     }
 
     /// Put: reconstruct the source from a JSON view and the complement a
@@ -342,7 +353,7 @@ impl PyCompiledMigration {
     ///     If the view cannot be aligned to the complement or ``put``
     ///     refuses it.
     fn put_json(&self, view_json: &str, complement: &PyComplement) -> PyResult<String> {
-        crate::lens::put_json_view(&self.as_lens(), view_json, &complement.inner)
+        crate::lens::put_json_view(&self.to_lens().inner, view_json, &complement.stages)
             .map_err(|e| e.into_py(crate::error::MigrationError::new_err))
     }
 
@@ -373,7 +384,7 @@ impl PyCompiledMigration {
     ///     at another vertex than the view ``get`` returned, or no fresh id
     ///     is left.
     fn align_view(&self, view: &PyInstance, complement: &PyComplement) -> PyResult<PyInstance> {
-        crate::lens::align_view(&self.as_lens(), view, &complement.inner)
+        crate::lens::align_view(&self.to_lens().inner, view, &complement.stages)
             .map_err(|e| e.into_py(crate::error::MigrationError::new_err))
     }
 
@@ -388,7 +399,7 @@ impl PyCompiledMigration {
     /// goes through ``auto_generate``.
     fn to_lens(&self) -> PyLens {
         PyLens {
-            inner: Arc::new(self.as_lens()),
+            inner: self.as_lens().into(),
         }
     }
 
@@ -502,10 +513,54 @@ pub fn check_existence(
     convert::to_python(py, &report)
 }
 
-/// Compose two migrations sequentially.
+/// Compose two migrations, ``mig1`` from ``src_schema`` to ``mid_schema`` and
+/// ``mig2`` from ``mid_schema`` to ``tgt_schema``.
+///
+/// ``get`` along the result is ``get`` along ``mig1`` and then ``mig2``, up to
+/// the ids of the edges it contracts to.
+///
+/// Parameters
+/// ----------
+/// mig1 : `Migration`
+///     The migration that runs first.
+/// mig2 : `Migration`
+///     The migration that runs second.
+/// `src_schema` : Schema
+///     The source schema of ``mig1``.
+/// `mid_schema` : Schema
+///     The target schema of ``mig1`` and the source schema of ``mig2``.
+/// `tgt_schema` : Schema
+///     The target schema of ``mig2``.
+///
+/// Returns
+/// -------
+/// `Migration`
+///     The composite, from ``src_schema`` to ``tgt_schema``.
+///
+/// Raises
+/// ------
+/// `MigrationError`
+///     If a migration does not compile between its schemas, or if the two in
+///     sequence are not one migration.
 #[pyfunction]
-pub fn compose_migrations(mig1: &PyMigration, mig2: &PyMigration) -> PyResult<PyMigration> {
-    let composed = mig::compose(&mig1.inner, &mig2.inner)
+pub fn compose_migrations(
+    mig1: &PyMigration,
+    mig2: &PyMigration,
+    src_schema: &PySchema,
+    mid_schema: &PySchema,
+    tgt_schema: &PySchema,
+    py: Python<'_>,
+) -> PyResult<PyMigration> {
+    let composed = py
+        .detach(|| {
+            mig::compose(
+                &mig1.inner,
+                &mig2.inner,
+                &src_schema.inner,
+                &mid_schema.inner,
+                &tgt_schema.inner,
+            )
+        })
         .map_err(|e| crate::error::MigrationError::new_err(format!("compose failed: {e}")))?;
     Ok(PyMigration { inner: composed })
 }

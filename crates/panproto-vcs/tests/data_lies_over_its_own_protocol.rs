@@ -321,7 +321,7 @@ fn a_merge_takes_the_change_either_branch_made() {
         let mut sides = [(None, "abc"), (None, "xyz")];
         sides[change] = (Some(annotation()), "abc");
         let (dir, mut repo) = diverged(&checked(), sides);
-        assert!(repo.merge("side", "alice").unwrap().conflicts.is_empty());
+        assert_eq!(repo.merge("side", "alice").unwrap().conflicts, []);
         assert!(long_is_accepted(&mut repo, dir.path()), "{change}");
         assert_eq!(repo.log(Some(1)).unwrap()[0].parents.len(), 2);
     }

@@ -100,7 +100,9 @@ pub struct EdgeImage {
 impl EdgeImage {
     /// Compile the image of every source schema edge.
     ///
-    /// An edge with an endpoint vertex that does not survive (its image
+    /// A severed edge is [`EdgeFate::Drop`], and it is not one of the source
+    /// edges between its endpoints for the rules below. An edge with an
+    /// endpoint vertex that does not survive (its image
     /// under the vertex map is no surviving vertex) is [`EdgeFate::Drop`].
     /// Otherwise, with `a'` and `b'` the images of its endpoints, the fate
     /// is the tree's decision for a direct arc: the edge's direct image
@@ -141,7 +143,10 @@ impl EdgeImage {
         migration: &CompiledMigration,
         edge: &Edge,
     ) -> Result<EdgeFate, RestrictError> {
-        if !survives(migration, &edge.src) || !survives(migration, &edge.tgt) {
+        if migration.severed.contains(edge)
+            || !survives(migration, &edge.src)
+            || !survives(migration, &edge.tgt)
+        {
             return Ok(EdgeFate::Drop);
         }
         let a = remap(migration, &edge.src);
@@ -280,6 +285,9 @@ impl RestrictPlan {
     /// [`RestrictError::TargetDeclarations`] when a schema's key and
     /// reference declarations are ill formed
     /// ([`panproto_schema::validate_declarations`]);
+    /// [`RestrictError::UndeclaredSeveredEdge`] or
+    /// [`RestrictError::SeveredEdgeHasImage`] for the least severed edge that
+    /// is not a source edge or has an explicit image;
     /// [`RestrictError::IncoherentEdgeImage`] from [`EdgeImage::compile`];
     /// then [`RestrictError::IncoherentPairImage`] from
     /// [`ContractionPlan::compile`]; then
@@ -302,6 +310,7 @@ impl RestrictPlan {
     ) -> Result<Self, RestrictError> {
         panproto_schema::validate_declarations(src).map_err(RestrictError::SourceDeclarations)?;
         panproto_schema::validate_declarations(tgt).map_err(RestrictError::TargetDeclarations)?;
+        check_severed(src, migration)?;
         let plan = Self {
             src_schema: schema_digest(src),
             tgt_schema: schema_digest(tgt),
@@ -522,9 +531,10 @@ impl RestrictPlan {
     }
 
     /// Whether the plan sends every tree to a tree the graph engine also
-    /// gives: false iff some source schema edge between two surviving
-    /// vertices has [`EdgeFate::Drop`], where the tree engine drops the
-    /// arc's subtree but the graph engine drops the edge alone.
+    /// gives: false iff some source schema edge is severed, or some source
+    /// schema edge between two surviving vertices has [`EdgeFate::Drop`],
+    /// where the tree engine drops the arc's subtree but the graph engine
+    /// drops the edge alone.
     ///
     /// Contraction does not decide it: on a tree the walk through dropped
     /// nodes into a surviving node is unique, so tree ancestor contraction
@@ -536,11 +546,18 @@ impl RestrictPlan {
     /// differs from the graph engine's view of the tree's graph form.
     #[must_use]
     pub fn preserves_tree_shape(&self) -> bool {
-        !self.edge_image.fates.iter().any(|(edge, fate)| {
-            matches!(fate, EdgeFate::Drop)
-                && self.anchor_survives(&edge.src)
-                && self.anchor_survives(&edge.tgt)
-        })
+        self.migration.severed.is_empty()
+            && !self.edge_image.fates.iter().any(|(edge, fate)| {
+                matches!(fate, EdgeFate::Drop)
+                    && self.anchor_survives(&edge.src)
+                    && self.anchor_survives(&edge.tgt)
+            })
+    }
+
+    /// Whether the migration severs the source edge `edge`.
+    #[must_use]
+    pub fn severs(&self, edge: &Edge) -> bool {
+        self.migration.severed.contains(edge)
     }
 
     /// The cell layer, when the plan has one.
@@ -554,6 +571,24 @@ impl RestrictPlan {
     pub(crate) fn table_functor(&self) -> Option<&EntityFunctor> {
         self.boundary.as_ref().and_then(|b| b.table.as_ref())
     }
+}
+
+/// Every severed edge is a source edge with no explicit image.
+fn check_severed(src: &Schema, migration: &CompiledMigration) -> Result<(), RestrictError> {
+    for edge in &migration.severed {
+        if !src.edges.contains_key(edge) {
+            return Err(RestrictError::UndeclaredSeveredEdge {
+                edge: Box::new(edge.clone()),
+            });
+        }
+        if let Some(image) = migration.edge_remap.get(edge) {
+            return Err(RestrictError::SeveredEdgeHasImage {
+                edge: Box::new(edge.clone()),
+                image: Box::new(image.clone()),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Check every possible top-level write, in source-anchor and transform
@@ -790,42 +825,6 @@ pub(crate) fn allocate_synthesized(
     Ok(ids)
 }
 
-/// What a survival predicate gives at one element.
-pub(crate) enum PredicateOutcome {
-    /// A verdict: `true` keeps the element, `false` drops it.
-    Verdict(bool),
-    /// The predicate reads what cannot be bound, so it is not evaluated.
-    Unreadable(crate::wtype::Unreadable),
-    /// The evaluation fails.
-    Failed(panproto_expr::ExprError),
-    /// The predicate evaluates to a literal of this type, not a boolean.
-    NotBoolean(String),
-}
-
-impl PredicateOutcome {
-    /// The verdict, or the refusal it is as a [`PredicateRefusal`].
-    pub(crate) fn into_refusal(self) -> Result<bool, crate::error_detail::PredicateRefusal> {
-        use crate::error_detail::PredicateRefusal;
-        use crate::wtype::Unreadable;
-        match self {
-            Self::Verdict(verdict) => Ok(verdict),
-            Self::Unreadable(Unreadable::AmbiguousChildField { field, .. }) => {
-                Err(PredicateRefusal::AmbiguousChildField { field })
-            }
-            Self::Unreadable(Unreadable::StructuralChildNotATree { field, .. }) => {
-                Err(PredicateRefusal::StructuralChildNotATree { field })
-            }
-            Self::Unreadable(Unreadable::ValueNotExpressible {
-                field, value_type, ..
-            }) => Err(PredicateRefusal::ValueNotExpressible { field, value_type }),
-            Self::Failed(source) => Err(PredicateRefusal::EvaluationFailed {
-                message: source.to_string(),
-            }),
-            Self::NotBoolean(got) => Err(PredicateRefusal::NotBoolean { got }),
-        }
-    }
-}
-
 /// The key of a synthesized-id exhaustion in the graph engine's precedence
 /// order: stage 5, `id` 0 for nodes and 1 for edges.
 pub(crate) const fn exhaustion_key(kind: IdKind, error_kind: u8) -> ErrorKey {
@@ -894,44 +893,21 @@ impl RestrictPlan {
         fields: &HashMap<String, Value>,
     ) -> Result<bool, RestrictError> {
         let node = ctx.element();
-        match self.predicate_outcome(anchor, ctx, fields) {
-            PredicateOutcome::Verdict(verdict) => Ok(verdict),
-            PredicateOutcome::Unreadable(refusal) => Err(refusal.into()),
-            PredicateOutcome::Failed(source) => {
-                Err(RestrictError::SurvivalPredicateFailed { node, source })
-            }
-            PredicateOutcome::NotBoolean(got) => Err(RestrictError::SurvivalPredicateFailed {
+        let Some(predicate) = self.migration.conditional_survival.get(anchor) else {
+            return Ok(true);
+        };
+        let env = ctx.environment(predicate, fields)?;
+        let config = panproto_expr::EvalConfig::default();
+        match ctx.eval(predicate, &env, &config) {
+            Ok(panproto_expr::Literal::Bool(verdict)) => Ok(verdict),
+            Ok(other) => Err(RestrictError::SurvivalPredicateFailed {
                 node,
                 source: panproto_expr::ExprError::TypeError {
                     expected: "bool".to_owned(),
-                    got,
+                    got: other.type_name().to_owned(),
                 },
             }),
-        }
-    }
-
-    /// What the survival predicate of `anchor` gives at the element `ctx`
-    /// is at, over its original `fields`: a verdict (`true` without a
-    /// predicate), or why it gives none, in the order
-    /// [`passes_predicate`](Self::passes_predicate) reports.
-    pub(crate) fn predicate_outcome(
-        &self,
-        anchor: &Name,
-        ctx: &TransformContext<'_>,
-        fields: &HashMap<String, Value>,
-    ) -> PredicateOutcome {
-        let Some(predicate) = self.migration.conditional_survival.get(anchor) else {
-            return PredicateOutcome::Verdict(true);
-        };
-        let env = match ctx.environment(predicate, fields) {
-            Ok(env) => env,
-            Err(refusal) => return PredicateOutcome::Unreadable(refusal),
-        };
-        let config = panproto_expr::EvalConfig::default();
-        match ctx.eval(predicate, &env, &config) {
-            Ok(panproto_expr::Literal::Bool(verdict)) => PredicateOutcome::Verdict(verdict),
-            Ok(other) => PredicateOutcome::NotBoolean(other.type_name().to_owned()),
-            Err(source) => PredicateOutcome::Failed(source),
+            Err(source) => Err(RestrictError::SurvivalPredicateFailed { node, source }),
         }
     }
 
@@ -1213,6 +1189,8 @@ impl RestrictError {
             Self::TargetDeclarations(_) => 39,
             Self::UndeclaredTransformField { .. } => 40,
             Self::MultipleArcsOnSingleValuedEdge { .. } => 41,
+            Self::UndeclaredSeveredEdge { .. } => 42,
+            Self::SeveredEdgeHasImage { .. } => 43,
         }
     }
 

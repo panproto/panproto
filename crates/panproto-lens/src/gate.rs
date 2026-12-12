@@ -23,7 +23,7 @@
 use std::collections::BTreeSet;
 
 use panproto_inst::{PutDomainError, ViewRef, WInstance};
-use panproto_schema::Protocol;
+use panproto_schema::{Protocol, Schema};
 
 use crate::Lens;
 use crate::asymmetric::Complement;
@@ -133,7 +133,7 @@ fn verdict(
 /// in each are matched by their synthesis keys, as definition 10 of the
 /// lens chapter of the book states it. The refusal names the first
 /// difference.
-fn tree_refusal(
+pub(crate) fn tree_refusal(
     view: &WInstance,
     complement: &Complement,
     again: &WInstance,
@@ -148,12 +148,41 @@ fn tree_refusal(
     Some(refusal(view.root, difference))
 }
 
+/// Why `again`, the view table `get` shows of a restored source with the
+/// complement `taken`, is not `view`, the view put was given with
+/// `complement`, or `None` where it is: the law equivalence of
+/// [`crate::TableShape`], read on the graph forms of the two instances as
+/// definition 10 of the lens chapter of the book reads graphs. The refusal
+/// names the row of the first difference, or the least row of the view for
+/// a difference of the view as a whole.
+pub(crate) fn table_refusal(
+    view: &panproto_inst::FInstance,
+    complement: &panproto_inst::TableComplement,
+    again: &panproto_inst::FInstance,
+    taken: &panproto_inst::TableComplement,
+) -> Option<LensError> {
+    use crate::lens_shape::LensShape;
+    let difference = crate::lens_shape::table_difference(
+        view,
+        &crate::TableShape::synth_index(view, complement),
+        again,
+        &crate::TableShape::synth_index(again, taken),
+    )?;
+    let whole = view.row_ids().first().map_or(0, |row| row.0);
+    Some(crate::asymmetric::put_domain(
+        PutDomainError::ViewNotReproduced {
+            elem: ViewRef::Row(panproto_inst::RowId(difference.node.unwrap_or(whole))),
+            part: difference.part,
+        },
+    ))
+}
+
 /// The refusal of a candidate whose view shows `difference`, at the node it
 /// is at, or at `whole` for a difference of the view as a whole.
 pub(crate) fn refusal(whole: u32, difference: Difference) -> LensError {
-    crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+    crate::asymmetric::put_domain(PutDomainError::ViewNotReproduced {
         elem: ViewRef::Node(difference.node.unwrap_or(whole)),
-        field: difference.part,
+        part: difference.part,
     })
 }
 
@@ -168,32 +197,50 @@ fn json_divergence(
     view: &serde_json::Value,
     candidate: &WInstance,
 ) -> Option<LensError> {
+    let get = |source: &WInstance| crate::asymmetric::get(lens, source).map(|(view, _)| view);
+    json_divergence_of(
+        (&lens.src_schema, &lens.tgt_schema),
+        &get,
+        protocol,
+        root,
+        view,
+        candidate,
+    )
+}
+
+/// [`json_divergence`] of the lens whose source and target schemas are
+/// `schemas` and whose `get` is `get`.
+pub(crate) fn json_divergence_of(
+    schemas: (&Schema, &Schema),
+    get: &dyn Fn(&WInstance) -> Result<WInstance, LensError>,
+    protocol: &Protocol,
+    root: &str,
+    view: &serde_json::Value,
+    candidate: &WInstance,
+) -> Option<LensError> {
+    let (src_schema, tgt_schema) = schemas;
     let unwritable = |what: &str, error: String| LensError::ComplementMismatch {
         detail: format!("the source put restores {what}: {error}"),
     };
-    let written = match panproto_inst::to_json(&lens.src_schema, candidate) {
+    let written = match panproto_inst::to_json(src_schema, candidate) {
         Ok(written) => written,
         Err(error) => return Some(unwritable("cannot be written as JSON", error.to_string())),
     };
     if !candidate.nodes.contains_key(&candidate.root) {
         return Some(unwritable("has no root", String::new()));
     }
-    let read = match panproto_inst::parse_json(
-        &lens.src_schema,
-        protocol,
-        &candidate.schema_root,
-        &written,
-    ) {
-        Ok(read) => read,
-        Err(error) => {
-            return Some(unwritable(
-                "does not read back from its JSON",
-                error.to_string(),
-            ));
-        }
-    };
-    let again = match crate::asymmetric::get(lens, &read) {
-        Ok((again, _)) => again,
+    let read =
+        match panproto_inst::parse_json(src_schema, protocol, &candidate.schema_root, &written) {
+            Ok(read) => read,
+            Err(error) => {
+                return Some(unwritable(
+                    "does not read back from its JSON",
+                    error.to_string(),
+                ));
+            }
+        };
+    let again = match get(&read) {
+        Ok(again) => again,
         Err(error) => {
             return Some(unwritable(
                 "read back from its JSON has no view",
@@ -203,13 +250,13 @@ fn json_divergence(
     };
     if again.schema_root.as_str() != root {
         return Some(crate::asymmetric::put_domain(
-            PutDomainError::TransformNotInvertible {
+            PutDomainError::ViewNotReproduced {
                 elem: ViewRef::Node(read.root),
-                field: "__schema_root__".to_owned(),
+                part: "__schema_root__".to_owned(),
             },
         ));
     }
-    let shown = match panproto_inst::to_json(&lens.tgt_schema, &again) {
+    let shown = match panproto_inst::to_json(tgt_schema, &again) {
         Ok(shown) => shown,
         Err(error) => {
             return Some(unwritable(
@@ -219,9 +266,9 @@ fn json_divergence(
         }
     };
     first_difference(view, &shown, String::new()).map(|at| {
-        crate::asymmetric::put_domain(PutDomainError::TransformNotInvertible {
+        crate::asymmetric::put_domain(PutDomainError::ViewNotReproduced {
             elem: ViewRef::Node(read.root),
-            field: at,
+            part: at,
         })
     })
 }
@@ -277,17 +324,16 @@ fn comparable(complement: &Complement) -> serde_json::Value {
     value
 }
 
-/// `candidate`, or, under fault injection, what the injected fault makes
-/// of it.
+/// Apply the configured fault to the candidate.
+#[cfg(any(test, feature = "fault-injection"))]
 fn corrupted(candidate: WInstance) -> WInstance {
-    #[cfg(any(test, feature = "fault-injection"))]
-    {
-        crate::fault::apply(candidate)
-    }
-    #[cfg(not(any(test, feature = "fault-injection")))]
-    {
-        candidate
-    }
+    crate::fault::apply(candidate)
+}
+
+/// Pass through the candidate when fault injection is disabled.
+#[cfg(not(any(test, feature = "fault-injection")))]
+const fn corrupted(candidate: WInstance) -> WInstance {
+    candidate
 }
 
 /// The source put restores from `view` and `complement` reading the view
@@ -347,8 +393,11 @@ pub enum SerializedPutError {
 /// The view is read under the lens's target schema and `target_protocol`,
 /// the protocol of the target schema, at the vertex the complement records
 /// the root of the view `get` returned at; aligned to the complement
-/// ([`align_view_to_complement`](crate::align_view_to_complement)); its
-/// computed fields folded among their nodes' fields
+/// ([`align_view_to_complement`](crate::align_view_to_complement)); each
+/// node's synthesized children placed after its other children, in the
+/// order get gives them, which the reader, ordering children by the schema's
+/// edges, does not record; its computed fields folded among their nodes'
+/// fields
 /// ([`fold_computed_children_into_fields`](crate::fold_computed_children_into_fields));
 /// and put. The source returned is one whose JSON, read back under the
 /// source schema and `source_protocol`, the protocol of the source schema,
@@ -371,6 +420,19 @@ pub fn put_serialized(
     view: &serde_json::Value,
     complement: &Complement,
 ) -> Result<serde_json::Value, SerializedPutError> {
+    let source = put_serialized_source(lens, source_protocol, target_protocol, view, complement)?;
+    panproto_inst::to_json(&lens.src_schema, &source)
+        .map_err(|error| SerializedPutError::Write(format!("to_json failed: {error}")))
+}
+
+/// The source [`put_serialized`] returns, before it is written as JSON.
+pub(crate) fn put_serialized_source(
+    lens: &Lens,
+    source_protocol: &Protocol,
+    target_protocol: &Protocol,
+    view: &serde_json::Value,
+    complement: &Complement,
+) -> Result<WInstance, SerializedPutError> {
     let root = complement
         .view_positions
         .values()
@@ -387,7 +449,8 @@ pub fn put_serialized(
         SerializedPutError::Read(format!("the view cannot be written: {error}"))
     })?;
     let aligned = crate::align_view_to_complement(lens, &parsed, complement)?;
-    let folded = crate::fold_computed_children_into_fields(lens, &aligned, complement);
+    let ordered = crate::asymmetric::with_synthesized_siblings_last(&aligned, complement);
+    let folded = crate::fold_computed_children_into_fields(lens, &ordered, complement);
     let (source, _) = crate::asymmetric::put_with_identity_on(
         lens,
         &folded,
@@ -400,8 +463,7 @@ pub fn put_serialized(
             view: written,
         },
     )?;
-    panproto_inst::to_json(&lens.src_schema, &source)
-        .map_err(|error| SerializedPutError::Write(format!("to_json failed: {error}")))
+    Ok(source)
 }
 
 /// Put a view given as JSON through a lens that is an isomorphism, with no
@@ -422,6 +484,26 @@ pub fn put_serialized_without_complement(
     root: &str,
     view: &serde_json::Value,
 ) -> Result<serde_json::Value, SerializedPutError> {
+    let source = put_serialized_source_without_complement(
+        lens,
+        source_protocol,
+        target_protocol,
+        root,
+        view,
+    )?;
+    panproto_inst::to_json(&lens.src_schema, &source)
+        .map_err(|error| SerializedPutError::Write(format!("to_json failed: {error}")))
+}
+
+/// The source [`put_serialized_without_complement`] returns, before it is
+/// written as JSON.
+pub(crate) fn put_serialized_source_without_complement(
+    lens: &Lens,
+    source_protocol: &Protocol,
+    target_protocol: &Protocol,
+    root: &str,
+    view: &serde_json::Value,
+) -> Result<WInstance, SerializedPutError> {
     let parsed = panproto_inst::parse_json(&lens.tgt_schema, target_protocol, root, view)
         .map_err(|error| SerializedPutError::Read(format!("parse failed: {error}")))?;
     let written = panproto_inst::to_json(&lens.tgt_schema, &parsed).map_err(|error| {
@@ -432,6 +514,5 @@ pub fn put_serialized_without_complement(
     if let Some(error) = json_divergence(lens, source_protocol, root, &written, &source) {
         return Err(error.into());
     }
-    panproto_inst::to_json(&lens.src_schema, &source)
-        .map_err(|error| SerializedPutError::Write(format!("to_json failed: {error}")))
+    Ok(source)
 }

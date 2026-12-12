@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use panproto_expr::limits::{LimitExceeded, Resource, ResourceLimits};
 use panproto_inst::{AnyInstance, FInstance, GInstance, ResolutionComplement, WInstance};
 use panproto_schema::{InstanceShapeKind, Schema};
 
@@ -184,6 +185,7 @@ impl ProtocolCodec for crate::xml_codec::XmlCodec {}
 #[allow(deprecated)]
 impl ProtocolCodec for crate::tabular_codec::TabularCodec {}
 impl ProtocolCodec for crate::annotation::conllu::ConlluCodec {}
+impl ProtocolCodec for crate::data_schema::bson::BsonCodec {}
 impl ProtocolCodec for crate::byte_tabular::ByteTabularCodec {
     fn parse_functor_preserving(
         &self,
@@ -320,11 +322,24 @@ impl ProtocolCodec for crate::unified_codec::UnifiedCodec {
 /// let instance = registry.parse_wtype("openapi", &schema, &bytes)?;
 /// let emitted = registry.emit_wtype("openapi", &schema, &instance)?;
 /// ```
+///
+/// # Resource limits
+///
+/// Every parse through the registry is held to its [`ResourceLimits`],
+/// [`ResourceLimits::defaults`] unless [`set_limits`](Self::set_limits) or
+/// [`with_limits`](Self::with_limits) says otherwise. Input longer than
+/// `input_bytes` is refused before any codec reads it. A decoded instance
+/// with more than `graph_elements` elements (a tree's nodes, arcs and fans;
+/// a table's rows and foreign-key pairs; a graph's nodes and edges), or a
+/// tree with a node more than `depth` arcs below its root, is refused before
+/// it is returned. Each refusal is [`ParseInstanceError::LimitExceeded`],
+/// naming the resource and its bound. A bound of `0` imposes nothing.
 pub struct ProtocolRegistry {
     codecs: HashMap<String, Box<dyn ProtocolCodec>>,
     graph_codecs: HashMap<String, Box<dyn GraphCodec>>,
     table_codecs: HashMap<String, Box<dyn TableCodec>>,
     routes: HashMap<String, RegisteredResolutionRoute>,
+    limits: ResourceLimits,
 }
 
 /// The codec a resolution route reads its syntactic source with.
@@ -350,7 +365,46 @@ impl ProtocolRegistry {
             graph_codecs: HashMap::new(),
             table_codecs: HashMap::new(),
             routes: HashMap::new(),
+            limits: ResourceLimits::defaults(),
         }
+    }
+
+    /// The resource limits every parse through this registry is held to.
+    #[must_use]
+    pub const fn limits(&self) -> &ResourceLimits {
+        &self.limits
+    }
+
+    /// Hold every later parse through this registry to `limits`.
+    pub const fn set_limits(&mut self, limits: ResourceLimits) {
+        self.limits = limits;
+    }
+
+    /// This registry, holding every parse to `limits`.
+    #[must_use]
+    pub const fn with_limits(mut self, limits: ResourceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Refuse input longer than the `input_bytes` bound, before any codec
+    /// reads it; the refusal's offset is the first byte past the bound.
+    fn admit_input(&self, protocol: &str, input: &[u8]) -> Result<(), ParseInstanceError> {
+        let length = u64::try_from(input.len()).unwrap_or(u64::MAX);
+        self.limits
+            .budget()
+            .charge(Resource::InputBytes, length)
+            .map_err(|exceeded| limit_refusal(protocol, exceeded, Some(exceeded.limit)))
+    }
+
+    /// Return `decoded` if its elements and depth are within the bounds.
+    fn admit<T: Measured>(&self, protocol: &str, decoded: T) -> Result<T, ParseInstanceError> {
+        let budget = self.limits.budget();
+        budget
+            .charge(Resource::GraphElements, decoded.elements())
+            .and_then(|()| budget.enter(decoded.depth()))
+            .map_err(|exceeded| limit_refusal(protocol, exceeded, None))?;
+        Ok(decoded)
     }
 
     /// Register a codec for a protocol.
@@ -413,9 +467,12 @@ impl ProtocolRegistry {
             Err(crate::error::UnifiedCodecError::MissingGrammar { .. }) => {
                 // Expected: grammar feature disabled.
             }
-            Err(err @ crate::error::UnifiedCodecError::ParserInit { .. }) => {
+            Err(
+                err @ (crate::error::UnifiedCodecError::ParserInit { .. }
+                | crate::error::UnifiedCodecError::SchemaInit { .. }),
+            ) => {
                 eprintln!(
-                    "panproto-io: bundled grammar failed parser initialisation; \
+                    "panproto-io: bundled codec failed initialisation; \
                      skipping registration: {err}"
                 );
             }
@@ -609,9 +666,12 @@ impl ProtocolRegistry {
         schema: &Schema,
         input: &[u8],
     ) -> Result<GInstance, ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let key = registry_key(protocol);
         if let Some(codec) = self.graph_codecs.get(&key) {
-            return codec.parse_graph(schema, input);
+            return codec
+                .parse_graph(schema, input)
+                .and_then(|graph| self.admit(protocol, graph));
         }
         if self.route_targets(&key, InstanceShapeKind::Graph) {
             return match self.parse_semantic(
@@ -687,9 +747,12 @@ impl ProtocolRegistry {
         schema: &Schema,
         input: &[u8],
     ) -> Result<FInstance, ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let key = registry_key(protocol);
         if let Some(codec) = self.table_codecs.get(&key) {
-            return codec.parse_table(schema, input);
+            return codec
+                .parse_table(schema, input)
+                .and_then(|table| self.admit(protocol, table));
         }
         if !self.has_native(&key, InstanceShapeKind::Table)
             && self.route_targets(&key, InstanceShapeKind::Table)
@@ -782,11 +845,14 @@ impl ProtocolRegistry {
         schema: &Schema,
         input: &[u8],
     ) -> Result<WInstance, ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let codec = self
             .codecs
             .get(&registry_key(protocol))
             .ok_or_else(|| ParseInstanceError::UnknownProtocol(protocol.to_string()))?;
-        codec.parse_wtype(schema, input)
+        codec
+            .parse_wtype(schema, input)
+            .and_then(|tree| self.admit(protocol, tree))
     }
 
     /// Parse raw bytes into a functor instance for the named protocol.
@@ -801,11 +867,14 @@ impl ProtocolRegistry {
         schema: &Schema,
         input: &[u8],
     ) -> Result<FInstance, ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let codec = self
             .codecs
             .get(&registry_key(protocol))
             .ok_or_else(|| ParseInstanceError::UnknownProtocol(protocol.to_string()))?;
-        codec.parse_functor(schema, input)
+        codec
+            .parse_functor(schema, input)
+            .and_then(|table| self.admit(protocol, table))
     }
 
     /// Emit a W-type instance to raw bytes for the named protocol.
@@ -979,12 +1048,15 @@ impl ProtocolRegistry {
         schema: &Schema,
         input: &[u8],
     ) -> Result<(WInstance, Option<crate::cst_extract::CstComplement>), ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let codec = self
             .codecs
             .get(&registry_key(protocol))
             .ok_or_else(|| ParseInstanceError::UnknownProtocol(protocol.to_string()))?;
 
-        codec.parse_wtype_preserving(schema, input)
+        codec
+            .parse_wtype_preserving(schema, input)
+            .and_then(|parsed| self.admit(protocol, parsed))
     }
 
     /// Emit with format preservation using a CST complement.
@@ -1379,10 +1451,13 @@ impl ProtocolRegistry {
         options: &ResolveOptions,
         ctx: &ResolveContext<'_>,
     ) -> Result<AnyInstance, ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let key = registry_key(protocol);
         let shape = self.semantic_shape(&key).map_err(parse_resolution)?;
         if self.has_native(&key, shape) {
-            return self.parse_native(&key, shape, syntactic, input);
+            return self
+                .parse_native(&key, shape, syntactic, input)
+                .and_then(|view| self.admit(protocol, view));
         }
         if !self.routes.contains_key(&key) {
             return Err(parse_resolution(ResolveError::ProviderUnavailable {
@@ -1413,14 +1488,16 @@ impl ProtocolRegistry {
         options: &ResolveOptions,
         ctx: &ResolveContext<'_>,
     ) -> Result<(AnyInstance, ResolutionComplement), ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let key = registry_key(protocol);
         let (route, resolution) = self
             .compiled_route(&key, syntactic)
             .map_err(parse_resolution)?;
-        let source = self.route_parse(&key, route, syntactic, input)?;
+        let source = self.admit(protocol, self.route_parse(&key, route, syntactic, input)?)?;
         resolution
             .get(&source, options, ctx)
             .map_err(parse_resolution)
+            .and_then(|resolved| self.admit(protocol, resolved))
     }
 
     /// [`parse_semantic_with_complement`](Self::parse_semantic_with_complement)
@@ -1559,14 +1636,21 @@ impl ProtocolRegistry {
         options: &ResolveOptions,
         ctx: &ResolveContext<'_>,
     ) -> Result<(AnyInstance, ResolvedState), ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         let key = registry_key(protocol);
         let (route, resolution) = self
             .compiled_route(&key, syntactic)
             .map_err(parse_resolution)?;
-        let (source, presentation) = self.route_parse_preserving(&key, route, syntactic, input)?;
-        let (view, resolution) = resolution
-            .get(&source, options, ctx)
-            .map_err(parse_resolution)?;
+        let (source, presentation) = self.admit(
+            protocol,
+            self.route_parse_preserving(&key, route, syntactic, input)?,
+        )?;
+        let (view, resolution) = self.admit(
+            protocol,
+            resolution
+                .get(&source, options, ctx)
+                .map_err(parse_resolution)?,
+        )?;
         Ok((
             view,
             ResolvedState {
@@ -1617,10 +1701,12 @@ impl ProtocolRegistry {
         schema: &Schema,
         input: &[u8],
     ) -> Result<(FInstance, Option<PresentationComplement>), ParseInstanceError> {
+        self.admit_input(protocol, input)?;
         self.codecs
             .get(&registry_key(protocol))
             .ok_or_else(|| ParseInstanceError::UnknownProtocol(protocol.to_owned()))?
             .parse_functor_preserving(schema, input)
+            .and_then(|parsed| self.admit(protocol, parsed))
     }
 
     /// Emit a table with the protocol's main codec, replaying presentation
@@ -1648,6 +1734,114 @@ impl ProtocolRegistry {
 impl Default for ProtocolRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The refusal of a parse that ran past a bound.
+fn limit_refusal(
+    protocol: &str,
+    exceeded: LimitExceeded,
+    byte_offset: Option<u64>,
+) -> ParseInstanceError {
+    ParseInstanceError::LimitExceeded {
+        protocol: protocol.to_owned(),
+        resource: exceeded.resource.as_str().to_owned(),
+        bound: exceeded.limit,
+        byte_offset,
+    }
+}
+
+/// What a decoded instance costs against [`ResourceLimits`].
+trait Measured {
+    /// Its elements: a tree's nodes, arcs and fans, a table's rows and
+    /// foreign-key pairs, or a graph's nodes and edges.
+    fn elements(&self) -> u64;
+
+    /// The most arcs between a tree's root and one of its nodes; `0` for a
+    /// table or a graph, which do not nest.
+    fn depth(&self) -> u64 {
+        0
+    }
+}
+
+/// `n` as a `u64`, saturating on a platform whose `usize` is wider.
+fn wide(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+impl Measured for WInstance {
+    fn elements(&self) -> u64 {
+        wide(self.nodes.len())
+            .saturating_add(wide(self.arcs.len()))
+            .saturating_add(wide(self.fans.len()))
+    }
+
+    fn depth(&self) -> u64 {
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (parent, child, _) in &self.arcs {
+            children.entry(*parent).or_default().push(*child);
+        }
+        // Breadth first from the root, each node visited once, so a
+        // malformed instance whose arcs form a cycle still terminates.
+        let mut seen = std::collections::HashSet::from([self.root]);
+        let mut level = vec![self.root];
+        let mut depth = 0;
+        loop {
+            let next: Vec<u32> = level
+                .iter()
+                .filter_map(|node| children.get(node))
+                .flatten()
+                .copied()
+                .filter(|child| seen.insert(*child))
+                .collect();
+            if next.is_empty() {
+                return depth;
+            }
+            depth += 1;
+            level = next;
+        }
+    }
+}
+
+impl Measured for FInstance {
+    fn elements(&self) -> u64 {
+        wide(self.total_row_count()).saturating_add(wide(self.pair_count()))
+    }
+}
+
+impl Measured for GInstance {
+    fn elements(&self) -> u64 {
+        wide(self.node_count()).saturating_add(wide(self.edge_count()))
+    }
+}
+
+impl Measured for AnyInstance {
+    fn elements(&self) -> u64 {
+        match self {
+            Self::Tree(tree) => tree.elements(),
+            Self::Table(table) => table.elements(),
+            Self::Graph(graph) => graph.elements(),
+        }
+    }
+
+    fn depth(&self) -> u64 {
+        match self {
+            Self::Tree(tree) => tree.depth(),
+            Self::Table(table) => table.depth(),
+            Self::Graph(graph) => graph.depth(),
+        }
+    }
+}
+
+/// An instance with the state its parse keeps beside it costs what the
+/// instance costs.
+impl<T: Measured, U> Measured for (T, U) {
+    fn elements(&self) -> u64 {
+        self.0.elements()
+    }
+
+    fn depth(&self) -> u64 {
+        self.0.depth()
     }
 }
 

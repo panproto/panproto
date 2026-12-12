@@ -15,6 +15,7 @@ use std::cmp::Ordering;
 
 use panproto_gat::CompositionError;
 use panproto_gat::Name;
+use panproto_schema::Edge;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RestrictError;
@@ -208,6 +209,110 @@ pub enum PutDomainError {
         /// Why the keying kernel refuses.
         reason: KeyRefusal,
     },
+    /// A dropped source edge would be restored at a view node whose restored
+    /// anchor is not the edge's endpoint, so the restored source would be no
+    /// instance of the source schema.
+    ///
+    /// ```
+    /// use panproto_inst::{PutDomainError, ViewRef};
+    /// use panproto_schema::Edge;
+    ///
+    /// let e = PutDomainError::ResidueEndpointMoved {
+    ///     elem: ViewRef::Node(0),
+    ///     edge: Edge {
+    ///         src: "a".into(),
+    ///         tgt: "b".into(),
+    ///         kind: "prop".into(),
+    ///         name: None,
+    ///     },
+    ///     found: "a2".into(),
+    /// };
+    /// let json = serde_json::to_string(&e).unwrap();
+    /// assert_eq!(serde_json::from_str::<PutDomainError>(&json).unwrap(), e);
+    /// assert_eq!(e.variant_index(), 14);
+    /// ```
+    #[error(
+        "the dropped edge from {} to {} cannot be restored at view element {elem:?}, of {found}",
+        edge.src, edge.tgt
+    )]
+    ResidueEndpointMoved {
+        /// The view node at the end of the dropped edge.
+        elem: ViewRef,
+        /// The source schema edge the dropped edge instantiates.
+        edge: Edge,
+        /// The source anchor of the view node.
+        found: Name,
+    },
+    /// Get of every source put found shows a view other than the one put
+    /// was given, so put returns none of them: the gate that ends put
+    /// refuses the view, at the first node and part at which the view get
+    /// shows of the last source put tried, the view restored as it holds
+    /// it, differs from it.
+    ///
+    /// The part is a field of the node, a part of it (`__value__`,
+    /// `__anchor__`, `__children__` and the other parts the law equivalence
+    /// of the view's shape compares), or, on a route that puts JSON, the
+    /// JSON path at which the two serializations differ.
+    ///
+    /// ```
+    /// use panproto_inst::{PutDomainError, ViewRef};
+    ///
+    /// let e = PutDomainError::ViewNotReproduced {
+    ///     elem: ViewRef::Node(0),
+    ///     part: "__schema_root__".into(),
+    /// };
+    /// let json = serde_json::to_string(&e).unwrap();
+    /// assert_eq!(
+    ///     json,
+    ///     r#"{"view_not_reproduced":{"elem":{"node":0},"part":"__schema_root__"}}"#,
+    /// );
+    /// assert_eq!(serde_json::from_str::<PutDomainError>(&json).unwrap(), e);
+    /// assert_eq!(e.variant_index(), 15);
+    /// ```
+    #[error("get of the source put found shows view element {elem:?} otherwise at {part}")]
+    ViewNotReproduced {
+        /// The view node at which the view get shows first differs.
+        elem: ViewRef,
+        /// The part of the node that differs.
+        part: String,
+    },
+    /// Put pulled the view element back through one branch of a case, and
+    /// the restored source selects another, on which get does not show the
+    /// view. The branch put inverted is the one the view shows when the
+    /// case's predicates read only fields the program leaves as they are,
+    /// and the one get selected on the recorded source otherwise.
+    ///
+    /// The branches are those of the first case at which the two runs
+    /// differ, `None` standing for no branch.
+    ///
+    /// ```
+    /// use panproto_inst::{PutDomainError, ViewRef};
+    ///
+    /// let e = PutDomainError::CaseBranchSwitched {
+    ///     elem: ViewRef::Node(2),
+    ///     inverted: Some(0),
+    ///     selected: None,
+    /// };
+    /// let json = serde_json::to_string(&e).unwrap();
+    /// assert_eq!(
+    ///     json,
+    ///     r#"{"case_branch_switched":{"elem":{"node":2},"inverted":0,"selected":null}}"#,
+    /// );
+    /// assert_eq!(serde_json::from_str::<PutDomainError>(&json).unwrap(), e);
+    /// assert_eq!(e.variant_index(), 16);
+    /// ```
+    #[error(
+        "view element {elem:?} was put back through case branch {inverted:?}, but the restored \
+         source selects branch {selected:?}"
+    )]
+    CaseBranchSwitched {
+        /// The element.
+        elem: ViewRef,
+        /// The branch put pulled the element back through.
+        inverted: Option<usize>,
+        /// The branch get selects on the restored source.
+        selected: Option<usize>,
+    },
 }
 
 /// Why the keying kernel refuses a declared key: the serializable form of
@@ -330,6 +435,9 @@ impl PutDomainError {
             Self::SurvivalPredicateRefused { .. } => 11,
             Self::PlanCompilation { .. } => 12,
             Self::KeyRefused { .. } => 13,
+            Self::ResidueEndpointMoved { .. } => 14,
+            Self::ViewNotReproduced { .. } => 15,
+            Self::CaseBranchSwitched { .. } => 16,
         }
     }
 
@@ -384,7 +492,10 @@ impl PutDomainError {
             | Self::DerivedCellEdited { elem, .. }
             | Self::TransformNotInvertible { elem, .. }
             | Self::MissingRequiredCell { elem, .. }
-            | Self::SurvivalPredicateRefused { elem, .. } => Some(elem.clone()),
+            | Self::SurvivalPredicateRefused { elem, .. }
+            | Self::ResidueEndpointMoved { elem, .. }
+            | Self::ViewNotReproduced { elem, .. }
+            | Self::CaseBranchSwitched { elem, .. } => Some(elem.clone()),
             Self::DuplicateKey { elems, .. } => elems.iter().min().cloned(),
             Self::MalformedFan { node, .. } => Some(ViewRef::Node(*node)),
             Self::KeyRefused { .. } | Self::PlanCompilation { .. } => None,
@@ -429,6 +540,14 @@ impl PutDomainError {
             ) => left_table
                 .cmp(right_table)
                 .then_with(|| left_key.cmp(right_key)),
+            (
+                Self::ResidueEndpointMoved {
+                    edge: left_edge, ..
+                },
+                Self::ResidueEndpointMoved {
+                    edge: right_edge, ..
+                },
+            ) => left_edge.cmp(right_edge),
             _ => Ordering::Equal,
         }
     }
@@ -618,6 +737,8 @@ const fn restrict_kind(error: &RestrictError) -> &'static str {
         RestrictError::SourceDeclarations(_) => "source_declarations",
         RestrictError::TargetDeclarations(_) => "target_declarations",
         RestrictError::UndeclaredTransformField { .. } => "undeclared_transform_field",
+        RestrictError::UndeclaredSeveredEdge { .. } => "undeclared_severed_edge",
+        RestrictError::SeveredEdgeHasImage { .. } => "severed_edge_has_image",
         RestrictError::MultipleArcsOnSingleValuedEdge { .. } => {
             "multiple_arcs_on_single_valued_edge"
         }
@@ -658,7 +779,9 @@ impl RestrictError {
     ///     ErrorDetail::Restrict {
     ///         key: Some(key),
     ///         kind: "no_edge_found".to_owned(),
-    ///         message: "no edge found between a and b in target schema".to_owned(),
+    ///         message: "no edge found between a and b in target schema; resolve the pair, \
+    ///                   or sever the source edge that leads there to drop what lies below it"
+    ///             .to_owned(),
     ///     },
     /// );
     /// ```

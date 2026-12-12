@@ -72,22 +72,37 @@ pub enum SpanError {
         source: panproto_schema::SchemaError,
     },
 
-    /// The total-morphism search stopped before reaching any complete
-    /// assignment, so whether one exists is unknown.
+    /// A budget stopped the total-morphism search before it proved an answer
+    /// optimal.
     ///
+    /// Every morphism [`find_morphisms`](crate::find_morphisms) returns in `Ok`
+    /// attains the optimum, and a stopped search has proved no optimum, so it
+    /// reports this whether or not it held a total morphism when it stopped.
     /// Distinct from `Ok(vec![])`, which is the search finishing and finding
-    /// nothing. Branch and bound reaches complete assignments as it dives, so a
-    /// budget spent before the first leaf leaves it with no incumbent at all,
-    /// and the empty answer that would report is a claim the search never
-    /// established. A stop *after* a leaf is not reported here: that incumbent
-    /// is a genuine total morphism, only not a proven-optimal one.
+    /// nothing: with no incumbent, whether a total morphism exists at all is
+    /// unknown.
+    ///
+    /// Branch and bound reaches complete assignments as it dives, so a stop
+    /// after the first leaf holds a genuine total morphism (with `⊥` forbidden,
+    /// feasibility is exactly totality), only not a proven-optimal one. That
+    /// morphism is `incumbent`, which a caller may use knowing it is not proved
+    /// optimal. On the isomorphism path the incumbent is carried only when it
+    /// is an isomorphism; a partial map is not an answer.
     #[error(
-        "the total-morphism search stopped on {limit:?} before reaching any complete \
-         assignment, so whether a total morphism exists is unknown"
+        "the total-morphism search stopped on {limit:?} before it proved an answer optimal{}",
+        if incumbent.is_some() {
+            "; it holds a total morphism that may not be optimal"
+        } else {
+            ", so whether a total morphism exists is unknown"
+        }
     )]
     Stopped {
         /// Which budget ran out.
         limit: crate::solve::LimitKind,
+        /// The best total morphism the search held when it stopped: it passes
+        /// every check a returned morphism passes except optimality. `None`
+        /// when the search held none.
+        incumbent: Option<Box<crate::hom_search::FoundMorphism>>,
     },
 
     /// The maximum common sub-schema search refused the network.
@@ -169,6 +184,22 @@ pub enum ExistenceError {
         label: String,
         /// The set of target labels observed.
         targets: Vec<String>,
+    },
+
+    /// A severed edge is not an edge of the source schema.
+    #[error("the migration severs {edge:?}, which is not an edge of the source schema")]
+    UndeclaredSeveredEdge {
+        /// The severed edge.
+        edge: Box<panproto_schema::Edge>,
+    },
+
+    /// A severed edge also has an entry in the edge map.
+    #[error("the migration severs {edge:?} and also maps it to {image:?}")]
+    SeveredEdgeHasImage {
+        /// The severed edge.
+        edge: Box<panproto_schema::Edge>,
+        /// The image the edge map gives it.
+        image: Box<panproto_schema::Edge>,
     },
 
     /// A required field in the target has no source.
@@ -322,21 +353,28 @@ impl LiftError {
     }
 }
 
+/// One of the two migrations of a composition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ComposeStage {
+    /// The migration that runs first.
+    First,
+    /// The migration that runs second.
+    Second,
+}
+
+impl std::fmt::Display for ComposeStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::First => "first",
+            Self::Second => "second",
+        })
+    }
+}
+
 /// Errors from migration composition.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ComposeError {
-    /// An edge in the intermediate schema is not in the second migration's domain.
-    #[error("edge not found in second migration's domain: {src} -> {tgt} ({kind})")]
-    EdgeNotInDomain {
-        /// Source vertex.
-        src: String,
-        /// Target vertex.
-        tgt: String,
-        /// Edge kind.
-        kind: String,
-    },
-
     /// The first migration's codomain does not match the second
     /// migration's domain, so the two are not composable.
     #[error(
@@ -347,6 +385,247 @@ pub enum ComposeError {
         first_codomain: String,
         /// The domain identifier of the second migration.
         second_domain: String,
+    },
+
+    /// One of the two migrations does not compile between its schemas.
+    #[error("the {stage} migration does not compile: {source}")]
+    NotCompilable {
+        /// Which migration.
+        stage: ComposeStage,
+        /// Why it does not compile.
+        #[source]
+        source: Box<ExistenceError>,
+    },
+
+    /// One of the two migrations has no restrict plan between its schemas, so
+    /// `get` along it refuses every instance.
+    #[error("the {stage} migration has no restrict plan: {source}")]
+    NotExecutable {
+        /// Which migration.
+        stage: ComposeStage,
+        /// Why it has no plan.
+        #[source]
+        source: Box<panproto_inst::RestrictError>,
+    },
+
+    /// `get` along the two migrations in sequence is not `get` along one
+    /// migration of the form this crate represents.
+    #[error("the composite is not one migration: {0}")]
+    Inexpressible(#[from] ComposeRefusal),
+}
+
+/// Why two migrations have no composite.
+///
+/// The vertices and edges named here are those of the first migration's
+/// source schema, unless a field says otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ComposeRefusal {
+    /// A migration expands a vertex pair into a path.
+    #[error("the {stage} migration expands {src} to {tgt} into a path")]
+    Expansion {
+        /// Which migration.
+        stage: ComposeStage,
+        /// The target anchor the path leaves.
+        src: String,
+        /// The target anchor the path enters.
+        tgt: String,
+    },
+
+    /// A migration keeps a vertex only under a predicate.
+    #[error("the {stage} migration keeps `{vertex}` only under a predicate")]
+    ConditionalSurvival {
+        /// Which migration.
+        stage: ComposeStage,
+        /// The vertex, in that migration's source schema.
+        vertex: String,
+    },
+
+    /// A migration transforms the fields of a vertex.
+    #[error("the {stage} migration transforms the fields of `{vertex}`")]
+    ValueLayer {
+        /// Which migration.
+        stage: ComposeStage,
+        /// The vertex, in that migration's source schema.
+        vertex: String,
+    },
+
+    /// A vertex the two migrations drop in sequence has the name of a vertex
+    /// they keep something as, and a migration keeps every vertex whose name
+    /// is an image.
+    #[error("`{vertex}` is dropped, and its name is also the image of a kept vertex")]
+    DroppedVertexNamesAnImage {
+        /// The vertex.
+        vertex: String,
+    },
+
+    /// The first migration refuses every instance that realizes a contraction
+    /// pair, and the second drops an end of the pair, or removes an arc above
+    /// it.
+    #[error(
+        "the first migration does not resolve the contraction of `{src}` to `{tgt}`, and the \
+         second drops an end of it or removes an arc above it"
+    )]
+    UnresolvedBeforeDrop {
+        /// The vertex the pair starts at.
+        src: String,
+        /// The vertex the pair ends at.
+        tgt: String,
+    },
+
+    /// The second migration drops the edge that the first contracts a pair
+    /// to, and no set of severed edges drops exactly the walks of that pair.
+    #[error(
+        "the second migration drops the edge that the first contracts `{src}` to `{tgt}` to, and \
+         severing no set of edges drops that contraction alone"
+    )]
+    SeveredContraction {
+        /// The vertex the pair starts at.
+        src: String,
+        /// The vertex the pair ends at.
+        tgt: String,
+    },
+
+    /// Both migrations contract walks between two vertices.
+    #[error("both migrations contract `{src}` to `{tgt}`, along different walks")]
+    TwoRoutes {
+        /// The vertex the walks start at.
+        src: String,
+        /// The vertex the walks end at.
+        tgt: String,
+    },
+
+    /// Contractions between vertices with the same images have different
+    /// labels.
+    #[error("the contractions to `{src}` and `{tgt}` have different labels")]
+    ConflictingResolutions {
+        /// The image of the vertices the contractions start at.
+        src: String,
+        /// The image of the vertices the contractions end at.
+        tgt: String,
+    },
+
+    /// The first migration does not resolve a contraction that the final
+    /// schema determines by a single edge.
+    #[error(
+        "the first migration does not resolve the contraction of `{src}` to `{tgt}`, and the \
+         final schema has one edge between their images"
+    )]
+    UnresolvedBecomesResolved {
+        /// The vertex the pair starts at.
+        src: String,
+        /// The vertex the pair ends at.
+        tgt: String,
+    },
+
+    /// Both migrations contract unnamed arcs below one vertex, in an order
+    /// one migration does not give.
+    #[error("both migrations contract unnamed arcs below `{vertex}`")]
+    SiblingOrder {
+        /// The vertex.
+        vertex: String,
+    },
+
+    /// The two migrations in sequence and one migration differ in which trees
+    /// give one node two values on a named edge.
+    #[error("arcs below `{vertex}` are merged on {edge:?} by one migration and not by the other")]
+    MergedField {
+        /// The vertex the arcs leave.
+        vertex: String,
+        /// The edge the arcs land on.
+        edge: Box<panproto_schema::Edge>,
+    },
+
+    /// Two columns land on one column, and the cell that wins in sequence is
+    /// not the one that wins along one migration.
+    #[error("the columns of `{vertex}` that land on {edge:?} are merged in another order")]
+    MergedColumns {
+        /// The vertex the columns belong to.
+        vertex: String,
+        /// The edge the columns land on.
+        edge: Box<panproto_schema::Edge>,
+    },
+
+    /// A hyper-edge has too many labels for its fan shapes to be tabulated.
+    #[error("hyper-edge `{hyper_edge}` has {labels} labels, and at most {limit} are tabulated")]
+    FanTooLarge {
+        /// The hyper-edge.
+        hyper_edge: String,
+        /// How many child labels it has.
+        labels: usize,
+        /// The largest number tabulated.
+        limit: usize,
+    },
+
+    /// The first migration sends fans of a hyper-edge to no hyper-edge of the
+    /// middle schema, where a graph loses the fan and a tree keeps it.
+    #[error("the first migration sends fans of `{hyper_edge}` to no hyper-edge of its target")]
+    FanLeavesTarget {
+        /// The hyper-edge.
+        hyper_edge: String,
+    },
+
+    /// The first migration gives two children of a fan one label, and the
+    /// second drops one of them.
+    #[error(
+        "the first migration gives two children of a fan of `{hyper_edge}` one label, and the \
+         second drops one of them"
+    )]
+    FanLabelsCollide {
+        /// The hyper-edge.
+        hyper_edge: String,
+    },
+
+    /// A migration retargets the fans of a hyper-edge, and an edge is severed:
+    /// a tree may lose children of a fan that the vertices keep.
+    #[error("fans of `{hyper_edge}` are retargeted, and an edge is severed")]
+    FanBelowCut {
+        /// The hyper-edge.
+        hyper_edge: String,
+    },
+
+    /// Fans of one hyper-edge with the same surviving labels are sent to
+    /// different fans.
+    #[error("fans of `{hyper_edge}` with the same surviving labels are sent to different fans")]
+    FanShapesConflict {
+        /// The hyper-edge.
+        hyper_edge: String,
+    },
+
+    /// The first migration coerces the values of a vertex that the second
+    /// drops, or removes an arc above, so it refuses instances the composite
+    /// would accept.
+    #[error(
+        "the first migration coerces the values of `{vertex}`, which the second drops or removes \
+         an arc above"
+    )]
+    CoercionBeforeDrop {
+        /// The vertex.
+        vertex: String,
+    },
+
+    /// The final schema registers a coercion between the kinds of a vertex
+    /// and its image, and the two migrations in sequence apply none.
+    #[error("the final schema registers a coercion for the kinds of `{vertex}` and its image")]
+    InferredCoercion {
+        /// The vertex.
+        vertex: String,
+    },
+
+    /// Both migrations coerce the values of a vertex, and the second
+    /// coercion's term is not one whose substitution is known to be exact.
+    #[error("the coercions of `{vertex}` do not compose by substitution")]
+    CoercionNotComposable {
+        /// The vertex.
+        vertex: String,
+    },
+
+    /// The composite's document does not compile to the plan the two
+    /// migrations have in sequence.
+    #[error("the composite's document does not compile to its plan: {detail}")]
+    NotRealized {
+        /// What differs.
+        detail: String,
     },
 }
 

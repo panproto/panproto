@@ -309,7 +309,7 @@ extension ProtolensChain: ExpressibleByArrayLiteral {
 
 // MARK: - The elementary step vocabulary
 
-/// The nineteen constructors every protolens chain is built from.
+/// The constructors every protolens chain is built from.
 ///
 /// A chain is a list of steps, and each step is one application of a
 /// constructor named here. The engine derives a step's name from the
@@ -334,6 +334,8 @@ public enum ElementaryStep: String, Codable, Hashable, Sendable, CaseIterable {
     case addSortWithDefault = "add_sort_with_default"
     /// Drop a sort, capturing its data in the complement.
     case dropSort = "drop_sort"
+    /// Drop a sort and everything below it, severing the edges into it.
+    case removeSort = "remove_sort"
     /// Rename a sort.
     case renameSort = "rename_sort"
     /// Add an operation.
@@ -423,7 +425,8 @@ public enum ElementaryStep: String, Codable, Hashable, Sendable, CaseIterable {
         switch self {
         case .renameSort, .renameOp, .renameEdgeName: .iso
         case .scoped: nil
-        case .addSort, .addSortWithDefault, .dropSort, .addOp, .dropOp, .addEdge, .dropEdge,
+        case .addSort, .addSortWithDefault, .dropSort, .removeSort, .addOp, .dropOp, .addEdge,
+            .dropEdge,
             .addEquation, .dropEquation, .pullback, .directedEquation, .dropDirectedEquation,
             .sortCoerce, .addSchemaVertex, .addSchemaEdge, .dropSchemaVertex, .dropSchemaEdge:
             .lens
@@ -441,7 +444,8 @@ public enum ElementaryStep: String, Codable, Hashable, Sendable, CaseIterable {
         case .renameSort, .renameOp, .renameEdgeName, .addEquation, .dropEquation, .pullback,
             .dropDirectedEquation:
             true
-        case .addSort, .addSortWithDefault, .dropSort, .addOp, .dropOp, .addEdge, .dropEdge,
+        case .addSort, .addSortWithDefault, .dropSort, .removeSort, .addOp, .dropOp, .addEdge,
+            .dropEdge,
             .addSchemaVertex, .addSchemaEdge, .dropSchemaVertex, .dropSchemaEdge:
             false
         case .directedEquation, .sortCoerce, .scoped: nil

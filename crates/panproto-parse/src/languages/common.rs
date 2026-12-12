@@ -184,8 +184,24 @@ impl AstParser for LanguageParser {
                 path: format!("{file_path}: set_language failed: {e}"),
             })?;
 
+        // Tree-sitter's lexer reserves code point 0 as its end-of-input
+        // sentinel: no grammar's character class can match a NUL byte, and
+        // error recovery over one can break a runtime invariant and abort
+        // the process. The lexer therefore reads each NUL as U+0001, a
+        // control character of the same length that grammars class with
+        // NUL, so every byte offset is unchanged; the walker below reads
+        // node text from `source` itself, so the CST holds the NUL bytes.
+        let lexed: std::borrow::Cow<'_, [u8]> = if source.contains(&0) {
+            source
+                .iter()
+                .map(|&byte| if byte == 0 { 1 } else { byte })
+                .collect::<Vec<u8>>()
+                .into()
+        } else {
+            source.into()
+        };
         let tree = parser
-            .parse(source, None)
+            .parse(&*lexed, None)
             .ok_or_else(|| ParseError::TreeSitterParse {
                 path: format!("{file_path}: parse returned None (timeout or cancellation)"),
             })?;
@@ -321,6 +337,8 @@ struct Fragment {
 /// - `interstitial-N` on parent nodes: text between named children (keywords,
 ///   punctuation, whitespace, comments from anonymous/unnamed tokens), spanning
 ///   `interstitial-N-start-byte` … `interstitial-N-end-byte`
+/// - `doc-prefix` on the document root: the bytes before the root's start,
+///   spanning the source from its first byte
 ///
 /// Replay walks the fragments in source order and writes each one whose recorded
 /// span begins at or after the end of the last span written. Coverage is
@@ -346,6 +364,19 @@ fn emit_from_schema(schema: &Schema, protocol: &str) -> Result<Vec<u8>, ParseErr
             .collect();
         let recorded_byte =
             |sort: &str| -> Option<usize> { by_sort.get(sort)?.parse::<usize>().ok() };
+
+        // The bytes ahead of the document root that tree-sitter left out of
+        // its span (a byte-order mark, leading whitespace, a leading comment),
+        // which the walker records on the root as `doc-prefix`. They span
+        // the source from its first byte to the root's start.
+        if let Some(prefix) = by_sort.get("doc-prefix") {
+            fragments.push(Fragment {
+                start: 0,
+                end: prefix.len(),
+                rank: 1,
+                text: (*prefix).to_owned(),
+            });
+        }
 
         // The leaf literal, spanning the vertex itself.
         if let (Some(start), Some(text)) = (

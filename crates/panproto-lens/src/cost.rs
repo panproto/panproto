@@ -24,6 +24,7 @@ pub fn complement_cost(complement: &ComplementConstructor) -> f64 {
     match complement {
         ComplementConstructor::Empty => 0.0,
         ComplementConstructor::DroppedSortData { .. }
+        | ComplementConstructor::SeveredSortData { .. }
         | ComplementConstructor::DroppedOpData { .. }
         | ComplementConstructor::DroppedEdge { .. }
         // An enrichment fibre captures all per-vertex sort entries it
@@ -329,6 +330,7 @@ mod quantale_laws {
                         tgt,
                         edge_name,
                         edge_kind,
+                        through: Vec::new(),
                     }
                 }),
             arb_name().prop_map(|nat_trans_name| ComplementConstructor::NatTransKernel {
@@ -377,6 +379,7 @@ mod quantale_laws {
             source: id_endofunctor(),
             target: id_endofunctor(),
             complement_constructor: cc,
+            composition: crate::Composition::Step,
         }
     }
 

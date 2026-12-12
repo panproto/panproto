@@ -276,6 +276,7 @@ mod tests {
             source: trivial_endofunctor(),
             target: trivial_endofunctor(),
             complement_constructor: complement,
+            composition: crate::Composition::Step,
         }])
     }
 

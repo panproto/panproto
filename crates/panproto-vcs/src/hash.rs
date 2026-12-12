@@ -5,7 +5,7 @@
 //! (using [`BTreeMap`]) and exclude derived/precomputed fields.
 
 use panproto_gat::Name;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -377,6 +377,10 @@ struct CanonicalMigration {
     hyper_resolver: CanonicalHyperResolver,
     expr_resolvers: BTreeMap<(String, String), panproto_expr::Expr>,
     coercions: BTreeMap<String, panproto_schema::CoercionSpec>,
+    /// Last and written only when nonempty, so that a migration that severs
+    /// no edge hashes to the bytes of its other fields.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    severed: BTreeSet<Edge>,
 }
 
 // ---------------------------------------------------------------------------
@@ -472,6 +476,7 @@ pub fn hash_migration(
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
+        severed: migration.severed.clone(),
     };
     let bytes = rmp_serde::to_vec(&canonical)?;
     Ok(ObjectId(blake3::hash(&bytes).into()))

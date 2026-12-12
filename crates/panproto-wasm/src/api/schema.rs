@@ -2,9 +2,12 @@
 //!
 //! Split out of the monolithic api.rs into a domain module.
 
+use std::sync::Arc;
+
 use panproto_core::{
     check,
-    inst::{self, WInstance},
+    inst::{self, WInstance, identity::schema_digest},
+    io::schema_documents::{self, BundleSource, ReadOptions},
     lens::{self},
     mig::{self, Migration},
     protocols,
@@ -18,8 +21,9 @@ use crate::slab::{self, Resource};
 
 use super::BuildOp;
 use super::helpers::{
-    SchemaDiff, SerializableValidationError, build_theory_registry, compose_compiled, compute_diff,
-    extract_migration_owned, extract_migration_ref,
+    SchemaDiff, SerializableValidationError, build_theory_registry, compute_diff,
+    decode_staged_complement, encode_staged_complement, extract_migration_ref,
+    migration_with_schemas, staged_lens,
 };
 
 /// Register a protocol specification and return a handle.
@@ -151,6 +155,12 @@ pub fn parse_atproto_lexicon(json_bytes: &[u8]) -> Result<u32, JsError> {
 /// support without changing this signature. Query the supported set with
 /// [`list_bundle_parser_protocols`].
 ///
+/// A protocol read through a tree-sitter grammar is read by its
+/// `panproto-io` reader in a build with the `format-preserving` feature. The published module leaves the grammars
+/// out, so there it is refused with an error that names the reader and
+/// that feature. The `ansible` reader needs the file's class, which this
+/// entry point does not take, so `ansible` is refused in every build.
+///
 /// # Errors
 ///
 /// Returns `JsError` if the JSON cannot be parsed, is not an array, no
@@ -162,12 +172,17 @@ pub fn parse_schema_bundle(protocol: &str, docs_bytes: &[u8]) -> Result<u32, JsE
         serde_json::from_slice(docs_bytes).map_err(|e| WasmError::DeserializationFailed {
             reason: format!("expected a JSON array of schema documents: {e}"),
         })?;
+    let texts: Vec<String> = docs.iter().map(serde_json::Value::to_string).collect();
+    let sources: Vec<BundleSource<'_>> = texts
+        .iter()
+        .map(|source| BundleSource {
+            retrieval_uri: None,
+            source,
+        })
+        .collect();
 
-    let schema = protocols::parse_schema_bundle(protocol, &docs).map_err(|e| {
-        WasmError::SchemaBuildFailed {
-            reason: e.to_string(),
-        }
-    })?;
+    let schema =
+        schema_documents::parse_schema_bundle(protocol, &sources).map_err(WasmError::from)?;
 
     Ok(slab::alloc(Resource::Schema(std::sync::Arc::new(schema))))
 }
@@ -206,22 +221,25 @@ pub fn list_bundle_parser_protocols() -> Result<Vec<u8>, JsError> {
 /// document are parsed with [`parse_schema_source`]. Query the supported
 /// set with [`list_document_parser_protocols`].
 ///
+/// A protocol read through a tree-sitter grammar is read by its
+/// `panproto-io` reader in a build with the `format-preserving` feature. The published module leaves the grammars
+/// out, so there it is refused with an error that names the reader and
+/// that feature. The `ansible` reader needs the file's class, which this
+/// entry point does not take, so `ansible` is refused in every build.
+///
 /// # Errors
 ///
 /// Returns `JsError` if the JSON cannot be parsed, no document parser is
 /// registered for `protocol`, or the document is not well-formed for it.
 #[wasm_bindgen]
 pub fn parse_schema_document(protocol: &str, doc_bytes: &[u8]) -> Result<u32, JsError> {
-    let doc: serde_json::Value =
-        serde_json::from_slice(doc_bytes).map_err(|e| WasmError::DeserializationFailed {
-            reason: format!("expected a JSON schema document: {e}"),
-        })?;
-
-    let schema = protocols::parse_schema_document(protocol, &doc).map_err(|e| {
-        WasmError::SchemaBuildFailed {
-            reason: e.to_string(),
-        }
+    let text = std::str::from_utf8(doc_bytes).map_err(|e| WasmError::DeserializationFailed {
+        reason: format!("expected a JSON schema document: {e}"),
     })?;
+
+    let schema =
+        schema_documents::parse_schema_document_text(protocol, text, &ReadOptions::default())
+            .map_err(WasmError::from)?;
 
     Ok(slab::alloc(Resource::Schema(std::sync::Arc::new(schema))))
 }
@@ -234,17 +252,20 @@ pub fn parse_schema_document(protocol: &str, doc_bytes: &[u8]) -> Result<u32, Js
 /// lives in the protocol layer, so this signature names no protocol.
 /// Query the supported set with [`list_source_parser_protocols`].
 ///
+/// A protocol read through a tree-sitter grammar is read by its
+/// `panproto-io` reader in a build with the `format-preserving` feature. The published module leaves the grammars
+/// out, so there it is refused with an error that names the reader and
+/// that feature. The `ansible` reader needs the file's class, which this
+/// entry point does not take, so `ansible` is refused in every build.
+///
 /// # Errors
 ///
 /// Returns `JsError` if no text-source parser is registered for
 /// `protocol`, or the source is not well-formed for it.
 #[wasm_bindgen]
 pub fn parse_schema_source(protocol: &str, source: &str) -> Result<u32, JsError> {
-    let schema = protocols::parse_schema_source(protocol, source).map_err(|e| {
-        WasmError::SchemaBuildFailed {
-            reason: e.to_string(),
-        }
-    })?;
+    let schema = schema_documents::parse_schema_source(protocol, source, &ReadOptions::default())
+        .map_err(WasmError::from)?;
 
     Ok(slab::alloc(Resource::Schema(std::sync::Arc::new(schema))))
 }
@@ -521,25 +542,14 @@ pub fn get_record(migration: u32, record: &[u8]) -> Result<Vec<u8>, JsError> {
         })?;
 
     let (view, complement) = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-
-        lens::get(&lens_obj, &instance).map_err(|e| WasmError::LiftFailed {
-            reason: e.to_string(),
-        })
+        staged_lens(r)?
+            .get(&instance)
+            .map_err(|e| WasmError::LiftFailed {
+                reason: e.to_string(),
+            })
     })?;
 
-    let complement_bytes = rmp_serde::to_vec_named(&complement).map_err(|e| -> JsError {
-        WasmError::SerializationFailed {
-            reason: format!("complement: {e}"),
-        }
-        .into()
-    })?;
+    let complement_bytes = encode_staged_complement(&complement).map_err(JsError::from)?;
 
     let result = GetResult {
         view,
@@ -570,20 +580,14 @@ pub fn put_record(migration: u32, view: &[u8], complement: &[u8]) -> Result<Vec<
             reason: format!("view: {e}"),
         })?;
 
-    let comp = super::helpers::decode_complement(complement, "complement")?;
-
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-
-        lens::put(&lens_obj, &view_instance, &comp).map_err(|e| WasmError::PutFailed {
-            reason: e.to_string(),
-        })
+        let the_lens = staged_lens(r)?;
+        let comp = decode_staged_complement(complement, the_lens.stage_count(), "complement")?;
+        the_lens
+            .put(&view_instance, &comp)
+            .map_err(|e| WasmError::PutFailed {
+                reason: e.to_string(),
+            })
     })?;
 
     rmp_serde::to_vec_named(&result).map_err(|e| -> JsError {
@@ -676,12 +680,13 @@ pub(super) fn get_json_engine(
             reason: e.to_string(),
         })?;
 
-    let (compiled, src_schema, tgt_schema) = slab::try_get(migration, extract_migration_owned)?;
+    let the_lens = slab::try_get(migration, staged_lens)?;
+    let (src_schema, tgt_schema) = (the_lens.src_schema(), the_lens.tgt_schema());
 
-    let src_root = find_root(root_vertex, &src_schema)?;
+    let src_root = find_root(root_vertex, src_schema)?;
     let instance = inst::parse_json(
-        &src_schema,
-        &super::helpers::protocol_of(&src_schema),
+        src_schema,
+        &super::helpers::protocol_of(src_schema),
         &src_root,
         &json_value,
     )
@@ -689,25 +694,15 @@ pub(super) fn get_json_engine(
         reason: e.to_string(),
     })?;
 
-    let lens_obj = lens::Lens {
-        compiled,
-        src_schema,
-        tgt_schema: tgt_schema.clone(),
-    };
-
-    let (view, complement) =
-        lens::get(&lens_obj, &instance).map_err(|e| WasmError::LiftFailed {
-            reason: e.to_string(),
-        })?;
+    let (view, complement) = the_lens.get(&instance).map_err(|e| WasmError::LiftFailed {
+        reason: e.to_string(),
+    })?;
 
     let view_json =
-        inst::to_json(&tgt_schema, &view).map_err(|e| WasmError::SerializationFailed {
+        inst::to_json(tgt_schema, &view).map_err(|e| WasmError::SerializationFailed {
             reason: e.to_string(),
         })?;
-    let complement_bytes =
-        rmp_serde::to_vec_named(&complement).map_err(|e| WasmError::SerializationFailed {
-            reason: format!("complement: {e}"),
-        })?;
+    let complement_bytes = encode_staged_complement(&complement)?;
 
     let result = GetJsonResult {
         view: view_json,
@@ -755,34 +750,21 @@ pub(super) fn put_json_engine(
             reason: e.to_string(),
         })?;
 
-    let comp = super::helpers::decode_complement(complement, "complement")?;
-
     let result = slab::try_get(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        find_root(root_vertex, &tgt_schema)?;
-        let source_protocol = super::helpers::protocol_of(&src_schema);
-        let target_protocol = super::helpers::protocol_of(&tgt_schema);
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        lens::gate::put_serialized(
-            &lens_obj,
-            &source_protocol,
-            &target_protocol,
-            &view_json,
-            &comp,
-        )
-        .map_err(|e| match e {
-            lens::gate::SerializedPutError::Read(reason) => WasmError::ParseFailed { reason },
-            lens::gate::SerializedPutError::Write(reason) => {
-                WasmError::SerializationFailed { reason }
-            }
-            other => WasmError::PutFailed {
-                reason: other.to_string(),
-            },
-        })
+        let the_lens = staged_lens(r)?;
+        let comp = decode_staged_complement(complement, the_lens.stage_count(), "complement")?;
+        find_root(root_vertex, the_lens.tgt_schema())?;
+        the_lens
+            .put_serialized(&super::helpers::protocol_of, &view_json, &comp)
+            .map_err(|e| match e {
+                lens::gate::SerializedPutError::Read(reason) => WasmError::ParseFailed { reason },
+                lens::gate::SerializedPutError::Write(reason) => {
+                    WasmError::SerializationFailed { reason }
+                }
+                other => WasmError::PutFailed {
+                    reason: other.to_string(),
+                },
+            })
     })?;
 
     serde_json::to_vec(&result).map_err(|e| WasmError::SerializationFailed {
@@ -819,32 +801,21 @@ pub fn put_json_without_complement(
         })?;
 
     let result = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
+        let the_lens = staged_lens(r)?;
+        let tgt_schema = the_lens.tgt_schema();
 
-        let tgt_root = find_root(root_vertex, &tgt_schema)?;
-        let source_protocol = super::helpers::protocol_of(&src_schema);
-        let target_protocol = super::helpers::protocol_of(&tgt_schema);
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        lens::gate::put_serialized_without_complement(
-            &lens_obj,
-            &source_protocol,
-            &target_protocol,
-            &tgt_root,
-            &view_json,
-        )
-        .map_err(|e| match e {
-            lens::gate::SerializedPutError::Read(reason) => WasmError::ParseFailed { reason },
-            lens::gate::SerializedPutError::Write(reason) => {
-                WasmError::SerializationFailed { reason }
-            }
-            other => WasmError::PutFailed {
-                reason: other.to_string(),
-            },
-        })
+        let tgt_root = find_root(root_vertex, tgt_schema)?;
+        the_lens
+            .put_serialized_without_complement(&super::helpers::protocol_of, &tgt_root, &view_json)
+            .map_err(|e| match e {
+                lens::gate::SerializedPutError::Read(reason) => WasmError::ParseFailed { reason },
+                lens::gate::SerializedPutError::Write(reason) => {
+                    WasmError::SerializationFailed { reason }
+                }
+                other => WasmError::PutFailed {
+                    reason: other.to_string(),
+                },
+            })
     })?;
 
     serde_json::to_vec(&result).map_err(|e| -> JsError {
@@ -869,13 +840,9 @@ pub fn put_json_without_complement(
 #[wasm_bindgen]
 pub fn lens_isomorphism_obstruction(migration: u32) -> Result<String, JsError> {
     let obstruction = slab::with_resource(migration, |r| {
-        let (compiled, src_schema, tgt_schema) = extract_migration_owned(r)?;
-        let lens_obj = lens::Lens {
-            compiled,
-            src_schema,
-            tgt_schema,
-        };
-        Ok(lens_obj.obstruction_to_isomorphism().unwrap_or_default())
+        Ok(staged_lens(r)?
+            .obstruction_to_isomorphism()
+            .unwrap_or_default())
     })?;
     Ok(obstruction)
 }
@@ -906,21 +873,35 @@ fn find_root(
 
 /// Compose two compiled migrations into a single migration.
 ///
-/// Returns a handle to the composed compiled migration.
+/// The target schema of `m1` is the
+/// source schema of `m2`. Returns a handle to the composite, which carries the
+/// source schema of `m1` and the target schema of `m2`: `get` along it is
+/// `get` along `m1` and then `m2`, up to the ids of the edges it contracts to.
 ///
 /// # Errors
 ///
-/// Returns `JsError` if either handle is invalid or composition fails.
+/// Returns `JsError` if either handle is invalid, if the schemas do not meet, or if the two in sequence are not one migration.
 #[wasm_bindgen]
 pub fn compose_migrations(m1: u32, m2: u32) -> Result<u32, JsError> {
-    let (compiled1, compiled2) = slab::with_two_resources(m1, m2, |r1, r2| {
-        let c1 = slab::as_migration(r1)?;
-        let c2 = slab::as_migration(r2)?;
-        Ok((c1.clone(), c2.clone()))
+    let composed = slab::with_two_resources(m1, m2, |r1, r2| {
+        let (c1, source, left) = migration_with_schemas(r1)?;
+        let (c2, right, target) = migration_with_schemas(r2)?;
+        let failed = |reason: String| WasmError::ComposeFailed { reason };
+        if schema_digest(left) != schema_digest(right) {
+            return Err(failed(
+                "the target schema of the first migration is not the source schema of the second"
+                    .to_owned(),
+            ));
+        }
+        let compiled = mig::compose_compiled(c1, c2, source, left, target)
+            .map_err(|e| failed(e.to_string()))?;
+        Ok(Resource::MigrationWithSchemas {
+            compiled,
+            src_schema: Arc::clone(source),
+            tgt_schema: Arc::clone(target),
+        })
     })?;
-
-    let composed = compose_compiled(&compiled1, &compiled2);
-    Ok(slab::alloc(Resource::Migration(composed)))
+    Ok(slab::alloc(composed))
 }
 
 /// Diff two schemas, returning a `MessagePack`-encoded diff report.

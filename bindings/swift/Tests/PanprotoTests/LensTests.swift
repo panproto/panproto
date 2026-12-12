@@ -641,11 +641,11 @@ struct LensTests {
             return try chain.stepSummaries()
         }
 
-        // `remove_field` is one dropped sort, named for the vertex the
+        // `remove_field` is one removed sort, named for the vertex the
         // body vertex and the field name spell together.
         #expect(summary.count == 1)
-        #expect(summary[0].name == "drop_sort_doc.title")
-        #expect(ElementaryStep(stepName: summary[0].name) == .dropSort)
+        #expect(summary[0].name == "remove_sort_doc.title")
+        #expect(ElementaryStep(stepName: summary[0].name) == .removeSort)
     }
 
     @Test("an extension picks the evaluator, and one that names none is refused")
@@ -674,7 +674,7 @@ struct LensTests {
             let chain = try ProtolensChainHandle.compileDocument(at: onDisk, bodyVertex: "doc")
             return try chain.stepSummaries()
         }
-        #expect(summary.steps.map(\.name) == ["drop_sort_doc.title"])
+        #expect(summary.steps.map(\.name) == ["remove_sort_doc.title"])
 
         // An extension the loader cannot place is a lens failure rather
         // than a guess.

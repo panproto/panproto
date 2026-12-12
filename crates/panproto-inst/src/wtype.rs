@@ -114,6 +114,20 @@ pub struct CompiledMigration {
     /// into a path by materializing fresh view nodes (nest).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub expansion_path: HashMap<(Name, Name), Vec<Name>>,
+    /// The severed source edges.
+    ///
+    /// A restrict removes the elements of a severed edge before it decides
+    /// anything else about the structure of the instance: a severed edge has
+    /// no image, and no contraction runs along it. So a tree loses the
+    /// subtree below an arc of a severed edge, which contraction would
+    /// otherwise reattach to the nearest surviving ancestor, and a graph or a
+    /// table loses the edge or pair alone. Predicates and value transforms
+    /// still read the whole instance, severed children included.
+    ///
+    /// Every severed edge is an edge of the source schema with no
+    /// `edge_remap` entry; plan compilation refuses any other.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub severed: BTreeSet<Edge>,
 }
 
 /// A value-level transformation on a node's `extra_fields`.
@@ -274,25 +288,150 @@ impl FieldTransform {
     /// is lossless (`Iso`), has a left inverse (`Retraction`), is a
     /// deterministic derivation (`Projection`), or has no structural
     /// round-trip property (`Opaque`).
+    ///
+    /// This is the class of the transform run as a program on its own,
+    /// [`coercion_class_in`](Self::coercion_class_in) of the program holding
+    /// it alone.
     #[must_use]
     pub fn coercion_class(&self) -> panproto_gat::CoercionClass {
+        self.coercion_class_in(std::slice::from_ref(self))
+    }
+
+    /// The coercion class of this transform when it runs as part of
+    /// `program`, the value program of its anchor.
+    ///
+    /// Only a case depends on the program. A case that changes nothing is
+    /// `Iso`. A case that [put recognizes from the view](Self::case_discriminators)
+    /// has the class its branches' transforms compose to, since put pulls an
+    /// edit back through the inverses of the branch the view shows. Any
+    /// other case is `Opaque`: put pulls an edit back through the branch get
+    /// selected on the recorded source, and refuses a view whose restored
+    /// source selects another.
+    #[must_use]
+    pub fn coercion_class_in(&self, program: &[Self]) -> panproto_gat::CoercionClass {
+        use panproto_gat::CoercionClass;
         match self {
-            Self::RenameField { .. } => panproto_gat::CoercionClass::Iso,
-            Self::DropField { .. } | Self::KeepFields { .. } => panproto_gat::CoercionClass::Opaque,
-            Self::AddField { .. } | Self::MapReferences { .. } => {
-                panproto_gat::CoercionClass::Retraction
-            }
+            Self::RenameField { .. } => CoercionClass::Iso,
+            Self::AddField { .. } | Self::MapReferences { .. } => CoercionClass::Retraction,
             Self::ApplyExpr { coercion_class, .. } | Self::ComputeField { coercion_class, .. } => {
                 *coercion_class
             }
-            Self::PathTransform { inner, .. } => inner.coercion_class(),
+            Self::PathTransform { path, inner } if path.is_empty() => {
+                inner.coercion_class_in(program)
+            }
+            // A case below a field runs on a nested record, whose branch put
+            // does not recognize.
+            Self::PathTransform { inner, .. } => match inner.as_ref() {
+                Self::Case { branches } if !branches.iter().all(CaseBranch::is_identity) => {
+                    CoercionClass::Opaque
+                }
+                _ => inner.coercion_class(),
+            },
+            Self::Case { branches } if branches.iter().all(CaseBranch::is_identity) => {
+                CoercionClass::Iso
+            }
+            Self::Case { branches } if recognized_in(branches, program) => branches
+                .iter()
+                .flat_map(|branch| &branch.transforms)
+                .fold(CoercionClass::Iso, |class, transform| {
+                    class.compose(transform.coercion_class_in(program))
+                }),
+            Self::DropField { .. } | Self::KeepFields { .. } | Self::Case { .. } => {
+                CoercionClass::Opaque
+            }
+        }
+    }
+
+    /// Whether the transform writes, moves, removes or rewrites the field
+    /// `key` of the record it runs on, in any branch of a case and under an
+    /// empty path; a `KeepFields` touches every field it does not keep, and a
+    /// transform below a field touches that field.
+    #[must_use]
+    pub fn touches(&self, key: &str) -> bool {
+        match self {
+            Self::RenameField { old_key, new_key } => old_key == key || new_key == key,
+            Self::ApplyExpr { key: k, .. } if k == "__value__" => false,
+            Self::DropField { key: k }
+            | Self::AddField { key: k, .. }
+            | Self::ApplyExpr { key: k, .. }
+            | Self::ComputeField { target_key: k, .. }
+            | Self::MapReferences { field: k, .. } => k == key,
+            Self::KeepFields { keys } => !keys.iter().any(|k| k == key),
+            Self::PathTransform { path, inner } => path
+                .first()
+                .map_or_else(|| inner.touches(key), |first| first == key),
             Self::Case { branches } => branches
                 .iter()
-                .flat_map(|b| b.transforms.iter())
-                .fold(panproto_gat::CoercionClass::Iso, |acc, t| {
-                    acc.compose(t.coercion_class())
-                }),
+                .flat_map(|branch| &branch.transforms)
+                .any(|transform| transform.touches(key)),
         }
+    }
+
+    /// The discriminators of `program`: the fields the predicates of its
+    /// recognized cases read, at the record's own fields (at the top of the
+    /// program, in case branches, and under empty paths).
+    ///
+    /// A case is recognized in `program` when every predicate reads only
+    /// named fields (neither `self` nor other elements) and no transform of
+    /// `program` touches one of them. A recognized case's discriminators
+    /// pass through the program unchanged, so the view shows them as the
+    /// source holds them, and put selects the case's branch from the view's
+    /// values of them.
+    #[must_use]
+    pub fn case_discriminators(program: &[Self]) -> BTreeSet<String> {
+        fn collect(
+            transforms: &[FieldTransform],
+            program: &[FieldTransform],
+            out: &mut BTreeSet<String>,
+        ) {
+            for transform in transforms {
+                match transform {
+                    FieldTransform::Case { branches } => {
+                        if recognized_in(branches, program) {
+                            for branch in branches {
+                                out.extend(FieldFootprint::of_predicate(&branch.predicate).reads);
+                            }
+                        }
+                        for branch in branches {
+                            collect(&branch.transforms, program, out);
+                        }
+                    }
+                    FieldTransform::PathTransform { path, inner } if path.is_empty() => {
+                        collect(std::slice::from_ref(inner), program, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = BTreeSet::new();
+        collect(program, program, &mut out);
+        out
+    }
+}
+
+/// Whether put recognizes from the view the branch of a case with
+/// `branches` running in `program`: see
+/// [`FieldTransform::case_discriminators`].
+fn recognized_in(branches: &[CaseBranch], program: &[FieldTransform]) -> bool {
+    branches.iter().all(|branch| {
+        let reads = FieldFootprint::of_predicate(&branch.predicate);
+        !reads.reads_element
+            && !reads.reads_instance
+            && !reads.by_id.any
+            && reads
+                .reads
+                .iter()
+                .all(|field| !program.iter().any(|transform| transform.touches(field)))
+    })
+}
+
+impl CaseBranch {
+    /// Whether the branch changes nothing: every transform it runs is a case
+    /// whose every branch changes nothing.
+    fn is_identity(&self) -> bool {
+        self.transforms.iter().all(|transform| {
+            matches!(transform, FieldTransform::Case { branches } if branches.iter().all(Self::is_identity))
+        })
     }
 }
 
@@ -586,19 +725,25 @@ impl CompiledMigration {
     /// transforms, so folding only the latter would report `Iso` — the
     /// identity element of an empty fold — for exactly the migrations that
     /// carry the most value-level coercion.
+    ///
+    /// Each transform is classified within the program of its anchor
+    /// ([`Self::value_transforms`]), as
+    /// [`FieldTransform::coercion_class_in`] states.
     #[must_use]
     pub fn coercion_class(&self) -> panproto_gat::CoercionClass {
-        let from_fields = self
+        let anchors: BTreeSet<&Name> = self
             .field_transforms
-            .values()
-            .flat_map(|ts| ts.iter())
-            .fold(panproto_gat::CoercionClass::Iso, |acc, t| {
-                acc.compose(t.coercion_class())
-            });
-        self.op_term_assignments
-            .values()
-            .flat_map(|ts| ts.iter())
-            .fold(from_fields, |acc, t| acc.compose(t.coercion_class()))
+            .keys()
+            .chain(self.op_term_assignments.keys())
+            .collect();
+        anchors
+            .into_iter()
+            .fold(panproto_gat::CoercionClass::Iso, |acc, anchor| {
+                let program = self.value_transforms(anchor);
+                program.iter().fold(acc, |acc, transform| {
+                    acc.compose(transform.coercion_class_in(&program))
+                })
+            })
     }
 
     /// All value transforms for `anchor`: the legacy [`FieldTransform`]s
@@ -1382,48 +1527,6 @@ fn failing_predicates(
     Ok(failing)
 }
 
-/// Evaluate the survival predicates of `plan` over the tree `instance`.
-///
-/// The result has one entry per node whose anchor survives and carries a
-/// predicate, in ascending node id, holding `true` or `false`, or why the
-/// predicate gives neither.
-///
-/// The predicate is evaluated exactly as the tree restrict evaluates it,
-/// over the node's own fields and its children bound by column name, before
-/// any transform. A node whose entry is not `Ok(true)` is one `get` drops
-/// (`Ok(false)`) or refuses the instance at (`Err`), so a source that `put`
-/// restores passes the next `get` only if every entry is `Ok(true)`.
-#[must_use]
-pub fn tree_survival_verdicts(
-    instance: &WInstance,
-    plan: &crate::restrict_plan::RestrictPlan,
-) -> BTreeMap<u32, Result<bool, crate::error_detail::PredicateRefusal>> {
-    let children = TreeChildren::new(instance);
-    let mut verdicts = BTreeMap::new();
-    for (&id, node) in &instance.nodes {
-        if !plan.anchor_survives(&node.anchor)
-            || !plan
-                .migration()
-                .conditional_survival
-                .contains_key(&node.anchor)
-        {
-            continue;
-        }
-        let ctx = TransformContext::bound_tree(
-            Some(plan.source()),
-            &children,
-            id,
-            &plan.demand(&node.anchor),
-        );
-        verdicts.insert(
-            id,
-            plan.predicate_outcome(&node.anchor, &ctx, &node.extra_fields)
-                .into_refusal(),
-        );
-    }
-    verdicts
-}
-
 /// What the tree traversal keeps: the surviving source nodes, the kept arcs
 /// with their source index, and the synthesized paths.
 struct Traversal {
@@ -1464,7 +1567,8 @@ fn traverse(
             .map_or(&[][..], Vec::as_slice)
         {
             let (parent, child, ref label) = instance.arcs[index];
-            if !instance.nodes.contains_key(&child) {
+            if !instance.nodes.contains_key(&child) || plan.severs(label) {
+                // The subtree under a severed arc goes with it.
                 continue;
             }
             if survives(child) {
@@ -1758,6 +1862,9 @@ pub struct NodeRun<'p> {
     pub child_fields: Vec<ChildField<'p>>,
     /// The keys on which an `ApplyExpr` did not evaluate.
     pub failing: BTreeSet<String>,
+    /// The branch each case evaluated at the node's own fields selected, in
+    /// evaluation order.
+    pub case_choices: Vec<CaseChoice>,
     /// Why the run ended before its last operation, if it did.
     pub error: Option<RestrictError>,
 }
@@ -1834,6 +1941,7 @@ impl<'t, 'p> TreeRuns<'t, 'p> {
             Some(&mut ran),
         );
         let failing = track.failing.take().unwrap_or_default();
+        let case_choices = std::mem::take(&mut track.choices);
         let fields = ran.fields.unwrap_or_else(|| node.extra_fields.clone());
         let child_fields = take_child_fields(&mut node, &self.children, id, track);
         NodeRun {
@@ -1843,6 +1951,7 @@ impl<'t, 'p> TreeRuns<'t, 'p> {
             shown: node.extra_fields,
             child_fields,
             failing,
+            case_choices,
             error: outcome.err().map(|error| error.at(0, id, 0)),
         }
     }
@@ -1901,8 +2010,9 @@ fn contracted_chain(
 /// [`EdgeImage`](crate::EdgeImage): kept, relabelled; expanded into a path
 /// of synthesized nodes; or dropped together with its subtree. A surviving
 /// node whose parent does not survive is joined to its nearest surviving
-/// ancestor by the plan's resolution of their pair: one edge, or a path. A
-/// surviving node is re-anchored and transformed as every engine transforms
+/// ancestor by the plan's resolution of their pair: one edge, or a path. An
+/// arc of a severed edge is dropped together with its subtree, whichever of
+/// its endpoints survive. A surviving node is re-anchored and transformed as every engine transforms
 /// (value transforms, then the coercion of the columns they write when the
 /// plan has a cell layer; trees apply no cell fates, since a tree's columns
 /// are child nodes). Fans are rebuilt over the survivors.
@@ -2147,6 +2257,9 @@ pub(crate) fn direct_source_edge_image(
     child_anchor: &Name,
     source_edge: &Edge,
 ) -> Option<Edge> {
+    if migration.severed.contains(source_edge) {
+        return None;
+    }
     if let Some(mapped) = migration.edge_remap.get(source_edge) {
         return Some(mapped.clone());
     }
@@ -2161,7 +2274,9 @@ pub(crate) fn direct_source_edge_image(
 
     if src_schema
         .edges_between(source_edge.src.as_str(), source_edge.tgt.as_str())
-        .len()
+        .iter()
+        .filter(|edge| !migration.severed.contains(*edge))
+        .count()
         == 1
     {
         for ((src, tgt), resolved) in &migration.resolver {
@@ -2240,15 +2355,25 @@ pub fn apply_field_transforms_traced(
     transforms: &[FieldTransform],
     ctx: &TransformContext<'_>,
 ) -> Result<Vec<FieldTransform>, RestrictError> {
-    let mut trace = Vec::new();
-    apply_transforms_observed(
-        node,
-        transforms,
-        ctx,
-        &mut KeyTrack::default(),
-        Some(&mut trace),
-    )?;
-    Ok(trace)
+    apply_field_transforms_chosen(node, transforms, ctx).map(|(trace, _)| trace)
+}
+
+/// Apply transforms and return the operations that executed, as
+/// [`apply_field_transforms_traced`] does, with the branch each case
+/// evaluated at the node's own fields selected, in evaluation order.
+///
+/// # Errors
+///
+/// Returns the same evaluation errors as [`apply_field_transforms`].
+pub fn apply_field_transforms_chosen(
+    node: &mut Node,
+    transforms: &[FieldTransform],
+    ctx: &TransformContext<'_>,
+) -> Result<(Vec<FieldTransform>, Vec<CaseChoice>), RestrictError> {
+    let mut executed = Vec::new();
+    let mut written = KeyTrack::default();
+    apply_transforms_observed(node, transforms, ctx, &mut written, Some(&mut executed))?;
+    Ok((executed, written.choices))
 }
 
 /// The keys of a node's `extra_fields` that a run of transforms wrote: the keys the run's coercion
@@ -2277,7 +2402,14 @@ pub(crate) struct KeyTrack<'t> {
     /// evaluate, when the run passes over such an operation; `None` when the
     /// operation's error ends the run.
     pub(crate) failing: Option<BTreeSet<String>>,
+    /// The branch each case evaluated at the record's own fields selected,
+    /// in evaluation order: [`CaseChoice`].
+    pub(crate) choices: Vec<CaseChoice>,
 }
+
+/// The branch a case selected in a run: the index of the first branch whose
+/// predicate held, or `None` when no predicate held.
+pub type CaseChoice = Option<usize>;
 
 /// What a traced run records: the operations that executed, in order, and
 /// the fields they left, before any coercion to declared columns.
@@ -2626,9 +2758,11 @@ fn apply_case_observed<'t>(
         let env = ctx.environment(&branch.predicate, &node.extra_fields)?;
         let result = ctx.eval(&branch.predicate, &env, &config).map_err(failed)?;
         if matches!(result, panproto_expr::Literal::Bool(true)) {
+            written_keys.choices.push(Some(index));
             return apply_transforms_observed(node, &branch.transforms, ctx, written_keys, trace);
         }
     }
+    written_keys.choices.push(None);
     Ok(())
 }
 
@@ -4545,13 +4679,17 @@ pub(crate) fn extension_vertex_image(
 
 /// The image of a source edge under total extension.
 ///
-/// An explicit remap wins. Otherwise the edge has an image exactly when the
-/// target has one edge between the images of its endpoints.
+/// A severed edge has none. Otherwise an explicit remap wins, and with no
+/// remap the edge has an image exactly when the target has one edge between
+/// the images of its endpoints.
 pub(crate) fn extension_edge_image(
     tgt_schema: &Schema,
     migration: &CompiledMigration,
     edge: &Edge,
 ) -> Option<Edge> {
+    if migration.severed.contains(edge) {
+        return None;
+    }
     if let Some(image) = migration.edge_remap.get(edge) {
         return Some(image.clone());
     }
@@ -4580,7 +4718,7 @@ pub(crate) fn total_extension_migration(
     let mut source_edges: Vec<&Edge> = src_schema.edges.keys().collect();
     source_edges.sort_unstable();
     for edge in &source_edges {
-        if total.edge_remap.contains_key(*edge) {
+        if total.edge_remap.contains_key(*edge) || total.severed.contains(*edge) {
             continue;
         }
         let Some(source_name) = edge.name.as_deref() else {
@@ -5286,6 +5424,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &schema, &migration).unwrap();
         assert_eq!(result.node_count(), 3);
@@ -5342,6 +5481,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &tgt_schema, &migration).unwrap();
         assert_eq!(result.node_count(), 3);
@@ -5386,6 +5526,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let extended = extend_engine(&inst, &tgt_schema, &migration).unwrap();
@@ -5465,6 +5606,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let extended = extend_engine(&inst, &tgt_schema, &migration).unwrap();
@@ -5529,6 +5671,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &tgt_schema, &migration).unwrap();
         assert_eq!(result.arc_count(), 2);
@@ -5573,6 +5716,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         let result = extend_engine(&inst, &schema, &migration).unwrap();
         // Verify parent/children maps are correctly rebuilt
@@ -5615,6 +5759,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Total extend must error rather than silently drop node 2.
@@ -5751,6 +5896,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let src_schema = make_test_schema(
@@ -5834,6 +5980,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let restricted = restrict_engine(&instance, &src_schema, &tgt_schema, &migration).unwrap();
@@ -6696,6 +6843,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
         migration.add_conditional_survival("item", predicate);
 
@@ -6796,6 +6944,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result =
@@ -7592,8 +7741,7 @@ mod tests {
                     field_transforms: HashMap::new(),
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
-                    expansion_path: HashMap::new(),
-                };
+                    expansion_path: HashMap::new(), severed: std::collections::BTreeSet::new(), };
 
                 let result = restrict_engine(&instance, &schema, &schema, &migration);
                 prop_assert!(result.is_ok(), "identity restrict should succeed");

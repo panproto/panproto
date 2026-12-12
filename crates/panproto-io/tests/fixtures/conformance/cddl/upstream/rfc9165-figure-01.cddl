@@ -1,0 +1,12 @@
+interval<BASE> = (
+  BASE => int             ; lower bound
+  (BASE .plus 1) => int   ; upper bound
+  ? (BASE .plus 2) => int ; tolerance
+)
+
+X = 0
+Y = 3
+rect = {
+  interval<X>
+  interval<Y>
+}

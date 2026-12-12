@@ -323,11 +323,20 @@ pub use super::child_fields::{
     Assignment, Bindings, ChildComplement, Content, Function, Operation, Predicate, Record,
     child_get, child_put, child_put_solutions, child_put_together,
 };
+pub use super::coercion::{SortCoercion, ValueMap};
+pub use super::composite::{
+    CompositeInstantiationError, CompositeLens, CompositePutError, CompositeRefusal, EdgeImages,
+    ProtolensTerm, TermRefusal, structural_migration,
+};
 pub use super::constructions::{
     ConstructionFeature, ConstructionObstruction, ConstructionShape, construction_obstruction,
     span_has_shared_middle,
 };
 pub use super::domain::{PutDomainError, ViewRef};
+pub use super::elementary::{
+    ElementaryProtolens, ElementaryRefusal, ElementaryShape, extend, relabel, restrict,
+};
+pub use super::field_program::{CaseArm, CaseProgram, FieldProgram, FieldStep, Guard};
 pub use super::graph::{
     GraphLens, IdentityError, IdentityStatus, LensError, cascade_universal_property,
     graph_lens_identity, is_subinstance, largest_exact_preimage, on_delta_fragment, present,
@@ -350,4 +359,6 @@ pub use super::squares::{
     SquareRouteObservation, TableSquareObservation, graph_put_square, graph_square,
     relational_table_get, relational_table_put, table_put_square, table_square,
 };
-pub use super::tree::{TreeOperationalError, tree_check_put_domain, tree_get, tree_put};
+pub use super::tree::{
+    TreeOperationalError, tree_check_put_domain, tree_component_view, tree_get, tree_put,
+};

@@ -1,0 +1,33 @@
+# Node-link JSON conformance set: each case, the outcome it must have
+# (`ok`, with the canonical text in <case>.expected, or the refusal it
+# draws), and the rule it exercises with its source. Every case is read
+# under the schema of the conformance test: vertices `a` and `b`, the
+# hyper-edge `h`, and the schema edges `a -prop x-> b` and `a -item-> a`.
+vocabulary-empty.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: a graph with no nodes and no edges
+rfc8259-whitespace.json	ok	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 2: insignificant whitespace around the structural characters
+rfc8259-byte-order-mark.json	ok	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 8.1: a parser may ignore a leading byte order mark
+rfc8259-string-escapes.json	ok	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 7: escapes, a surrogate pair, an escaped solidus and characters written as themselves
+rfc8259-number-spellings.json	ok	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 6: an integer, an exponent and a negative zero spell the float they name
+vocabulary-member-order.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: members in any order and nodes and edges in any order
+vocabulary-optional-members.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an optional member written as its default and left out read alike
+vocabulary-every-value.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: every value variant and every presence
+vocabulary-non-finite-floats.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: the spellings of the floats no JSON number writes
+vocabulary-shapes-and-fans.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: every node shape, and a fan node with its fan edges
+vocabulary-parallel-edges-and-loops.json	ok	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: edges are told apart by id, so parallel edges and loops are kept
+rfc8259-duplicate-member.json	DuplicateMember	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 4: the names within an object should be unique; a repeated name is refused
+rfc8259-trailing-comma.json	Json	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 2 and 4: no value separator after the last member
+rfc8259-lone-surrogate.json	Json	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 8.2: a string escaping an unpaired surrogate names no Unicode character
+rfc8259-number-out-of-range.json	Json	RFC 8259, https://www.rfc-editor.org/rfc/rfc8259 Sec 6: a number beyond the range of binary64 floats
+vocabulary-unknown-member.json	UnknownMember	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: a member the vocabulary does not give an edge
+vocabulary-missing-member.json	MissingMember	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: a node's extra_fields member is required
+vocabulary-int-fraction.json	Form	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an Int is an integer spelling in the range of a 64-bit signed integer
+vocabulary-id-range.json	Form	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an id is an integer from 0 to 4294967295
+vocabulary-null-object.json	Form	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: the Null value is the string "Null" only
+vocabulary-named-nan-spelled-by-bits.json	Form	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: each NaN has one spelling, so the named NaN is not spelled by its bits
+vocabulary-duplicate-node.json	DuplicateNode	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: a node id is listed once
+vocabulary-duplicate-edge.json	DuplicateEdge	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an edge id is listed once
+vocabulary-dangling-edge.json	DanglingEdge	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an edge names listed nodes
+vocabulary-exact-payload.json	Payload	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: a Decimal payload is read by its own form, which requires its members
+schema-unknown-anchor.json	UnknownAnchor	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: a node is anchored to a vertex of the schema
+schema-unknown-edge.json	UnknownEdge	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an edge instantiates an edge of the schema
+schema-endpoint-mismatch.json	EndpointMismatch	the node-link JSON vocabulary, book/src/correctness/node-link-json.md: an edge joins nodes anchored to its schema edge's ends

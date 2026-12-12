@@ -1,0 +1,1 @@
+{"nodes":[{"id":0,"anchor":"a","extra_fields":{"one":{"Float":1},"two":{"Float":25E-1},"zero":{"Float":-0.0},"int":{"Int":-9223372036854775808},"big":{"LabeledNull":18446744073709551615}}}],"edges":[]}

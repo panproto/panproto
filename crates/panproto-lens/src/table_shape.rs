@@ -73,13 +73,7 @@ impl LensShape for TableShape {
         b: &Self::Instance,
         ib: &SynthIndex,
     ) -> bool {
-        let Ok((a_graph, _)) = panproto_inst::GInstance::from_finstance(a) else {
-            return false;
-        };
-        let Ok((b_graph, _)) = panproto_inst::GInstance::from_finstance(b) else {
-            return false;
-        };
-        crate::lens_shape::GraphShape::equivalent(&a_graph, ia, &b_graph, ib)
+        crate::lens_shape::table_difference(a, ia, b, ib).is_none()
     }
 
     fn divergence(
