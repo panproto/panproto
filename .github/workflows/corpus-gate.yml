@@ -14,6 +14,9 @@ name: Corpus Gate
 #     pair in sixteen separate processes and compares the whole span, so a
 #     result that varied with the hash seed would show up as a second digest.
 #     ~7 minutes unoptimised.
+#   * The BSON conformance test runs on the full BSON corpus of the MongoDB
+#     specifications, fetched at its pinned commit and checked against the
+#     SHA-256 digests of its manifest; per-PR CI runs the original set.
 on:
   schedule:
     - cron: "0 6 * * *"
@@ -84,6 +87,16 @@ jobs:
         run: |
           cargo nextest run -p panproto-mig \
             -E 'test(every_corpus_pair_yields_the_same_span_in_every_process)'
+      # The BSON corpus is CC BY-NC-SA licensed and so not in the repository:
+      # fetch it at the commit its manifest records, check every file's
+      # SHA-256, and require the conformance test to run on it.
+      - name: Fetch the BSON corpus and run its conformance test
+        env:
+          PANPROTO_BSON_CORPUS: required
+        run: |
+          python3 tools/fetch-bson-corpus.py
+          cargo nextest run -p panproto-io --features tree-sitter \
+            --test conformance_bson --no-tests=fail
 
   exhaustive:
     name: Exhaustive reference agreement (${{ matrix.name }})

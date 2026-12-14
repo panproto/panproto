@@ -179,7 +179,8 @@ pub fn join(
 /// Restrict an instance and collect complement data.
 ///
 /// Like `wtype_restrict` but also returns a [`Complement`] recording all
-/// dropped nodes and their nearest surviving ancestors. This complement
+/// dropped nodes and their nearest surviving ancestors. The subtree below an
+/// arc of a severed edge is dropped, and has no such ancestor. This complement
 /// is needed for [`fiber_at_node`] and for backward data migration. It is
 /// stamped with the identity of the lens `src_schema`, `tgt_schema` and
 /// `migration` denote.
@@ -248,6 +249,7 @@ pub fn restrict_with_complement(
     // index the transforms read through is built once, so binding a node's
     // children costs its own arcs, not a scan of every arc.
     let children = crate::wtype::TreeChildren::new(instance);
+    let cut = severed_children(instance, migration);
     while let Some((current_id, ancestor_id)) = queue.pop_front() {
         let child_ancestor = if surviving_set.contains(&current_id) {
             Some(current_id)
@@ -259,6 +261,7 @@ pub fn restrict_with_complement(
             &children,
             tgt_schema,
             migration,
+            &cut,
             current_id,
             child_ancestor,
             &mut new_nodes,
@@ -267,6 +270,9 @@ pub fn restrict_with_complement(
             &mut complement,
             &mut queue,
         )?;
+    }
+    if !cut.is_empty() {
+        collect_dropped_nodes(instance, &surviving_set, &mut complement);
     }
 
     // Record dropped arcs
@@ -307,6 +313,32 @@ pub fn restrict_with_complement(
     Ok((restricted, complement))
 }
 
+/// The nodes that an arc of a severed edge enters.
+fn severed_children(instance: &WInstance, migration: &CompiledMigration) -> FxHashSet<u32> {
+    instance
+        .arcs
+        .iter()
+        .filter(|(_, _, edge)| migration.severed.contains(edge))
+        .map(|&(_, child, _)| child)
+        .collect()
+}
+
+/// Record the nodes below severed arcs, which the traversal does not enter.
+fn collect_dropped_nodes(
+    instance: &WInstance,
+    surviving_set: &FxHashSet<u32>,
+    complement: &mut Complement,
+) {
+    for (&id, node) in &instance.nodes {
+        if !surviving_set.contains(&id) {
+            complement
+                .dropped_nodes
+                .entry(id)
+                .or_insert_with(|| node.clone());
+        }
+    }
+}
+
 /// Process one BFS level: check children of `current_id` for survival.
 #[allow(clippy::too_many_arguments)]
 fn restrict_bfs_step(
@@ -314,6 +346,7 @@ fn restrict_bfs_step(
     children: &crate::wtype::TreeChildren<'_>,
     tgt_schema: &panproto_schema::Schema,
     migration: &CompiledMigration,
+    cut: &FxHashSet<u32>,
     current_id: u32,
     child_ancestor: Option<u32>,
     new_nodes: &mut HashMap<u32, Node>,
@@ -325,6 +358,9 @@ fn restrict_bfs_step(
     use crate::error::RestrictError;
 
     for &child_id in instance.children(current_id) {
+        if cut.contains(&child_id) {
+            continue;
+        }
         let Some(child_node) = instance.nodes.get(&child_id) else {
             continue;
         };
@@ -635,6 +671,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         (inst, compiled)
@@ -926,6 +963,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Instance: doc(0) -> annotation(1), doc(0) -> text(2)
@@ -1029,6 +1067,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Base instance (target schema): doc(0) -> text(1)

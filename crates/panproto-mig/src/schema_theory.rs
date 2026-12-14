@@ -260,6 +260,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         assert!(check_migration_morphism(&src, &tgt, &m).is_ok());
     }
@@ -289,6 +290,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
         assert!(check_migration_morphism(&src, &tgt, &m).is_err());
     }

@@ -1,0 +1,3 @@
+allowed-types = number / text / bool / null
+              / [* number] / [* text] / [* bool]
+              / (any .feature "allowed-type-extension")

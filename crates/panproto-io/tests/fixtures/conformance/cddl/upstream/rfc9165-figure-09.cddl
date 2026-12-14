@@ -1,0 +1,7 @@
+SenML-Record = {
+; ...
+  ? v => number
+; ...
+}
+v = JC<"v", 2>
+JC<J,C> = J .feature "json" / C .feature "cbor"

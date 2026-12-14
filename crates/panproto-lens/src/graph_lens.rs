@@ -19,7 +19,9 @@ use panproto_inst::{
 };
 use panproto_schema::{Edge, Schema};
 
-use crate::asymmetric::{ComplementCompose, extra_fields_equiv, node_equiv, presence_equiv};
+use crate::asymmetric::{
+    ComplementCompose, TransformTrace, extra_fields_equiv, node_equiv, presence_equiv,
+};
 use crate::compose::{check_boundary, duplicate, tree_fusion};
 use crate::{Lens, LensError};
 
@@ -521,36 +523,58 @@ pub fn check_put_domain(
     };
     let mut found = id_collisions(view, complement);
     found.extend(synthesized_edits(view, complement, &plan));
-    match restore_with_plan(lens, view, complement, &plan) {
-        Ok(source) => {
-            found.extend(forward_stability(lens, view, complement, &source, &plan));
-            found.extend(schema_violations(&source, &lens.src_schema, &|id| {
-                view.nodes().contains_key(&id)
-            }));
-            found.extend(fan_violations(&source, &lens.src_schema));
-        }
-        Err(errors) => {
-            // The clauses read on the restored source run on the part of
-            // the view put can still restore.
-            let restorable = restorable_part(view, &errors);
-            found.extend(errors);
-            if let Ok(source) = restore_with_plan(lens, &restorable, complement, &plan) {
-                found.extend(forward_stability(
-                    lens,
-                    &restorable,
-                    complement,
-                    &source,
-                    &plan,
-                ));
-                found.extend(schema_violations(&source, &lens.src_schema, &|id| {
-                    restorable.nodes().contains_key(&id)
-                }));
-                found.extend(fan_violations(&source, &lens.src_schema));
-            }
-        }
-    }
+    let restored = restore_with_plan(lens, view, complement, &plan);
+    let restored_view_node =
+        |id: u32| restored.determined.node(id).is_some() && restored.source.node(id).is_some();
+    let moved = moved_residue(lens, &restored.determined, complement, &restored.source);
+    let has_moved = !moved.is_empty();
+    found.extend(moved);
+    found.extend(next_get_violations(complement, &restored, &plan, has_moved));
+    found.extend(replay_violations(lens, complement, &restored));
+    found.extend(schema_violations(
+        &restored.source,
+        &lens.src_schema,
+        &restored_view_node,
+    ));
+    found.extend(fan_violations(&restored.source, &lens.src_schema));
+    found.extend(restored.errors);
     sort_violations(&mut found);
     if found.is_empty() { Ok(()) } else { Err(found) }
+}
+
+/// The dropped edges that `source` holds at a view node whose anchor is not the
+/// endpoint of the edge. The view gave the node another anchor, and an edge of
+/// the source schema has the endpoints its label says.
+fn moved_residue(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    source: &GInstance,
+) -> Vec<PutDomainError> {
+    complement
+        .dropped_edges
+        .iter()
+        .filter(|(id, edge)| {
+            lens.src_schema.edges.contains_key(&edge.edge) && source.edge(**id) == Some(*edge)
+        })
+        .flat_map(|(_, edge)| {
+            [
+                (edge.src, &edge.edge.src, &edge.edge),
+                (edge.tgt, &edge.edge.tgt, &edge.edge),
+            ]
+        })
+        .filter(|(node, _, _)| {
+            view.nodes().contains_key(node) && !complement.dropped_nodes.contains_key(node)
+        })
+        .filter_map(|(node, expected, label)| {
+            let found = &source.node(node)?.anchor;
+            (found != expected).then(|| PutDomainError::ResidueEndpointMoved {
+                elem: ViewRef::Node(node),
+                edge: label.clone(),
+                found: found.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The part of `view` put can restore given the restoration violations
@@ -566,6 +590,15 @@ fn restorable_part(view: &GInstance, errors: &[PutDomainError]) -> GInstance {
                 elem: ViewRef::Node(id),
                 ..
             } => {
+                let incident: Vec<EdgeId> = restorable
+                    .out_edges(*id)
+                    .iter()
+                    .chain(restorable.in_edges(*id))
+                    .copied()
+                    .collect();
+                for edge in incident {
+                    let _ = restorable.remove_edge(edge);
+                }
                 let _ = restorable.remove_node(*id);
             }
             PutDomainError::UnrepresentableViewEdge {
@@ -1039,7 +1072,29 @@ fn restore(
             }]
         },
     )?;
-    restore_with_plan(lens, view, complement, &plan)
+    let restored = restore_with_plan(lens, view, complement, &plan);
+    if restored.errors.is_empty() {
+        Ok(restored.source)
+    } else {
+        Err(restored.errors)
+    }
+}
+
+/// The restorable counterfactual of a view: what put restores of it,
+/// whatever violations the view has.
+struct Restoration {
+    /// The restored source, without the view nodes that have no single
+    /// source anchor (and their incident edges) and the view edges that
+    /// have no single source label.
+    source: GInstance,
+    /// The part of the view `source` restores.
+    determined: GInstance,
+    /// The run of each restored view node's transforms on the baseline
+    /// source, or `None` where they refuse it.
+    baseline: HashMap<u32, Option<TransformTrace>>,
+    /// The violations that leave a node without a source anchor or an edge
+    /// without a source label.
+    errors: Vec<PutDomainError>,
 }
 
 fn restore_nodes(
@@ -1115,6 +1170,16 @@ fn restore_edges(
     source: &mut GInstance,
     errors: &mut Vec<PutDomainError>,
 ) {
+    let undetermined: HashSet<u32> = errors
+        .iter()
+        .filter_map(|error| match error {
+            PutDomainError::AmbiguousReverseAnchor {
+                elem: ViewRef::Node(id),
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
     let mut edge_ids: Vec<EdgeId> = view.edges().keys().copied().collect();
     edge_ids.sort_unstable();
     for id in edge_ids {
@@ -1123,9 +1188,19 @@ fn restore_edges(
         }
         let edge = &view.edges()[&id];
         if source.node(edge.src).is_none() || source.node(edge.tgt).is_none() {
+            // An endpoint that restores to no node has no source anchor; the
+            // edge is not restored, and is refused unless it still maps back.
+            if !maps_back_without_endpoint(lens, view, complement, plan, id, edge) {
+                errors.push(PutDomainError::UnrepresentableViewEdge {
+                    elem: ViewRef::Edge(id),
+                });
+            }
             continue;
         }
         match source_edge(lens, view, complement, plan, id, edge, source) {
+            // A dropped node holds the id of an endpoint with no source
+            // anchor: the view edge is not one of its edges.
+            Ok(_) if undetermined.contains(&edge.src) || undetermined.contains(&edge.tgt) => {}
             Ok(label) => {
                 let restored = GEdge {
                     src: edge.src,
@@ -1152,79 +1227,76 @@ fn restore_edges(
     }
 }
 
+/// Restore `view` by the baseline-and-pullback rule.
+///
+/// A node whose transforms refuse the baseline source keeps its baseline
+/// fields and value: the run executed no operation, so there is none to
+/// carry an edit back through.
 fn restore_with_plan(
     lens: &Lens,
     view: &GInstance,
     complement: &GraphComplement,
     plan: &RestrictPlan,
-) -> Result<GInstance, Vec<PutDomainError>> {
+) -> Restoration {
     let (mut source, mut errors) = restore_nodes(lens, view, complement);
     restore_edges(lens, view, complement, plan, &mut source, &mut errors);
-    let baseline = source.clone();
-    let mut traces = HashMap::new();
-    let mut ids: Vec<_> = view.nodes().keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
+    let determined = restorable_part(view, &errors);
+    let reference = source.clone();
+    let mut baseline = HashMap::new();
+    for (&id, shown) in determined.nodes() {
         if complement.synthesized_nodes.contains_key(&id) {
             continue;
         }
-        match graph_transform_trace(lens, &baseline, id) {
-            Ok(trace) => {
+        let trace = graph_transform_trace(lens, &reference, id)
+            .ok()
+            .inspect(|trace| {
                 if let Some(node) = source.node_mut(id) {
                     crate::asymmetric::restore_traced_fields(
                         node,
-                        &view.nodes()[&id],
-                        &trace,
+                        shown,
+                        trace,
                         complement.original_extra_fields.contains_key(&id)
                             || complement.identity.is_some(),
+                        &|expr, env| invert_in(&reference, id, expr, env),
                     );
                 }
-                traces.insert(id, trace);
-            }
-            Err(error) => errors.extend(trace_refusal(id, error)),
-        }
+            });
+        baseline.insert(id, trace);
     }
-    invert_graph_child_scalars(view, &traces, &mut source);
-    if errors.is_empty() {
-        Ok(source)
-    } else {
-        Err(errors)
+    invert_graph_child_scalars(&determined, &baseline, &reference, &mut source);
+    Restoration {
+        source,
+        determined,
+        baseline,
+        errors,
     }
 }
 
-fn trace_refusal(id: u32, error: panproto_inst::RestrictError) -> Vec<PutDomainError> {
-    refusal_from_restrict(panproto_inst::RestrictError::At {
-        key: panproto_inst::segment::ErrorKey {
-            stage: 0,
-            id,
-            id2: 0,
-            kind: error.kind_index(),
-        },
-        error: Box::new(error),
-    })
-}
-
+/// The transforms of node `id` run on `source` as get runs them: the
+/// operations that executed, and the fields and value they give. Get
+/// transforms no fan node, and a node with no transforms keeps its payload.
 fn graph_transform_trace(
     lens: &Lens,
     source: &GInstance,
     id: u32,
-) -> Result<crate::asymmetric::TransformTrace, panproto_inst::RestrictError> {
+) -> Result<TransformTrace, panproto_inst::RestrictError> {
     let Some(node) = source.node(id) else {
-        return Ok(crate::asymmetric::TransformTrace::default());
+        return Ok(TransformTrace::default());
     };
-    let transforms = lens.compiled.value_transforms(&node.anchor);
-    if transforms.is_empty() {
-        return Ok(crate::asymmetric::TransformTrace {
-            operations: Vec::new(),
-            fields: HashMap::new(),
-            value: node.value.clone(),
-            columns: BTreeSet::new(),
-        });
-    }
     let mut node = node.clone();
-    let ctx =
-        panproto_inst::TransformContext::for_graph(Some(&lens.src_schema), source, id, &transforms);
-    let operations = panproto_inst::apply_field_transforms_traced(&mut node, &transforms, &ctx)?;
+    let transforms = lens.compiled.value_transforms(&node.anchor);
+    let (operations, choices) =
+        if node.shape != panproto_inst::NodeShape::HyperEdge && !transforms.is_empty() {
+            let ctx = panproto_inst::TransformContext::for_graph(
+                Some(&lens.src_schema),
+                source,
+                id,
+                &transforms,
+            );
+            panproto_inst::apply_field_transforms_chosen(&mut node, &transforms, &ctx)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let columns = source
         .out_edges(id)
         .iter()
@@ -1236,17 +1308,36 @@ fn graph_transform_trace(
                 .map_or_else(|| edge.edge.tgt.to_string(), ToString::to_string)
         })
         .collect();
-    Ok(crate::asymmetric::TransformTrace {
+    Ok(TransformTrace {
         operations,
         fields: node.extra_fields,
         value: node.value,
         columns,
+        refused: false,
+        choices,
     })
 }
 
+/// `expr`, an inverse, evaluated in `env` at node `id`, with the graph
+/// builtins reading `reference`, the baseline source the node's baseline run
+/// read; `None` where it does not evaluate.
+fn invert_in(
+    reference: &GInstance,
+    id: u32,
+    expr: &panproto_expr::Expr,
+    env: &panproto_expr::Env,
+) -> Option<panproto_expr::Literal> {
+    let config = panproto_expr::EvalConfig::default();
+    panproto_inst::eval_with_element_ops(expr, env, &config, reference, Some(id)).ok()
+}
+
+/// Carry the edit of a computed child scalar back through the inverse of a
+/// computation of the parent that reads that child alone, evaluated at the
+/// parent in `reference`, the baseline source.
 fn invert_graph_child_scalars(
     view: &GInstance,
-    traces: &HashMap<u32, crate::asymmetric::TransformTrace>,
+    traces: &HashMap<u32, Option<TransformTrace>>,
+    reference: &GInstance,
     source: &mut GInstance,
 ) {
     use panproto_inst::{FieldPresence, FieldTransform};
@@ -1257,7 +1348,7 @@ fn invert_graph_child_scalars(
         let Some(parent) = view.node(parent_id) else {
             continue;
         };
-        let Some(trace) = traces.get(&parent_id) else {
+        let Some(Some(trace)) = traces.get(&parent_id) else {
             continue;
         };
         let child_of: HashMap<String, (u32, panproto_inst::Value)> = view
@@ -1311,8 +1402,7 @@ fn invert_graph_child_scalars(
                 continue;
             };
             let env = panproto_inst::build_env_from_extra_fields(&env_fields);
-            if let Ok(result) =
-                panproto_expr::eval(inverse, &env, &panproto_expr::EvalConfig::default())
+            if let Some(result) = invert_in(reference, parent_id, inverse, &env)
                 && let Some(node) = source.node_mut(*target_child)
             {
                 node.value = Some(FieldPresence::Present(
@@ -1321,6 +1411,68 @@ fn invert_graph_child_scalars(
             }
         }
     }
+}
+
+/// The source label the complement records for view edge `id`, when the
+/// recorded edge has the view edge's endpoints and its forward image is the
+/// view edge's label.
+fn recorded_label(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    plan: &RestrictPlan,
+    id: EdgeId,
+    edge: &GEdge,
+) -> Option<Edge> {
+    complement
+        .original_edges
+        .get(&id)
+        .filter(|recorded| {
+            recorded.src == edge.src
+                && recorded.tgt == edge.tgt
+                && (matches!(plan.edge_image.fate(&recorded.edge), Some(EdgeFate::Keep(image)) if image == &edge.edge)
+                    || expected_view_fan_label(lens, view, complement, recorded).as_ref()
+                        == Some(&edge.edge))
+        })
+        .map(|recorded| recorded.edge.clone())
+}
+
+/// Whether a view edge one of whose endpoints restores to no node maps back
+/// to a source label: to the label its complement records, or, for an edge
+/// that is not fan vocabulary, to the one source edge whose fate keeps its
+/// label between vertices whose images are its endpoints' view anchors.
+fn maps_back_without_endpoint(
+    lens: &Lens,
+    view: &GInstance,
+    complement: &GraphComplement,
+    plan: &RestrictPlan,
+    id: EdgeId,
+    edge: &GEdge,
+) -> bool {
+    if recorded_label(lens, view, complement, plan, id, edge).is_some() {
+        return true;
+    }
+    if is_fan_edge(&edge.edge) {
+        return false;
+    }
+    let (Some(src), Some(tgt)) = (view.node(edge.src), view.node(edge.tgt)) else {
+        return false;
+    };
+    let image = |vertex: &Name| {
+        lens.compiled
+            .vertex_remap
+            .get(vertex)
+            .unwrap_or(vertex)
+            .clone()
+    };
+    plan.edge_image
+        .preimages(&edge.edge)
+        .into_iter()
+        .filter(|candidate| {
+            image(&candidate.src) == src.anchor && image(&candidate.tgt) == tgt.anchor
+        })
+        .count()
+        == 1
 }
 
 fn source_edge(
@@ -1332,14 +1484,8 @@ fn source_edge(
     edge: &GEdge,
     source: &GInstance,
 ) -> Result<Edge, Box<PutDomainError>> {
-    if let Some(recorded) = complement.original_edges.get(&id)
-        && recorded.src == edge.src
-        && recorded.tgt == edge.tgt
-        && (matches!(plan.edge_image.fate(&recorded.edge), Some(EdgeFate::Keep(image)) if image == &edge.edge)
-            || expected_view_fan_label(lens, view, complement, recorded).as_ref()
-                == Some(&edge.edge))
-    {
-        return Ok(recorded.edge.clone());
+    if let Some(recorded) = recorded_label(lens, view, complement, plan, id, edge) {
+        return Ok(recorded);
     }
     if is_fan_edge(&edge.edge) {
         return fan_edge_back(lens, view, complement, edge, source).ok_or_else(|| {
@@ -1520,31 +1666,43 @@ fn id_collisions(view: &GInstance, complement: &GraphComplement) -> Vec<PutDomai
     found
 }
 
+/// Clause 2: every synthesized node or edge the view changed, holds while an
+/// endpoint of its chain is missing from the view, or left out while every
+/// endpoint of its chain remains in the view. No source has a get that
+/// synthesizes an object whose chain has lost an endpoint.
 fn synthesized_edits(
     view: &GInstance,
     complement: &GraphComplement,
     plan: &RestrictPlan,
 ) -> Vec<PutDomainError> {
-    let removed_nodes: HashSet<u32> = complement
+    let edited = |held: bool, matches: bool, key: &SynthKey| {
+        let broken = chain_endpoint_removed(view, complement, key);
+        if held { !matches || broken } else { !broken }
+    };
+    let edited_nodes: HashSet<u32> = complement
         .synthesized_nodes
         .iter()
         .filter_map(|(&id, key)| {
-            (!synth_node_matches(view, complement, plan, id, key)).then_some(id)
+            edited(
+                view.node(id).is_some(),
+                synth_node_matches(view, complement, plan, id, key),
+                key,
+            )
+            .then_some(id)
         })
         .collect();
-    let mut found: Vec<PutDomainError> = removed_nodes
+    let mut found: Vec<PutDomainError> = edited_nodes
         .iter()
-        .filter(|&&id| {
-            !chain_endpoint_removed(view, complement, &complement.synthesized_nodes[&id])
-        })
         .map(|&id| PutDomainError::SynthesizedEdited {
             elem: ViewRef::Node(id),
         })
         .collect();
     for (&id, key) in &complement.synthesized_edges {
-        if !synth_edge_matches(view, complement, plan, id, key)
-            && !chain_endpoint_removed(view, complement, key)
-        {
+        if edited(
+            view.edge(id).is_some(),
+            synth_edge_matches(view, complement, plan, id, key),
+            key,
+        ) {
             found.push(PutDomainError::SynthesizedEdited {
                 elem: ViewRef::Edge(id),
             });
@@ -1710,59 +1868,95 @@ fn chain_endpoint_removed(view: &GInstance, complement: &GraphComplement, key: &
     }
 }
 
-fn forward_stability(
-    lens: &Lens,
-    view: &GInstance,
+/// Clause 5: get of the restored source, run once. When it returns, a
+/// restored view node it does not keep is `SurvivalPredicateFails`; when it
+/// refuses, its refusal is the clause's only report. Where the source holds
+/// a dropped edge at a moved endpoint (`has_moved`), a contraction pair the
+/// plan does not resolve is that endpoint's violation, already reported.
+fn next_get_violations(
     complement: &GraphComplement,
-    source: &GInstance,
+    restored: &Restoration,
     plan: &RestrictPlan,
+    has_moved: bool,
 ) -> Vec<PutDomainError> {
-    let regenerated = match graph_restrict_with_plan(source, plan) {
-        Ok((regenerated, _)) => regenerated,
+    let next = match graph_restrict_with_plan(&restored.source, plan) {
+        Ok((next, _)) => next,
+        // An edge at a moved endpoint gives a contraction pair that the plan
+        // need not resolve; the endpoint is the violation.
+        Err(error) if has_moved && is_unresolved_pair(&error) => return Vec::new(),
         Err(error) => return refusal_from_restrict(error),
     };
+    restored
+        .determined
+        .nodes()
+        .keys()
+        .filter(|id| !complement.synthesized_nodes.contains_key(id) && next.node(**id).is_none())
+        .map(|&id| PutDomainError::SurvivalPredicateFails {
+            elem: ViewRef::Node(id),
+        })
+        .collect()
+}
+
+/// Clause 6: the transforms replayed at each restored view node, whatever
+/// get makes of the restored source, and compared with the view.
+///
+/// A node whose transforms refuse the restored source has no replay to
+/// compare: when get keeps that node the refusal is clause 5's, and when it
+/// does not the node is already refused.
+fn replay_violations(
+    lens: &Lens,
+    complement: &GraphComplement,
+    restored: &Restoration,
+) -> Vec<PutDomainError> {
+    let view = &restored.determined;
     let mut found = Vec::new();
-    let (mut baseline, mut baseline_errors) = restore_nodes(lens, view, complement);
-    restore_edges(
-        lens,
-        view,
-        complement,
-        plan,
-        &mut baseline,
-        &mut baseline_errors,
-    );
-    for (&id, node) in view.nodes() {
+    for (&id, shown) in view.nodes() {
         if complement.synthesized_nodes.contains_key(&id) {
             continue;
         }
-        let Some(actual) = regenerated.node(id) else {
-            found.push(PutDomainError::SurvivalPredicateFails {
-                elem: ViewRef::Node(id),
-            });
+        let Some(baseline) = restored.baseline.get(&id) else {
             continue;
         };
-        if !node_equiv(node, actual) {
-            let mut transforms = match graph_transform_trace(lens, &baseline, id) {
-                Ok(trace) => trace.operations,
-                Err(error) => {
-                    found.extend(trace_refusal(id, error));
-                    continue;
-                }
-            };
-            match graph_transform_trace(lens, source, id) {
-                Ok(trace) => transforms.extend(trace.operations),
-                Err(error) => {
-                    found.extend(trace_refusal(id, error));
-                    continue;
-                }
-            }
-            classify_transform_differences(view, id, &transforms, node, actual, &mut found);
-        }
+        let Ok(replay) = graph_transform_trace(lens, &restored.source, id) else {
+            continue;
+        };
+        let children: Vec<(&panproto_schema::Edge, &panproto_inst::Node)> = view
+            .out_edges(id)
+            .iter()
+            .filter_map(|edge_id| {
+                let edge = view.edge(*edge_id)?;
+                Some((&edge.edge, view.node(edge.tgt)?))
+            })
+            .collect();
+        let disagreements = crate::asymmetric::replay_disagreements(
+            id,
+            &children,
+            shown,
+            baseline.as_ref().map(|trace| trace.operations.as_slice()),
+            &replay,
+            &BTreeMap::new(),
+        );
+        found.extend(crate::asymmetric::branch_switch_or(
+            ViewRef::Node(id),
+            baseline
+                .as_ref()
+                .map_or(&[][..], |trace| trace.choices.as_slice()),
+            &replay.choices,
+            disagreements,
+        ));
     }
     found
 }
 
-fn refusal_from_restrict(error: panproto_inst::RestrictError) -> Vec<PutDomainError> {
+/// Whether `error` refuses a contraction pair that the plan does not resolve.
+pub(crate) fn is_unresolved_pair(error: &panproto_inst::RestrictError) -> bool {
+    match error {
+        panproto_inst::RestrictError::At { error, .. } => is_unresolved_pair(error),
+        error => matches!(error, panproto_inst::RestrictError::NoEdgeFound { .. }),
+    }
+}
+
+pub(crate) fn refusal_from_restrict(error: panproto_inst::RestrictError) -> Vec<PutDomainError> {
     use panproto_inst::{PredicateRefusal, RestrictError};
     let (error, location) = match error {
         RestrictError::At { key, error } => (
@@ -1828,72 +2022,6 @@ fn refusal_from_restrict(error: panproto_inst::RestrictError) -> Vec<PutDomainEr
                 message: other.to_string(),
             },
         }],
-    }
-}
-
-fn classify_transform_differences(
-    view: &GInstance,
-    id: u32,
-    transforms: &[panproto_inst::FieldTransform],
-    expected: &panproto_inst::Node,
-    actual: &panproto_inst::Node,
-    found: &mut Vec<PutDomainError>,
-) {
-    use panproto_inst::FieldTransform;
-
-    let mut coordinates = crate::asymmetric::transformed_coordinates(
-        transforms,
-        &expected.extra_fields,
-        &actual.extra_fields,
-    );
-    coordinates.reverse();
-    let mut seen = HashSet::new();
-    for (coordinate, transform) in coordinates {
-        if !seen.insert(coordinate) {
-            continue;
-        }
-        let derived = matches!(
-            transform,
-            FieldTransform::AddField { .. } | FieldTransform::ComputeField { .. }
-        );
-        let differs = match coordinate {
-            crate::asymmetric::TransformCoordinate::OwnValue => {
-                !presence_equiv(expected.value.as_ref(), actual.value.as_ref())
-            }
-            crate::asymmetric::TransformCoordinate::Field(field) => match (
-                expected.extra_fields.get(field),
-                actual.extra_fields.get(field),
-            ) {
-                (Some(a), Some(b)) => !extra_fields_equiv(
-                    &HashMap::from([(field.to_owned(), a.clone())]),
-                    &HashMap::from([(field.to_owned(), b.clone())]),
-                ),
-                (None, Some(recomputed)) => crate::asymmetric::inverse_child_output(
-                    transform,
-                    field,
-                    view.out_edges(id).iter().filter_map(|edge_id| {
-                        let edge = view.edge(*edge_id)?;
-                        Some((&edge.edge, view.node(edge.tgt)?))
-                    }),
-                )
-                .is_none_or(|shown| !crate::asymmetric::value_equiv(shown, recomputed)),
-                (None, None) => false,
-                _ => true,
-            },
-        };
-        if differs {
-            found.push(if derived {
-                PutDomainError::DerivedCellEdited {
-                    elem: ViewRef::Node(id),
-                    field: coordinate.label().to_owned(),
-                }
-            } else {
-                PutDomainError::TransformNotInvertible {
-                    elem: ViewRef::Node(id),
-                    field: coordinate.label().to_owned(),
-                }
-            });
-        }
     }
 }
 
@@ -2540,7 +2668,7 @@ mod tests {
             });
         assert!(
             matches!(&corrupted, Err(LensError::PutDomain(violation))
-                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
+                if matches!(**violation, PutDomainError::ViewNotReproduced { .. })),
             "{corrupted:?}"
         );
     }
@@ -2580,5 +2708,49 @@ mod tests {
             LensError::PutDomain(error)
                 if matches!(*error, PutDomainError::PlanCompilation { .. })
         ));
+    }
+
+    #[test]
+    fn an_edge_at_a_node_with_no_source_anchor_is_reported_unrepresentable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use panproto_inst::{EdgeId, GEdge, Node, ViewRef};
+        use panproto_schema::{Edge, Protocol, SchemaBuilder};
+
+        let schema = SchemaBuilder::new(&Protocol::default())
+            .vertex("a", "s", None)?
+            .vertex("b", "t", None)?
+            .edge("a", "b", "p", Some("x"))?
+            .build()?;
+        let lens = crate::protolens::elementary::drop_sort("t")
+            .instantiate_checked(&schema, &Protocol::default())?;
+        let (_, complement) = super::get(&lens, &GInstance::new())?;
+        let mut view = GInstance::new();
+        view.insert_node(Node::new(0, "a"))?;
+        view.insert_node(Node::new(1, "b"))?;
+        let label = Edge {
+            src: "a".into(),
+            tgt: "b".into(),
+            kind: "p".into(),
+            name: Some("x".into()),
+        };
+        view.insert_edge(EdgeId(0), GEdge::new(0, 1, label))?;
+        assert_eq!(
+            check_put_domain(&lens, &view, &complement),
+            Err(vec![
+                PutDomainError::UnrepresentableViewEdge {
+                    elem: ViewRef::Edge(EdgeId(0)),
+                },
+                PutDomainError::AmbiguousReverseAnchor {
+                    elem: ViewRef::Node(1),
+                    candidates: Vec::new(),
+                },
+            ])
+        );
+        assert!(matches!(
+            put(&lens, &view, &complement),
+            Err(LensError::PutDomain(first))
+                if matches!(*first, PutDomainError::UnrepresentableViewEdge { .. })
+        ));
+        Ok(())
     }
 }

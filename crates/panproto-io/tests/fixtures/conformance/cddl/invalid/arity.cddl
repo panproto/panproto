@@ -1,0 +1,2 @@
+a = pair<int>
+pair<k, v> = [k, v]

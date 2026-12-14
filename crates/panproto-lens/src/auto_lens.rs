@@ -1314,7 +1314,8 @@ pub fn protolens_from_alignment_mode(
 /// dropped concretely, as [`SourceRestriction`] describes, after the
 /// factorization's kind-level drops and before its renames. The instantiated
 /// target schema thus equals the requested target up to the alignment's
-/// renaming of the vertices and edges it maps.
+/// renaming of the vertices and edges it maps. An edge into a dropped vertex is
+/// severed exactly when no contraction through it resolves in that target.
 fn protolens_from_alignment_mode_with_defaults(
     alignment: &FoundMorphism,
     src: &Schema,
@@ -1367,7 +1368,12 @@ fn protolens_from_alignment_mode_with_defaults(
     }
     steps.extend(target_extension_steps(alignment, src, tgt, defaults));
 
-    Ok(ProtolensChain::new(steps))
+    // The structural transforms of an alignment read no protocol.
+    crate::step_migration::state_dropped_data(
+        ProtolensChain::new(steps),
+        src,
+        &panproto_schema::Protocol::default(),
+    )
 }
 
 /// The part of a source schema that survives into an auto-generated target.
@@ -1613,43 +1619,9 @@ fn derive_field_transforms(
                 }
             }
             TheoryTransform::AddDirectedEquation(deq) => {
-                // For a pattern `f(x) ⇒ g(x)` the field being rewritten is
-                // the op `f`, not the bound variable `x`. A bare `Var` LHS
-                // is not a meaningful rewrite target at the instance
-                // level, so we skip it rather than plumb the variable
-                // name through as a phantom field key.
-                let Some(key) = (match &deq.lhs {
-                    panproto_gat::Term::App { op, .. } => Some(op.to_string()),
-                    panproto_gat::Term::Var(_)
-                    | panproto_gat::Term::Case { .. }
-                    | panproto_gat::Term::Hole { .. }
-                    | panproto_gat::Term::Let { .. } => None,
-                }) else {
-                    continue;
-                };
-                // Apply the rewrite only to vertices that actually have
-                // an outgoing edge with this name. The previous
-                // implementation pushed the transform onto *every*
-                // vertex in the schema, including ones that never
-                // mention the op — which both ballooned the complement
-                // and ran the equation on unrelated field values.
-                for vid in src.vertices.keys() {
-                    let has_edge = src
-                        .outgoing_edges(vid)
-                        .iter()
-                        .any(|e| e.name.as_deref() == Some(key.as_str()));
-                    if !has_edge {
-                        continue;
-                    }
-                    transforms
-                        .entry(vid.clone())
-                        .or_default()
-                        .push(FieldTransform::ApplyExpr {
-                            key: key.clone(),
-                            expr: deq.impl_term.clone(),
-                            inverse: deq.inverse.clone(),
-                            coercion_class: deq.coercion_class,
-                        });
+                for (vertex, transform) in crate::protolens::directed_equation_transforms(deq, src)
+                {
+                    transforms.entry(vertex).or_default().push(transform);
                 }
             }
             TheoryTransform::CoerceSort {

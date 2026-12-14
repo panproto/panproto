@@ -330,6 +330,7 @@ pub fn eval_hom(
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let plan = crate::restrict_plan::RestrictPlan::compile(source_schema, target_schema, &compiled)
@@ -613,6 +614,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let h = hom_schema(&source, &target);

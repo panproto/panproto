@@ -42,6 +42,7 @@ export class MigrationBuilder {
   readonly #vertexMap: ReadonlyMap<string, string>;
   readonly #edgeMap: readonly [Edge, Edge][];
   readonly #resolvers: readonly [[string, string], Edge][];
+  readonly #severed: readonly Edge[];
 
   constructor(
     src: BuiltSchema,
@@ -50,6 +51,7 @@ export class MigrationBuilder {
     vertexMap: ReadonlyMap<string, string> = new Map(),
     edgeMap: readonly [Edge, Edge][] = [],
     resolvers: readonly [[string, string], Edge][] = [],
+    severed: readonly Edge[] = [],
   ) {
     this.#src = src;
     this.#tgt = tgt;
@@ -57,6 +59,7 @@ export class MigrationBuilder {
     this.#vertexMap = vertexMap;
     this.#edgeMap = edgeMap;
     this.#resolvers = resolvers;
+    this.#severed = severed;
   }
 
   /**
@@ -77,6 +80,7 @@ export class MigrationBuilder {
       newMap,
       this.#edgeMap,
       this.#resolvers,
+      this.#severed,
     );
   }
 
@@ -95,6 +99,7 @@ export class MigrationBuilder {
       this.#vertexMap,
       [...this.#edgeMap, [srcEdge, tgtEdge]],
       this.#resolvers,
+      this.#severed,
     );
   }
 
@@ -117,6 +122,30 @@ export class MigrationBuilder {
       this.#vertexMap,
       this.#edgeMap,
       [...this.#resolvers, [[srcKind, tgtKind], resolvedEdge]],
+      this.#severed,
+    );
+  }
+
+  /**
+   * Sever a source edge.
+   *
+   * `get` removes what lies below an arc of the edge, and the complement keeps
+   * it. A migration that only leaves a vertex out contracts what lies below it
+   * to the nearest vertex that stays, or refuses when the target schema has no
+   * edge for that; severing the edge into the vertex drops it instead.
+   *
+   * @param edge - Edge in the source schema, with no mapping of its own
+   * @returns A new builder with the edge severed
+   */
+  sever(edge: Edge): MigrationBuilder {
+    return new MigrationBuilder(
+      this.#src,
+      this.#tgt,
+      this.#wasm,
+      this.#vertexMap,
+      this.#edgeMap,
+      this.#resolvers,
+      [...this.#severed, edge],
     );
   }
 
@@ -130,6 +159,7 @@ export class MigrationBuilder {
       vertexMap: Object.fromEntries(this.#vertexMap),
       edgeMap: [...this.#edgeMap],
       resolvers: [...this.#resolvers],
+      ...(this.#severed.length > 0 ? { severed: [...this.#severed] } : {}),
     };
   }
 
@@ -144,25 +174,7 @@ export class MigrationBuilder {
    * @throws {@link MigrationError} if the migration is not bijective or inversion fails
    */
   invert(): MigrationSpec {
-    const edgeMap = new Map(
-      this.#edgeMap.map(([src, tgt]) => [
-        { src: src.src, tgt: src.tgt, kind: src.kind, name: src.name ?? null },
-        { src: tgt.src, tgt: tgt.tgt, kind: tgt.kind, name: tgt.name ?? null },
-      ] as const),
-    );
-    const resolver = new Map(
-      this.#resolvers.map(([[s, t], e]) => [
-        [s, t] as const,
-        { src: e.src, tgt: e.tgt, kind: e.kind, name: e.name ?? null },
-      ] as const),
-    );
-    const mapping = packMigrationMapping({
-      vertex_map: Object.fromEntries(this.#vertexMap),
-      edge_map: edgeMap,
-      hyper_edge_map: {},
-      label_map: new Map(),
-      resolver,
-    });
+    const mapping = packSpec(this.toSpec());
 
     try {
       const resultBytes = this.#wasm.exports.invert_migration(
@@ -203,25 +215,7 @@ export class MigrationBuilder {
    * @throws {@link MigrationError} if compilation fails
    */
   compile(): CompiledMigration {
-    const edgeMap = new Map(
-      this.#edgeMap.map(([src, tgt]) => [
-        { src: src.src, tgt: src.tgt, kind: src.kind, name: src.name ?? null },
-        { src: tgt.src, tgt: tgt.tgt, kind: tgt.kind, name: tgt.name ?? null },
-      ] as const),
-    );
-    const resolver = new Map(
-      this.#resolvers.map(([[s, t], e]) => [
-        [s, t] as const,
-        { src: e.src, tgt: e.tgt, kind: e.kind, name: e.name ?? null },
-      ] as const),
-    );
-    const mapping = packMigrationMapping({
-      vertex_map: Object.fromEntries(this.#vertexMap),
-      edge_map: edgeMap,
-      hyper_edge_map: {},
-      label_map: new Map(),
-      resolver,
-    });
+    const mapping = packSpec(this.toSpec());
 
     try {
       const rawHandle = this.#wasm.exports.compile_migration(
@@ -492,6 +486,20 @@ export function checkExistence(
   spec: MigrationSpec,
   wasm: WasmModule,
 ): ExistenceReport {
+  const mapping = packSpec(spec);
+
+  const resultBytes = wasm.exports.check_existence(
+    protoHandle,
+    src._handle.id,
+    tgt._handle.id,
+    mapping,
+  );
+
+  return unpackFromWasm<ExistenceReport>(resultBytes);
+}
+
+/** Encode a migration specification for the engine. */
+function packSpec(spec: MigrationSpec): Uint8Array {
   const edgeMap = new Map(
     spec.edgeMap.map(([s, t]) => [
       { src: s.src, tgt: s.tgt, kind: s.kind, name: s.name ?? null },
@@ -504,32 +512,36 @@ export function checkExistence(
       { src: e.src, tgt: e.tgt, kind: e.kind, name: e.name ?? null },
     ] as const),
   );
-  const mapping = packMigrationMapping({
+  return packMigrationMapping({
     vertex_map: spec.vertexMap,
     edge_map: edgeMap,
     hyper_edge_map: {},
     label_map: new Map(),
     resolver,
+    severed: (spec.severed ?? []).map((e) => ({
+      src: e.src,
+      tgt: e.tgt,
+      kind: e.kind,
+      name: e.name ?? null,
+    })),
   });
-
-  const resultBytes = wasm.exports.check_existence(
-    protoHandle,
-    src._handle.id,
-    tgt._handle.id,
-    mapping,
-  );
-
-  return unpackFromWasm<ExistenceReport>(resultBytes);
 }
 
 /**
  * Compose two compiled migrations into a single migration.
  *
+ * The target schema of `m1` is the source schema of `m2`. `get` along the
+ * result is `get` along `m1` and then `m2`, up to the ids of the edges it
+ * contracts to. The specification of the result lists the vertices and edges
+ * that both specifications map; the engine's composite also severs the edges
+ * that `m2` removes.
+ *
  * @param m1 - First migration (applied first)
  * @param m2 - Second migration (applied second)
  * @param wasm - The WASM module
- * @returns A new compiled migration representing m2 . m1
- * @throws {@link MigrationError} if composition fails
+ * @returns A new compiled migration, `m1` and then `m2`
+ * @throws {@link MigrationError} if the schemas do not meet, or if the two in
+ *   sequence are not one migration
  */
 export function composeMigrations(
   m1: CompiledMigration,
@@ -543,21 +555,31 @@ export function composeMigrations(
     );
     const handle = createHandle(rawHandle, wasm);
 
-    // Compose vertex maps: if m1 maps A->B and m2 maps B->C, composed maps A->C.
-    // Vertices in m1 whose target is not remapped by m2 pass through unchanged.
-    const composedVertexMap: Record<string, string> = {};
-    for (const [src, intermediate] of Object.entries(m1.spec.vertexMap)) {
-      const final_ = m2.spec.vertexMap[intermediate];
-      composedVertexMap[src] = final_ ?? intermediate;
+    const vertexMap: Record<string, string> = {};
+    for (const [source, middle] of Object.entries(m1.spec.vertexMap)) {
+      const target = m2.spec.vertexMap[middle];
+      if (target !== undefined) {
+        vertexMap[source] = target;
+      }
     }
-
-    // Concatenate edge maps and resolvers from both migrations. The WASM side
-    // performs the actual composition; this spec is a best-effort reconstruction
-    // for introspection purposes.
+    const sameEdge = (a: Edge, b: Edge): boolean =>
+      a.src === b.src &&
+      a.tgt === b.tgt &&
+      a.kind === b.kind &&
+      (a.name ?? null) === (b.name ?? null);
+    const edgeMap: [Edge, Edge][] = [];
+    for (const [source, middle] of m1.spec.edgeMap) {
+      const onward = m2.spec.edgeMap.find(([edge]) => sameEdge(edge, middle));
+      if (onward !== undefined) {
+        edgeMap.push([source, onward[1]]);
+      }
+    }
+    const severed = m1.spec.severed ?? [];
     const composedSpec: MigrationSpec = {
-      vertexMap: composedVertexMap,
-      edgeMap: [...m1.spec.edgeMap, ...m2.spec.edgeMap],
-      resolvers: [...m1.spec.resolvers, ...m2.spec.resolvers],
+      vertexMap,
+      edgeMap,
+      resolvers: [...m2.spec.resolvers],
+      ...(severed.length > 0 ? { severed: [...severed] } : {}),
     };
 
     return new CompiledMigration(handle, wasm, composedSpec);

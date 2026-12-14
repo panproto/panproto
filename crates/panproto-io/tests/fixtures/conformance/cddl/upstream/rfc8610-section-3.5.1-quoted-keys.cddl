@@ -1,0 +1,4 @@
+located-samples = {
+  "sample-point" => int,
+  "samples" => [+ float],
+}

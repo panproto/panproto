@@ -9,20 +9,18 @@
 //! specs and W-type instances cross the boundary as CBOR values; the
 //! compiled migration and its anchoring schemas live in the slab as
 //! [`Resource::MigrationWithSchemas`](crate::handle::Resource) (or a
-//! bare [`Resource::Migration`](crate::handle::Resource) for a composed
-//! migration).
+//! bare [`Resource::Migration`](crate::handle::Resource) for one built
+//! without schemas).
 
 use panproto_core::{
-    inst::{self, CompiledMigration, WInstance},
+    inst::{self, CompiledMigration, WInstance, identity::schema_digest},
     mig::{self, Migration},
-    schema,
+    schema::{self, Schema},
 };
 use safer_ffi::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::api::helpers::{
-    build_theory_registry, compose_compiled, extract_migration_ref, protocol_for_schema,
-};
+use crate::api::helpers::{build_theory_registry, extract_migration_ref, protocol_for_schema};
 use crate::error::{FfiError, PpStatus};
 use crate::handle::{self, Resource};
 use crate::panic::guard;
@@ -199,46 +197,66 @@ pub fn pp_mig_lift_record(
 
 /// Compose two compiled migrations into a single migration.
 ///
-/// `m1` and `m2` are migration handles (either
-/// [`Resource::Migration`](crate::handle::Resource) or
-/// `MigrationWithSchemas`). On success, `out_handle` receives a fresh
-/// migration handle. When both operands carry their schemas, the result
-/// retains the first source and second target schemas so later lifts can
-/// validate both exact boundaries; otherwise the result is a bare
-/// [`Resource::Migration`](crate::handle::Resource). Calls
-/// [`crate::api::helpers::compose_compiled`].
+/// `m1` and `m2` are migration handles that carry their schemas
+/// ([`Resource::MigrationWithSchemas`](crate::handle::Resource)), and the
+/// target schema of `m1` is the source schema of `m2`. On success,
+/// `out_handle` receives a fresh handle to the composite, which carries the
+/// source schema of `m1` and the target schema of `m2`: `get` along it is
+/// `get` along `m1` and then `m2`, up to the ids of the edges it contracts to.
+///
+/// Fails with [`PpStatus::Operation`] when a handle carries no schemas, when
+/// the schemas do not meet, or when the two in sequence are not one
+/// migration. Calls `mig::compose_compiled`.
 #[must_use = "FFI status codes should not be discarded"]
 #[ffi_export]
 pub fn pp_mig_compose(m1: u32, m2: u32, out_handle: &mut u32) -> i32 {
     guard(|| {
-        let (composed, schemas) = handle::with_two_resources(m1, m2, |r1, r2| {
-            let c1 = r1.as_migration()?;
-            let c2 = r2.as_migration()?;
-            let schemas = match (r1, r2) {
-                (
-                    Resource::MigrationWithSchemas { src_schema, .. },
-                    Resource::MigrationWithSchemas { tgt_schema, .. },
-                ) => Some((
-                    std::sync::Arc::clone(src_schema),
-                    std::sync::Arc::clone(tgt_schema),
-                )),
-                _ => None,
-            };
-            Ok((compose_compiled(c1, c2), schemas))
+        let resource = handle::with_two_resources(m1, m2, |r1, r2| {
+            let (c1, source, left) = with_schemas(r1)?;
+            let (c2, right, target) = with_schemas(r2)?;
+            if schema_digest(left) != schema_digest(right) {
+                return Err(FfiError::Operation(
+                    "the target schema of the first migration is not the source schema of the \
+                     second"
+                        .to_owned(),
+                ));
+            }
+            let compiled = mig::compose_compiled(c1, c2, source, left, target)
+                .map_err(|e| FfiError::Operation(format!("compose failed: {e}")))?;
+            Ok(Resource::MigrationWithSchemas {
+                compiled: Box::new(compiled),
+                src_schema: std::sync::Arc::clone(source),
+                tgt_schema: std::sync::Arc::clone(target),
+            })
         })?;
-
-        let resource = match schemas {
-            Some((src_schema, tgt_schema)) => Resource::MigrationWithSchemas {
-                compiled: Box::new(composed),
-                src_schema,
-                tgt_schema,
-            },
-            None => Resource::Migration(Box::new(composed)),
-        };
         *out_handle = handle::alloc(resource);
         Ok(PpStatus::Ok)
     })
 }
+
+/// A migration with the two schemas its handle carries.
+fn with_schemas(resource: &Resource) -> Result<CarriedMigration<'_>, FfiError> {
+    match resource {
+        Resource::MigrationWithSchemas {
+            compiled,
+            src_schema,
+            tgt_schema,
+        } => Ok((compiled, src_schema, tgt_schema)),
+        other => {
+            other.as_migration()?;
+            Err(FfiError::Operation(
+                "the migration handle carries no schemas, which composition needs".to_owned(),
+            ))
+        }
+    }
+}
+
+/// A compiled migration with its source and target schemas.
+type CarriedMigration<'r> = (
+    &'r CompiledMigration,
+    &'r std::sync::Arc<Schema>,
+    &'r std::sync::Arc<Schema>,
+);
 
 /// Invert a bijective migration.
 ///
@@ -499,6 +517,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -698,7 +717,35 @@ mod tests {
         // Compose two schema-bundled migrations. The composed handle keeps
         // its exact outer schemas so lift_record can validate both sides.
         let (mig_h, src_h, tgt_h) = compile_rename();
-        let (mig_h2, src_h2, tgt_h2) = compile_rename();
+        let target = target_schema();
+        let identity = Migration {
+            vertex_map: target
+                .vertices
+                .keys()
+                .map(|id| (id.clone(), id.clone()))
+                .collect(),
+            edge_map: target
+                .edges
+                .keys()
+                .map(|edge| (edge.clone(), edge.clone()))
+                .collect(),
+            ..Migration::empty()
+        };
+        let (src_h2, tgt_h2) = (alloc_schema(&target), alloc_schema(&target));
+        let mapping = encode(&identity).unwrap();
+        let mapping_slice = slice(&mapping);
+        let mut mig_h2: u32 = u32::MAX;
+        let status = pp_mig_compile(src_h2, tgt_h2, mapping_slice.as_ref(), &mut mig_h2);
+        assert_eq!(status, PpStatus::Ok as i32, "compile failed");
+
+        // The target of the first is not the source of itself.
+        let mut refused: u32 = u32::MAX;
+        assert_eq!(
+            pp_mig_compose(mig_h, mig_h, &mut refused),
+            PpStatus::Operation as i32
+        );
+        assert_eq!(refused, u32::MAX);
+        let _ = crate::error::take_last_error();
 
         let mut composed: u32 = u32::MAX;
         let status = pp_mig_compose(mig_h, mig_h2, &mut composed);

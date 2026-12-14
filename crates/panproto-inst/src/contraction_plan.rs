@@ -266,16 +266,20 @@ pub(crate) fn incoherent_label<'r>(
     }
 }
 
-/// The source schema as a graph: its vertices, ascending, and each vertex's
-/// out-edges, ascending.
+/// The source schema without its severed edges as a graph: its vertices,
+/// ascending, and each vertex's out-edges, ascending.
 struct SchemaGraph<'s> {
     vertices: BTreeSet<&'s Name>,
     out: BTreeMap<&'s Name, Vec<&'s Edge>>,
 }
 
 impl<'s> SchemaGraph<'s> {
-    fn new(src: &'s Schema) -> Self {
-        let mut edges: Vec<&Edge> = src.edges.keys().collect();
+    fn new(src: &'s Schema, migration: &CompiledMigration) -> Self {
+        let mut edges: Vec<&Edge> = src
+            .edges
+            .keys()
+            .filter(|edge| !migration.severed.contains(*edge))
+            .collect();
         edges.sort_unstable();
         let mut vertices: BTreeSet<&Name> = src.vertices.keys().collect();
         let mut out: BTreeMap<&Name, Vec<&Edge>> = BTreeMap::new();
@@ -331,7 +335,8 @@ impl<'s> SchemaGraph<'s> {
 impl ContractionPlan {
     /// Compile the contraction plan of `migration` from `src` to `tgt`.
     ///
-    /// A source vertex is endpoint-capable when it survives the migration
+    /// Every walk below is a walk of the source schema without the severed
+    /// edges. A source vertex is endpoint-capable when it survives the migration
     /// (its image under the vertex map is a surviving vertex), and
     /// interior-capable when it does not survive or carries a survival
     /// predicate, so a conditional vertex is both. For each endpoint-capable
@@ -363,7 +368,7 @@ impl ContractionPlan {
         tgt: &Schema,
         migration: &CompiledMigration,
     ) -> Result<Self, RestrictError> {
-        let graph = SchemaGraph::new(src);
+        let graph = SchemaGraph::new(src, migration);
         let interior: BTreeSet<&Name> = graph
             .vertices
             .iter()

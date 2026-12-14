@@ -1,0 +1,5 @@
+foo = {
+  kind: bar / baz .feature (["foo-extensions", "bazify"])
+}
+bar = ...
+baz = ... ; complex stuff that doesn't all need to be in the detail

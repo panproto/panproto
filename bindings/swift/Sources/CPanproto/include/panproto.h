@@ -640,8 +640,9 @@ pp_handle_free (
  *  `hom_search::find_best_morphism`.
  *
  *  A CBOR `null` means no total morphism exists. A search that could not be
- *  posed returns `PpStatus::Operation` instead, so a host is never told "no
- *  morphism exists" about a pair the engine could not search.
+ *  posed, or that a budget stopped before it proved an answer optimal, returns
+ *  `PpStatus::Operation` instead, so a host is never told "no morphism exists"
+ *  about a pair the engine could not search or did not finish searching.
  */
 int32_t
 pp_hom_find_best_morphism (
@@ -669,8 +670,9 @@ pp_hom_find_best_morphism (
  *  what it always got. A host that walked the list for a suboptimal
  *  alternative will not find one: there is no k-best over distinct quality
  *  levels. Empty means no total morphism exists, and only that: a search that
- *  could not be posed returns `PpStatus::Operation` with the reason, rather
- *  than an empty list under a success status.
+ *  could not be posed, or that a budget stopped before it proved an answer
+ *  optimal, returns `PpStatus::Operation` with the reason, rather than an empty
+ *  list or an unproved morphism under a success status.
  */
 int32_t
 pp_hom_find_morphisms (
@@ -1117,9 +1119,9 @@ pp_lens_compile_document_with_refs (
  *  Compose two lenses sequentially.
  *
  *  `l1` and `l2` are migration/lens handles. On success, `out_handle`
- *  receives a fresh
- *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) handle.
- *  Calls `lens::compose`.
+ *  receives a fresh lens handle:
+ *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) where one
+ *  migration composes the two, and a lens of several stages otherwise.
  */
 int32_t
 pp_lens_compose (
@@ -1148,14 +1150,12 @@ pp_lens_get_record (
  *  (not CBOR), as `pp_inst_to_json` writes the view; `complement` is the
  *  CBOR-encoded `Complement` from [`pp_lens_get_record`]. The view is read
  *  under the lens's target schema, rooted at the vertex the complement
- *  records for the root of the view `get` returned; aligned to the
- *  complement with `lens::align_view_to_complement`, so that each node at a
- *  position `get` produced takes back the id `get` gave it and a node the
- *  view adds takes a fresh one; its computed fields are folded back among
- *  their nodes' fields with `lens::fold_computed_children_into_fields`; and
- *  it is put with `lens::gate::put_serialized`, which returns the source
- *  only once its JSON, read back, has a `get` whose JSON is the view's. On
- *  success, `out` receives the restored record as JSON bytes.
+ *  records for the root of the view `get` returned and put with
+ *  `lens::StagedLens::put_serialized`, which aligns it to the complement,
+ *  folds its computed fields back among their nodes' fields, puts it, and
+ *  returns the source only once the source's JSON, read back, has a `get`
+ *  whose JSON is the view's. On success, `out` receives the restored
+ *  record as JSON bytes.
  *
  *  A complement that records no view positions, a view that does not
  *  parse under the target schema, and a put that refuses the view are
@@ -1268,14 +1268,16 @@ pp_mig_compile (
 /** \brief
  *  Compose two compiled migrations into a single migration.
  *
- *  `m1` and `m2` are migration handles (either
- *  [`Resource::Migration`](crate::handle::Resource) or
- *  `MigrationWithSchemas`). On success, `out_handle` receives a fresh
- *  migration handle. When both operands carry their schemas, the result
- *  retains the first source and second target schemas so later lifts can
- *  validate both exact boundaries; otherwise the result is a bare
- *  [`Resource::Migration`](crate::handle::Resource). Calls
- *  [`crate::api::helpers::compose_compiled`].
+ *  `m1` and `m2` are migration handles that carry their schemas
+ *  ([`Resource::MigrationWithSchemas`](crate::handle::Resource)), and the
+ *  target schema of `m1` is the source schema of `m2`. On success,
+ *  `out_handle` receives a fresh handle to the composite, which carries the
+ *  source schema of `m1` and the target schema of `m2`: `get` along it is
+ *  `get` along `m1` and then `m2`, up to the ids of the edges it contracts to.
+ *
+ *  Fails with [`PpStatus::Operation`] when a handle carries no schemas, when
+ *  the schemas do not meet, or when the two in sequence are not one
+ *  migration. Calls `mig::compose_compiled`.
  */
 int32_t
 pp_mig_compose (
@@ -1494,12 +1496,10 @@ pp_protolens_fuse (
  *  `chain` is a [`Resource::ProtolensChain`](crate::handle::Resource) or
  *  compiled lens-document handle; `schema` is a
  *  [`Resource::Schema`](crate::handle::Resource) handle. On success,
- *  `out_handle` receives a fresh
- *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) handle.
- *  Plain chains call `ProtolensChain::instantiate`; compiled documents use
- *  their ordered-stage instantiation and retain value transforms at their
- *  stage positions. A compiled document is refused when its normalized path
- *  has more than one group because this ABI returns one concrete lens.
+ *  `out_handle` receives a fresh lens handle:
+ *  [`Resource::MigrationWithSchemas`](crate::handle::Resource) where one
+ *  migration composes the steps, and a lens of several stages otherwise.
+ *  Compiled documents retain value transforms at their stage positions.
  */
 int32_t
 pp_protolens_instantiate (

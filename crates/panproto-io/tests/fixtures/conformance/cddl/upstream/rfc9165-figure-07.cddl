@@ -1,0 +1,8 @@
+person = {
+  ? name: text
+  ? organization: text
+  $$person-extensions
+  * (text .feature "further-person-extension") => any
+}
+
+$$person-extensions //= (? bloodgroup: text)

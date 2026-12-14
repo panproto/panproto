@@ -10,6 +10,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use panproto_io::cst_extract::{CstExtractError, MAX_EXTRACT_DEPTH, extract_json_cst};
+use panproto_io::error::ParseInstanceError;
 use panproto_io::unified_codec::UnifiedCodec;
 use panproto_schema::{Protocol, Schema, SchemaBuilder};
 
@@ -48,12 +49,15 @@ fn a_deeply_nested_document_is_an_error_and_not_a_crash() {
         .parse_wtype_preserving(&schema, &nested_arrays(100_000))
         .expect_err("a document nested a hundred thousand deep must not parse");
 
-    // The message names the limit that stopped it; which of the two bounded
-    // descents got there first is an implementation detail.
-    let rendered = err.to_string();
+    // The refusal names the depth bound that stopped it; which of the two
+    // bounded descents got there first is an implementation detail.
     assert!(
-        rendered.contains("nesting"),
-        "expected a nesting-depth error, got {rendered}"
+        matches!(
+            &err,
+            ParseInstanceError::LimitExceeded { resource, bound, .. }
+                if resource == "depth" && *bound == MAX_EXTRACT_DEPTH as u64
+        ),
+        "expected a depth refusal, got {err}"
     );
 }
 

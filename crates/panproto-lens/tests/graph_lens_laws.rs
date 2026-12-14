@@ -690,6 +690,49 @@ fn editing_a_contracted_edge_is_rejected() {
     ));
 }
 
+/// A view node given another anchor, where put would restore at it a dropped
+/// edge of the source schema that ends at its old anchor, is outside the put
+/// domain: the report names the node, the edge and the anchor found.
+#[test]
+fn a_view_that_reanchors_the_endpoint_of_a_dropped_edge_is_refused() {
+    let f = edge("a", "b", "f");
+    let lens = Lens {
+        compiled: CompiledMigration {
+            surviving_verts: ["a".into(), "a2".into()].into_iter().collect(),
+            ..CompiledMigration::default()
+        },
+        src_schema: built_schema(&["a", "a2", "b"], std::slice::from_ref(&f)),
+        tgt_schema: built_schema(&["a", "a2"], &[]),
+    };
+    let source = GInstance::new()
+        .with_node(Node::new(0, "a"))
+        .with_node(Node::new(1, "b"))
+        .with_edge_id(EdgeId(4), 0, 1, f.clone());
+    let (mut view, complement) = get(&lens, &source).expect("get");
+    assert!(GInstance::identical(
+        &source,
+        &put(&lens, &view, &complement).expect("put of the unedited view")
+    ));
+
+    view.node_mut(0).expect("kept node").anchor = "a2".into();
+    let moved = PutDomainError::ResidueEndpointMoved {
+        elem: ViewRef::Node(0),
+        edge: f,
+        found: "a2".into(),
+    };
+    assert_eq!(
+        check_put_domain(&lens, &view, &complement),
+        Err(vec![moved.clone()])
+    );
+    assert!(
+        matches!(
+            put(&lens, &view, &complement),
+            Err(LensError::PutDomain(error)) if *error == moved
+        ),
+        "put returns no source whose dropped edge starts at a2"
+    );
+}
+
 #[test]
 fn removing_a_chain_endpoint_is_not_a_synthesized_edit() {
     let ad = edge("a", "d", "d");

@@ -120,6 +120,9 @@ fn edge_obstruction(
 ) -> Option<ConstructionObstruction> {
     let mut images = BTreeSet::new();
     for edge in &source.edges {
+        if migration.severed.contains(edge) {
+            return Some(ConstructionObstruction::MissingEdge);
+        }
         let image = edge_image(source, target, migration, edge);
         if image.src != migration.vertex_image(&edge.src)
             || image.tgt != migration.vertex_image(&edge.tgt)

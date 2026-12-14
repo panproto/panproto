@@ -118,6 +118,7 @@ fn two_shape_migration() -> (Schema, Schema, Migration) {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     (src, tgt, mig)

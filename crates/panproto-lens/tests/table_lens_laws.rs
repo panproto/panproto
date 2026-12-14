@@ -2090,6 +2090,60 @@ fn contracted_pairs_are_read_only_and_round_trip() {
 }
 
 #[test]
+fn a_moved_row_cannot_abandon_a_dropped_contracted_pair() {
+    let p = protocol();
+    let am = fk("a", "m", "am");
+    let mb = fk("m", "b", "mb");
+    let ab = fk("a", "b", "ab");
+    let src = tables(
+        &[("a", &[]), ("m", &[]), ("b", &[]), ("c", &[])],
+        &[&am, &mb],
+    );
+    let middle = tables(&[("a", &[]), ("b", &[]), ("c", &[])], &[&ab]);
+    let tgt = tables(&[("a", &[]), ("b", &[]), ("c", &[])], &[]);
+    let first = Lens {
+        compiled: identity(&middle).compiled,
+        src_schema: src,
+        tgt_schema: middle.clone(),
+    };
+    let second = Lens {
+        compiled: identity(&tgt).compiled,
+        src_schema: middle,
+        tgt_schema: tgt,
+    };
+    let source = FInstance::new()
+        .with_rows("a", [(RowId(0), HashMap::new())])
+        .unwrap()
+        .with_rows("m", [(RowId(1), HashMap::new())])
+        .unwrap()
+        .with_rows("b", [(RowId(2), HashMap::new())])
+        .unwrap()
+        .with_foreign_key(am, [(RowId(0), RowId(1))])
+        .unwrap()
+        .with_foreign_key(mb, [(RowId(1), RowId(2))])
+        .unwrap();
+    let (middle, _) = table_lens::get(&first, &source, contexts(&p)).unwrap();
+    assert!(middle.contains_pair(&ab, RowId(0), RowId(2)));
+    let (mut view, complement) = table_lens::get(&second, &middle, contexts(&p)).unwrap();
+    assert!(view.pairs(&ab).is_empty());
+    view.move_row(RowId(2), "c").unwrap();
+
+    let expected = PutDomainError::ResidueEndpointMoved {
+        elem: ViewRef::Row(RowId(2)),
+        edge: ab,
+        found: "c".into(),
+    };
+    assert_eq!(
+        table_lens::check_put_domain(&second, &view, &complement, contexts(&p)),
+        Err(vec![expected.clone()])
+    );
+    assert!(matches!(
+        table_lens::put(&second, &view, &complement, contexts(&p)),
+        Err(LensError::PutDomain(error)) if *error == expected
+    ));
+}
+
+#[test]
 fn a_two_origin_pair_is_read_only_and_restores_its_direct_carrier() {
     let p = protocol();
     let am = fk("a", "m", "am");
@@ -2906,4 +2960,191 @@ proptest! {
             .expect("path put");
         prop_assert_eq!(restored, source);
     }
+}
+
+/// An inverse that reads the instance is evaluated with it, at the row whose
+/// edit it carries back: `n` shows `n` plus the number of pairs out of the
+/// row, so a post with one author shows 3 for 2, an edit to 10 puts back 9,
+/// and an inserted post with one author showing 7 puts back 6.
+#[test]
+fn table_inverses_that_read_the_instance_are_evaluated_with_it() {
+    let p = protocol();
+    let relation = fk("post", "user", "author");
+    let schema = tables(
+        &[("post", &[("n", "int")]), ("user", &[("n", "int")])],
+        &[&relation],
+    );
+    let pairs = || {
+        Expr::Builtin(
+            BuiltinOp::EdgeCount,
+            vec![Expr::Lit(Literal::Str("self".into()))],
+        )
+    };
+    let mut lens = identity(&schema);
+    lens.compiled.field_transforms.insert(
+        "post".into(),
+        vec![FieldTransform::ApplyExpr {
+            key: "n".into(),
+            expr: Expr::Builtin(BuiltinOp::Add, vec![Expr::Var("n".into()), pairs()]),
+            inverse: Some(Expr::Builtin(
+                BuiltinOp::Sub,
+                vec![Expr::Var("n".into()), pairs()],
+            )),
+            coercion_class: CoercionClass::Iso,
+        }],
+    );
+    let source = FInstance::new()
+        .with_rows("user", [(RowId(0), row(&[("n", Value::Int(1))]))])
+        .unwrap()
+        .with_rows("post", [(RowId(1), row(&[("n", Value::Int(2))]))])
+        .unwrap()
+        .with_foreign_key(relation.clone(), [(RowId(1), RowId(0))])
+        .unwrap();
+    let (view, complement) = table_lens::get(&lens, &source, contexts(&p)).unwrap();
+    assert_eq!(view.row(RowId(1)).unwrap()["n"], Value::Int(3));
+    assert_eq!(
+        table_lens::put(&lens, &view, &complement, contexts(&p)).unwrap(),
+        source
+    );
+
+    let mut edited = view.clone();
+    edited
+        .row_mut(RowId(1))
+        .unwrap()
+        .insert("n".into(), Value::Int(10));
+    let mut expected = source.clone();
+    expected
+        .row_mut(RowId(1))
+        .unwrap()
+        .insert("n".into(), Value::Int(9));
+    assert_eq!(
+        table_lens::put(&lens, &edited, &complement, contexts(&p)).unwrap(),
+        expected
+    );
+
+    let mut inserted = view;
+    inserted
+        .insert_row("post", RowId(7), row(&[("n", Value::Int(7))]))
+        .unwrap();
+    inserted
+        .insert_foreign_key(relation.clone(), RowId(7), RowId(0))
+        .unwrap();
+    let mut expected = source;
+    expected
+        .insert_row("post", RowId(7), row(&[("n", Value::Int(6))]))
+        .unwrap();
+    expected
+        .insert_foreign_key(relation, RowId(7), RowId(0))
+        .unwrap();
+    assert_eq!(
+        table_lens::put(&lens, &inserted, &complement, contexts(&p)).unwrap(),
+        expected
+    );
+}
+
+/// A table lens over `t(kind: string, rating: int)` whose program at `t` is
+/// one case over `branches`, each adding its shift to `rating`.
+fn case_table(branches: Vec<(Expr, i64)>) -> (Protocol, Lens) {
+    let schema = tables(&[("t", &[("kind", "string"), ("rating", "int")])], &[]);
+    let mut lens = identity(&schema);
+    let shift = |by: i64| FieldTransform::ApplyExpr {
+        key: "rating".into(),
+        expr: Expr::Builtin(
+            BuiltinOp::Add,
+            vec![Expr::Var("rating".into()), Expr::Lit(Literal::Int(by))],
+        ),
+        inverse: Some(Expr::Builtin(
+            BuiltinOp::Sub,
+            vec![Expr::Var("rating".into()), Expr::Lit(Literal::Int(by))],
+        )),
+        coercion_class: CoercionClass::Iso,
+    };
+    lens.compiled.field_transforms.insert(
+        "t".into(),
+        vec![FieldTransform::Case {
+            branches: branches
+                .into_iter()
+                .map(|(predicate, by)| panproto_inst::CaseBranch {
+                    predicate,
+                    transforms: vec![shift(by)],
+                })
+                .collect(),
+        }],
+    );
+    (protocol(), lens)
+}
+
+fn kind_row(kind: &str, rating: i64) -> HashMap<String, Value> {
+    row(&[
+        ("kind", Value::Str(kind.into())),
+        ("rating", Value::Int(rating)),
+    ])
+}
+
+#[test]
+fn a_table_case_puts_a_discriminator_edit_back_through_the_branch_the_view_shows() {
+    let kind_is = |value: &str| {
+        Expr::Builtin(
+            BuiltinOp::Eq,
+            vec![
+                Expr::Var("kind".into()),
+                Expr::Lit(Literal::Str(value.into())),
+            ],
+        )
+    };
+    let (protocol, lens) = case_table(vec![(kind_is("a"), 1), (kind_is("b"), 10)]);
+    assert_eq!(lens.compiled.coercion_class(), CoercionClass::Iso);
+    let source = FInstance::new()
+        .with_rows("t", [(RowId(0), kind_row("a", 1))])
+        .unwrap();
+    let (view, complement) = table_lens::get(&lens, &source, contexts(&protocol)).unwrap();
+    assert_eq!(view.row(RowId(0)).unwrap(), &kind_row("a", 2));
+    assert_eq!(
+        table_lens::put(&lens, &view, &complement, contexts(&protocol)).unwrap(),
+        source
+    );
+    for (kind, shown, restored) in [("b", 12, 2), ("c", 7, 7), ("a", 5, 4)] {
+        let mut edited = view.clone();
+        *edited.row_mut(RowId(0)).unwrap() = kind_row(kind, shown);
+        let put = table_lens::put(&lens, &edited, &complement, contexts(&protocol)).unwrap();
+        assert_eq!(put.row(RowId(0)).unwrap(), &kind_row(kind, restored));
+        let (again, _) = table_lens::get(&lens, &put, contexts(&protocol)).unwrap();
+        assert_eq!(again.row(RowId(0)).unwrap(), &kind_row(kind, shown));
+    }
+}
+
+#[test]
+fn a_table_case_refuses_a_view_whose_pullback_switches_its_branch() {
+    // The predicate reads the rewritten field, so put keeps the branch get
+    // selected and refuses a view whose pullback no longer selects it.
+    let above = Expr::Builtin(
+        BuiltinOp::Gt,
+        vec![Expr::Var("rating".into()), Expr::Lit(Literal::Int(2))],
+    );
+    let (protocol, lens) = case_table(vec![(above, 1)]);
+    assert_eq!(lens.compiled.coercion_class(), CoercionClass::Opaque);
+    let source = FInstance::new()
+        .with_rows("t", [(RowId(0), kind_row("a", 3))])
+        .unwrap();
+    let (view, complement) = table_lens::get(&lens, &source, contexts(&protocol)).unwrap();
+    let mut within = view.clone();
+    *within.row_mut(RowId(0)).unwrap() = kind_row("a", 9);
+    assert_eq!(
+        table_lens::put(&lens, &within, &complement, contexts(&protocol))
+            .unwrap()
+            .row(RowId(0))
+            .unwrap(),
+        &kind_row("a", 8)
+    );
+    let mut switched = view;
+    *switched.row_mut(RowId(0)).unwrap() = kind_row("a", 2);
+    assert!(matches!(
+        table_lens::put(&lens, &switched, &complement, contexts(&protocol)),
+        Err(LensError::PutDomain(error))
+            if *error == PutDomainError::CaseBranchSwitched {
+                elem: ViewRef::Row(RowId(0)),
+                inverted: Some(0),
+                selected: None,
+            }
+    ));
 }

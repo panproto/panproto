@@ -282,62 +282,6 @@ pub fn build_minimal_schema(compiled: &CompiledMigration) -> Schema {
     }
 }
 
-/// Compose two compiled migrations by chaining vertex and edge remaps.
-#[must_use]
-pub fn compose_compiled(c1: &CompiledMigration, c2: &CompiledMigration) -> CompiledMigration {
-    let surviving_verts = c2.surviving_verts.clone();
-    let surviving_edges = c2.surviving_edges.clone();
-
-    // Compose vertex remaps: if c1 maps A->B and c2 maps B->C, composed maps A->C.
-    let mut vertex_remap = HashMap::new();
-    for (src, intermediate) in &c1.vertex_remap {
-        if let Some(tgt) = c2.vertex_remap.get(intermediate) {
-            vertex_remap.insert(src.clone(), tgt.clone());
-        } else if c2.surviving_verts.contains(intermediate) {
-            vertex_remap.insert(src.clone(), intermediate.clone());
-        }
-    }
-
-    // Compose edge remaps similarly.
-    let mut edge_remap = HashMap::new();
-    for (src_e, intermediate_e) in &c1.edge_remap {
-        if let Some(tgt_e) = c2.edge_remap.get(intermediate_e) {
-            edge_remap.insert(src_e.clone(), tgt_e.clone());
-        } else if c2.surviving_edges.contains(intermediate_e) {
-            edge_remap.insert(src_e.clone(), intermediate_e.clone());
-        }
-    }
-
-    // Merge resolvers.
-    let mut resolver = c2.resolver.clone();
-    for ((src, tgt), edge) in &c1.resolver {
-        let new_src = vertex_remap
-            .get(src)
-            .cloned()
-            .unwrap_or_else(|| src.clone());
-        let new_tgt = vertex_remap
-            .get(tgt)
-            .cloned()
-            .unwrap_or_else(|| tgt.clone());
-        resolver
-            .entry((new_src, new_tgt))
-            .or_insert_with(|| edge.clone());
-    }
-
-    CompiledMigration {
-        surviving_verts,
-        surviving_edges,
-        vertex_remap,
-        edge_remap,
-        resolver,
-        hyper_resolver: c2.hyper_resolver.clone(),
-        field_transforms: HashMap::new(),
-        conditional_survival: HashMap::new(),
-        op_term_assignments: HashMap::new(),
-        expansion_path: HashMap::new(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Protocol registry helpers
 // ---------------------------------------------------------------------------

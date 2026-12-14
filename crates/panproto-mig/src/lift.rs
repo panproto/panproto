@@ -606,6 +606,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result = lift_wtype(
@@ -688,6 +689,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result = lift_wtype(&compiled, &src, &schema, &instance, both(&test_protocol()));
@@ -790,6 +792,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Migration m2: s2 -> s3 (rename body->post, body.text->post.text)
@@ -815,6 +818,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Composed m12: s1 -> s3 directly
@@ -848,6 +852,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         // Build instance on s1. Σ (left Kan extension) is total: it cannot
@@ -953,6 +958,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let protocol = test_protocol();
@@ -1060,6 +1066,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         };
 
         let result = lift_wtype(&compiled, &src, &schema, &instance, both(&test_protocol()));

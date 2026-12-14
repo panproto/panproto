@@ -92,7 +92,6 @@ crates/panproto-schema/src/schema.rs	protobuf
 crates/panproto-schema/src/serde_helpers.rs	nsid
 crates/panproto-schema/src/validate.rs	atproto
 crates/panproto-schema/src/validate.rs	bsky
-crates/panproto-wasm/src/api/helpers.rs	nsid
 crates/panproto-wasm/src/api/instance.rs	atproto
 crates/panproto-wasm/src/api/lens.rs	nsid
 crates/panproto-wasm/src/api/mod.rs	nsid

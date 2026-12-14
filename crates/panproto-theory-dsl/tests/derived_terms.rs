@@ -107,9 +107,11 @@ fn an_ill_typed_derived_term_is_refused_by_the_morphism_check()
         "op_map": { "mul": { "term": "add(c, a)" } }
     }"#;
     let doc: TheoryDocument = serde_json::from_str(source)?;
-    match compile(&doc, &resolver) {
-        Err(TheoryDslError::MorphismCheck { morphism, message }) => {
+    let refusal = compile(&doc, &resolver).err();
+    match refusal.as_ref().map(TheoryDslError::unlocated) {
+        Some(TheoryDslError::MorphismCheck { morphism, error }) => {
             assert_eq!(morphism, "bad");
+            let message = error.to_string();
             assert!(message.contains('c'), "{message}");
             Ok(())
         }
@@ -128,9 +130,16 @@ fn a_sort_binding_must_be_a_name() -> Result<(), Box<dyn std::error::Error>> {
         "bindings": { "M": { "term": "zero()" }, "mul": "add" }
     }"#;
     let doc: TheoryDocument = serde_json::from_str(source)?;
-    match compile(&doc, &resolver) {
-        Err(TheoryDslError::InstanceSortBinding { sort, .. }) => {
+    let refusal = compile(&doc, &resolver).err();
+    match refusal.as_ref().map(TheoryDslError::unlocated) {
+        Some(TheoryDslError::InstanceSortBinding { sort, .. }) => {
             assert_eq!(sort, "M");
+            let path = refusal
+                .as_ref()
+                .and_then(TheoryDslError::path)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            assert!(path.ends_with("/bindings/M"), "{path}");
             Ok(())
         }
         other => Err(format!("expected InstanceSortBinding, got {other:?}").into()),

@@ -3,7 +3,7 @@
 use crate::migration::Migration;
 use std::collections::BTreeSet;
 
-use crate::model::{GEdge, Graph, Node, NodeShape, SEdge};
+use crate::model::{GEdge, Graph, Node, NodeShape, SEdge, Tree};
 use crate::schema::Schema;
 
 /// Every two-object schema with at most one labelled edge.
@@ -110,6 +110,60 @@ pub fn survival_classifications(schema: &Schema) -> Vec<Migration> {
             .cloned()
             .collect::<BTreeSet<_>>();
         out.push(migration);
+    }
+    out
+}
+
+/// Every migration of [`survival_classifications`] with every nonempty set of
+/// severed edges of `schema`.
+#[must_use]
+pub fn severed_migrations(schema: &Schema) -> Vec<Migration> {
+    let edges: Vec<&SEdge> = schema.edges.iter().collect();
+    let mut out = Vec::new();
+    for migration in survival_classifications(schema) {
+        for bits in 1usize..1 << edges.len() {
+            let mut severing = migration.clone();
+            severing.severed = edges
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| bits & (1 << index) != 0)
+                .map(|(_, edge)| (*edge).clone())
+                .collect();
+            out.push(severing);
+        }
+    }
+    out
+}
+
+/// Every tree over `schema` with at most `nodes` nodes, ids in order of
+/// addition, children added in order of parent.
+#[must_use]
+pub fn trees(schema: &Schema, nodes: usize) -> Vec<Tree> {
+    let mut out = Vec::new();
+    let mut growing: Vec<Tree> = schema
+        .vertices
+        .keys()
+        .map(|anchor| Tree {
+            nodes: [(0, Node::new(0, anchor))].into(),
+            arcs: Vec::new(),
+            fans: Vec::new(),
+            root: 0,
+        })
+        .collect();
+    while let Some(tree) = growing.pop() {
+        if tree.nodes.len() < nodes {
+            let first = tree.arcs.last().map_or(0, |(parent, _, _)| *parent);
+            let child = tree.nodes.keys().max().map_or(0, |last| last + 1);
+            for (parent, node) in tree.nodes.range(first..) {
+                for label in schema.edges.iter().filter(|label| label.src == node.anchor) {
+                    let mut grown = tree.clone();
+                    grown.nodes.insert(child, Node::new(child, &label.tgt));
+                    grown.arcs.push((*parent, child, label.clone()));
+                    growing.push(grown);
+                }
+            }
+        }
+        out.push(tree);
     }
     out
 }

@@ -148,8 +148,11 @@ fn entity_maps(
     let edge_images: BTreeSet<&Edge> = migration.edge_remap.values().collect();
     let survives_vertex =
         |v: &Name| migration.surviving_verts.contains(v) && !vertex_images.contains(v);
-    let survives_edge =
-        |e: &Edge| migration.surviving_edges.contains(e) && !edge_images.contains(e);
+    let survives_edge = |e: &Edge| {
+        migration.surviving_edges.contains(e)
+            && !migration.severed.contains(e)
+            && !edge_images.contains(e)
+    };
 
     // Step 1: tables.
     let mut tables = BTreeMap::new();

@@ -624,3 +624,117 @@ fn the_round_trip_laws_hold_on_graphs_for_every_program_of_two_operations() {
         "{accepted} accepted, {refused} refused"
     );
 }
+
+/// `key` plus the number of children of the element at `at`, with the
+/// inverse `key` less that number: a pair that reads the tree.
+fn shifted_by_edges(key: &str, at: &Expr) -> (Expr, Expr) {
+    let count = || Expr::Builtin(BuiltinOp::EdgeCount, vec![at.clone()]);
+    let x = || Expr::Var(key.into());
+    (
+        op(BuiltinOp::Add, x(), count()),
+        op(BuiltinOp::Sub, x(), count()),
+    )
+}
+
+fn self_ref() -> Expr {
+    Expr::Lit(Literal::Str("self".into()))
+}
+
+/// The transforms on the record's own field `k`, and on the value of its
+/// child `n`, whose inverses read the tree: a rewrite of `k`, a computation
+/// of `k` from itself, and a rewrite of `n`'s value by the root's children.
+fn tree_reading_lenses() -> Vec<(&'static str, Lens)> {
+    let (expr, inverse) = shifted_by_edges("k", &self_ref());
+    let rewrite = FieldTransform::ApplyExpr {
+        key: "k".into(),
+        expr: expr.clone(),
+        inverse: Some(inverse.clone()),
+        coercion_class: CoercionClass::Iso,
+    };
+    let compute = FieldTransform::ComputeField {
+        target_key: "k".into(),
+        expr,
+        inverse: Some(inverse),
+        coercion_class: CoercionClass::Iso,
+    };
+    let (expr, inverse) = shifted_by_edges("__value__", &int(0));
+    let own_value = FieldTransform::ApplyExpr {
+        key: "__value__".into(),
+        expr,
+        inverse: Some(inverse),
+        coercion_class: CoercionClass::Iso,
+    };
+    vec![
+        ("rewrite of a root field", lens(vec![rewrite], Vec::new())),
+        (
+            "computation of a root field",
+            lens(vec![compute], Vec::new()),
+        ),
+        (
+            "rewrite of a child's value",
+            lens(Vec::new(), vec![own_value]),
+        ),
+    ]
+}
+
+/// An edit of a field whose inverse reads the tree is evaluated with the
+/// tree, at the root as on any other element: the root has two children, so
+/// `k` shows 7 for 5 and an edit to 10 puts back 8, and `n` shows 3 for 1
+/// and an edit to 9 puts back 7.
+#[test]
+fn inverses_that_read_the_tree_are_evaluated_with_it_at_the_root() {
+    let source = record(&[("n", 1), ("m", 4)], &[("k", 5)]);
+    for (name, lens) in tree_reading_lenses() {
+        let (view, complement) = get(&lens, &source).unwrap();
+        let mut edited = view.clone();
+        let mut expected = source.clone();
+        if name.contains("child") {
+            assert_eq!(
+                edited.nodes[&1].value,
+                Some(FieldPresence::Present(Value::Int(3))),
+                "{name}"
+            );
+            edited.nodes.get_mut(&1).unwrap().value = Some(FieldPresence::Present(Value::Int(9)));
+            expected.nodes.get_mut(&1).unwrap().value = Some(FieldPresence::Present(Value::Int(7)));
+        } else {
+            assert_eq!(
+                edited.nodes[&0].extra_fields.get("k"),
+                Some(&Value::Int(7)),
+                "{name}"
+            );
+            edited
+                .nodes
+                .get_mut(&0)
+                .unwrap()
+                .extra_fields
+                .insert("k".into(), Value::Int(10));
+            expected
+                .nodes
+                .get_mut(&0)
+                .unwrap()
+                .extra_fields
+                .insert("k".into(), Value::Int(8));
+        }
+        let restored = put(&lens, &view, &complement)
+            .unwrap_or_else(|error| panic!("{name}: GetPut refused: {error:?}"));
+        assert_eq!(held(&restored), held(&source), "{name}: GetPut");
+        let put_back = put(&lens, &edited, &complement)
+            .unwrap_or_else(|error| panic!("{name}: put refused: {error:?}"));
+        assert_eq!(held(&put_back), held(&expected), "{name}: put");
+
+        let graph = record_graph(&source);
+        let (mut edited, complement) = graph_lens::get(&lens, &graph).unwrap();
+        if name.contains("child") {
+            edited.node_mut(1).unwrap().value = Some(FieldPresence::Present(Value::Int(9)));
+        } else {
+            edited
+                .node_mut(0)
+                .unwrap()
+                .extra_fields
+                .insert("k".into(), Value::Int(10));
+        }
+        let put_back = graph_lens::put(&lens, &edited, &complement)
+            .unwrap_or_else(|error| panic!("{name}: graph put refused: {error:?}"));
+        assert_eq!(held_graph(&put_back), held(&expected), "{name}: graph put");
+    }
+}

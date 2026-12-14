@@ -65,7 +65,9 @@ pub struct DiffSpec {
 ///
 /// Each element of the diff maps to one or more elementary protolenses.
 /// Ordering: drops (edges then vertices) followed by renames followed by
-/// adds (vertices then edges).
+/// adds (vertices then edges). An edge into a dropped vertex is severed exactly
+/// when no contraction through it resolves in the new schema, so a record of
+/// the old schema loses what lies below the edge, which the complement keeps.
 ///
 /// # Errors
 ///
@@ -181,7 +183,12 @@ fn diff_to_protolens_with_defaults(
 
     validate_exact_target(diff, old_schema, new_schema)?;
 
-    Ok(ProtolensChain::new(steps))
+    // The transforms of a diff read no protocol.
+    crate::step_migration::state_dropped_data(
+        ProtolensChain::new(steps),
+        old_schema,
+        &Protocol::default(),
+    )
 }
 
 /// Apply the supported structural operations with the same implementation used
@@ -206,7 +213,11 @@ fn validate_exact_target(
         predicted = apply_drop_edge_from_schema(&predicted, &src, &tgt, name.as_ref(), Some(&kind));
     }
     for vertex_id in &diff.removed_vertices {
-        predicted = apply_drop_schema_vertex(&predicted, &Arc::<str>::from(vertex_id.as_str()));
+        predicted = apply_drop_schema_vertex(
+            &predicted,
+            &Protocol::default(),
+            &Arc::<str>::from(vertex_id.as_str()),
+        )?;
     }
     for change in &diff.kind_changes {
         predicted = apply_change_schema_vertex_kind(

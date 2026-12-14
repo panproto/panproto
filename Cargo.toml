@@ -57,7 +57,9 @@ categories = ["data-structures", "encoding"]
 # Serialization
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 rmp-serde = "1.3.1"
-serde_json = "1.0.149"
+# `float_roundtrip` reads every float JSON text spells as the nearest
+# binary64 float, so a float written by serde_json reads back bit for bit.
+serde_json = { version = "1.0.149", features = ["float_roundtrip"] }
 
 # Error handling
 thiserror = "2.0.18"

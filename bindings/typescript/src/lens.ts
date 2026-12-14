@@ -546,7 +546,7 @@ export class PipelineBuilder {
     return this;
   }
 
-  /** Remove a field (drop sort with edge cascade). */
+  /** Remove a field with everything below it, which the complement keeps. */
   removeField(field: string): this {
     this.#steps.push({ step_type: 'remove_field', name: field });
     return this;

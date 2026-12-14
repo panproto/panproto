@@ -137,6 +137,7 @@ fn lens_between(source: &Schema, target: &Schema, transforms: Vec<FieldTransform
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         },
         src_schema: source.clone(),
         tgt_schema: target.clone(),

@@ -77,9 +77,10 @@ rust :: Proxy Rust
 rust = Proxy
 
 -- | A schema with two properties (used as the @src@ of a dropping lens).
+-- Under @geojson@ a vertex with properties is a @feature-type@.
 richSchema :: Schema
 richSchema = S.buildSchema "geojson" $ do
-    S.vertex S.Vertex {S.id = "post", S.kind = "record", S.nsid = Nothing}
+    S.vertex S.Vertex {S.id = "post", S.kind = "feature-type", S.nsid = Nothing}
     S.vertex S.Vertex {S.id = "text", S.kind = "string", S.nsid = Nothing}
     S.vertex S.Vertex {S.id = "title", S.kind = "string", S.nsid = Nothing}
     S.edge S.Edge {S.src = "post", S.tgt = "text", S.kind = "prop", S.name = Just "text"}
@@ -88,7 +89,7 @@ richSchema = S.buildSchema "geojson" $ do
 -- | 'richSchema' without the @title@ property: the @tgt@ of the lens.
 noTitle :: Schema
 noTitle = S.buildSchema "geojson" $ do
-    S.vertex S.Vertex {S.id = "post", S.kind = "record", S.nsid = Nothing}
+    S.vertex S.Vertex {S.id = "post", S.kind = "feature-type", S.nsid = Nothing}
     S.vertex S.Vertex {S.id = "text", S.kind = "string", S.nsid = Nothing}
     S.edge S.Edge {S.src = "post", S.tgt = "text", S.kind = "prop", S.name = Just "text"}
 

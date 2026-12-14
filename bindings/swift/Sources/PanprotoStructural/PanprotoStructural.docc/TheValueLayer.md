@@ -92,14 +92,8 @@ nothing about whether the engine will admit it, which is what an
 existence check answers, and nothing about how a record is carried, which
 is what compiling settles.
 
-``Migration/identity(on:)`` builds the self-map of a schema, and
-``Migration/composed(with:)`` runs one mapping into the next, left to
-right, in the direction data travels. Composition is drop-on-miss: an
-element whose image falls outside the next mapping's domain was removed
-by that mapping and is absent from the composite. That is the rule to
-keep in mind, because it makes the empty mapping an annihilator rather
-than a unit, and it is why a field-level constructor is an amendment to a
-self-map rather than something to compose against one.
+``Migration/identity(on:)`` builds the self-map of a schema, which a
+field-level constructor amends.
 
 ```swift
 func catalogRelabelAndDrop(on schema: Schema) -> Migration {
@@ -114,26 +108,10 @@ func catalogRelabelAndDrop(on schema: Schema) -> Migration {
 }
 ```
 
-Composition is associative, so ``Migration`` is a semigroup and not a
-monoid, and it deliberately conforms to no monoid-shaped protocol.
-``Migration/pipeline(_:)`` folds a list from its first element rather
-than from an empty seed for that reason. ``Migration/isComposable(with:)``
-answers whether two mappings describe adjacent schema pairs, which is the
-one case the engine's own composition refuses; a mapping that records no
-schema identity composes with anything.
-
-```swift
-func catalogFolded(_ revisions: [Migration]) -> Migration? {
-    for (mapping, next) in zip(revisions, revisions.dropFirst())
-    where !mapping.isComposable(with: next) {
-        return nil
-    }
-    return Migration.pipeline(revisions)
-}
-```
-
-Folding a release history offline is the point of all this: a host pays
-for one compile against schema handles rather than one per revision.
+Specifications are not composed here. The composite of two migrations
+depends on their three schemas, and some pairs have none, so `Panproto`
+composes two compiled migrations, or refuses. ``Migration/severed`` names
+the source edges whose subtrees a migration drops rather than contracts.
 
 ## Chains, optics, and expressions
 
@@ -191,10 +169,9 @@ this value cannot be handed back to the engine, and the JSON
 `pp_protolens_from_json` reads is a chain of whole steps rather than of
 summaries. The runnable form reaches a host as ``LensCandidate/chain``.
 
-Third, ``Migration/composed(with:)`` composes the specification and the
-specification only. A pair of compiled migrations carrying value-level
-transforms compose through `CompiledMigrationHandle.composedLens(with:)`
-instead, which keeps both directions and both complements.
+Third, a pair of compiled migrations carrying value-level transforms
+compose through `CompiledMigrationHandle.composedLens(with:)`, which keeps
+both directions and both complements.
 
 ## Topics
 

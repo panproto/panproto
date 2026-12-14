@@ -215,6 +215,7 @@ fn value_lens(compiled: &CompiledLens, schema: &Schema) -> Lens {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
     Lens {
         compiled: migration,
@@ -334,7 +335,7 @@ fn step_law_add_field() {
     // has no source datum, so the round trip recovers the original.
     assert_chain_getput(
         r#"{ "id": "l", "source": "s", "target": "t",
-             "steps": [{ "add_field": { "name": "note", "kind": "string", "fallback": "d" } }] }"#,
+             "steps": [{ "add_field": { "name": "note", "kind": "string", "default": "d" } }] }"#,
         &nested_schema(),
         &nested_instance(),
     );
@@ -345,7 +346,7 @@ fn ordered_stage_keeps_default_synthesized_by_add_field() {
     let compiled = compile_doc(
         r#"{ "id": "l", "source": "s", "target": "t",
              "steps": [{ "add_field": {
-                 "name": "note", "kind": "string", "fallback": "d"
+                 "name": "note", "kind": "string", "default": "d"
              } }] }"#,
     );
     let schema = nested_schema();
@@ -658,4 +659,94 @@ fn step_law_drop_equation() {
         &nested_schema(),
         &nested_instance(),
     );
+}
+
+#[test]
+fn ordered_value_stages_cannot_hide_a_default_field_change() {
+    use panproto_lens::LensError;
+
+    let protocol = step_protocol();
+    let schema = nested_schema_declaring(&[("derived", "integer")], &[]);
+    let source = nested_instance();
+    let fixtures = [
+        r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+            { "add_field": { "name": "note", "kind": "string", "default": "d" } },
+            { "compute_field": { "target": "derived", "expr": "1" } },
+            { "rename_field": { "old": "note", "new": "heading" } }
+        ] }"#,
+        r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+            { "add_field": {
+                "name": "note", "kind": "string", "default": "d", "expr": "title"
+            } },
+            { "rename_field": { "old": "note", "new": "heading" } }
+        ] }"#,
+    ];
+    for fixture in fixtures {
+        let compiled = compile_doc(fixture);
+        let refusal = |error: LensError| {
+            assert!(
+                matches!(
+                    &error,
+                    LensError::DefaultFieldChanged { added_by, changed_by, edge: default }
+                        if added_by.as_str().contains("doc.note")
+                            && changed_by.as_str().contains("heading")
+                            && **default == edge("doc", "doc.note", "prop", "note")
+                ),
+                "expected a refusal naming both steps, got {error:?}",
+            );
+        };
+        match compiled.instantiate_staged(&schema, &protocol) {
+            Ok(lens) => {
+                let (view, _) = lens.get(&source).expect("staged get succeeds");
+                let json = panproto_inst::to_json(lens.tgt_schema(), &view).unwrap();
+                panic!("changed default was accepted with view {json}");
+            }
+            Err(error) => refusal(error),
+        }
+        refusal(compiled.instantiate(&schema, &protocol).unwrap_err());
+    }
+}
+
+/// A document of two steps instantiates as one lens: two removals, and a
+/// rename followed by a removal, each compose to one migration, show the
+/// record without the removed fields and put the unedited view back.
+#[test]
+fn documents_of_two_steps_instantiate_as_one_lens() {
+    let protocol = step_protocol();
+    let schema = nested_schema_declaring(&[("summary", "string")], &[]);
+    let record = serde_json::json!({"title": "T", "summary": "S", "meta": {"author": "A"}});
+    let source = panproto_inst::parse::parse_json(&schema, &protocol, "doc", &record)
+        .expect("source parses");
+    let cases = [
+        (
+            r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+                { "remove_field": "title" },
+                { "remove_field": "summary" }
+            ] }"#,
+            serde_json::json!({"meta": {"author": "A"}}),
+        ),
+        (
+            r#"{ "id": "l", "source": "s", "target": "t", "steps": [
+                { "rename_field": { "old": "title", "new": "heading" } },
+                { "remove_field": "summary" }
+            ] }"#,
+            serde_json::json!({"heading": "T", "meta": {"author": "A"}}),
+        ),
+    ];
+    for (document, shown) in cases {
+        let lens = compile_doc(document)
+            .instantiate_staged(&schema, &protocol)
+            .expect("a document of two steps instantiates");
+        // One migration composes the two steps.
+        assert_eq!(lens.stage_count(), 1);
+        let (view, complement) = lens.get(&source).expect("get");
+        assert_eq!(
+            panproto_inst::to_json(lens.tgt_schema(), &view).unwrap(),
+            shown
+        );
+        let restored = lens
+            .put(&view, &complement)
+            .expect("put of the unedited view");
+        assert_eq!(panproto_inst::to_json(&schema, &restored).unwrap(), record);
+    }
 }

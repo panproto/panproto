@@ -66,7 +66,7 @@ impl DecodedXmlSource {
     }
 }
 
-fn invalid_xml_encoding(_protocol: &str, byte_offset: usize) -> ParseInstanceError {
+pub(crate) fn invalid_xml_encoding(_protocol: &str, byte_offset: usize) -> ParseInstanceError {
     ParseInstanceError::Fidelity(vec![ValueFidelityError {
         site: ValueSite::new("", Some(u64::try_from(byte_offset).unwrap_or(u64::MAX))),
         lexeme: String::new(),

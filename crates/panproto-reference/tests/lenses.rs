@@ -9,7 +9,7 @@ use panproto_reference::migration::Migration;
 use panproto_reference::model::{Fan, GEdge, Graph, Node, NodeShape, SEdge, Tree};
 use panproto_reference::restrict::{
     self, Complement, EdgeFate, EngineError, ErrorKey, LayerRefusal, NoValueLayer, Plan, PlanError,
-    PredicateRefusal, PutFieldRefusal, RestrictError, SynthKey, ValueLayer, ValueLayerSemantics,
+    PredicateRefusal, Restored, RestrictError, SynthKey, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::{HyperEdge, Schema};
 use panproto_reference::value::{Presence, Value};
@@ -44,15 +44,15 @@ impl ValueLayer for RefusingPredicate {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -95,7 +95,7 @@ fn put_domain_error_census_is_exactly_thirteen_variants_in_structural_order() {
             reason: FanViolation::MissingParent,
         },
         PutDomainError::SurvivalPredicateRefused {
-            elem: node,
+            elem: node.clone(),
             refusal: PredicateRefusal::NotBoolean { got: "null".into() },
         },
         PutDomainError::KeyRefused {
@@ -103,15 +103,22 @@ fn put_domain_error_census_is_exactly_thirteen_variants_in_structural_order() {
             key: "k".into(),
             reason: panproto_reference::keys::KeyingError::NoCanonicalBytes,
         },
+        PutDomainError::ResidueEndpointMoved {
+            elem: node,
+            edge: Box::new(panproto_reference::model::SEdge::new(
+                "a", "b", "prop", None,
+            )),
+            found: "c".into(),
+        },
     ];
 
-    assert_eq!(errors.len(), 13);
+    assert_eq!(errors.len(), 14);
     assert_eq!(
         errors
             .iter()
             .map(|error| error.order_key().0)
             .collect::<Vec<_>>(),
-        (0..13).collect::<Vec<_>>()
+        (0..14).collect::<Vec<_>>()
     );
 }
 

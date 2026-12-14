@@ -322,6 +322,7 @@ fn fiber_operations_integration() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     // Source instance: doc(0) -> annotation(1), doc(0) -> annotation(2), doc(0) -> text(3)

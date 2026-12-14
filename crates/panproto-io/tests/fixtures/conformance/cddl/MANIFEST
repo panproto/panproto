@@ -1,0 +1,28 @@
+# CDDL conformance cases: file, rule of the refusal, refusal class, rule broken.
+# Every invalid case is listed, and every upstream document the reader refuses.
+upstream/rfc8610-figure-03.cddl	person	Undefined	a name is a rule, a parameter, a prelude type or a socket (RFC 8610 3.1); pii is defined in Figure 2
+upstream/rfc8610-figure-14.cddl	any	Prelude	the prelude is added to every document (RFC 8610 Appendix D), so a document does not define its names again
+upstream/rfc8610-figure-15.cddl	any	Prelude	the prelude is added to every document (RFC 8610 Appendix D), so a document does not define its names again
+upstream/rfc9165-figure-06.cddl		Syntax	"..." stands for elided text and is not a type (RFC 8610 Appendix B)
+invalid/upper-case-hex.cddl		NotRead(UpperCase)	0X is a hexadecimal prefix (RFC 8610 Appendix B, ABNF strings are case-insensitive); the grammar reads only 0x
+invalid/upper-case-bytes-prefix.cddl		NotRead(UpperCase)	H' is a byte string prefix (RFC 9682 Appendix B); the grammar reads only h'
+invalid/tag-number-base.cddl		NotRead(TagNumberBase)	a tag number is a uint in any base (RFC 9682 3.2); the grammar reads only decimal
+invalid/empty-group-choice.cddl		NotRead(EmptyGroupChoice)	a group choice may be empty (RFC 8610 Appendix B); the grammar does not read it
+invalid/leading-zero.cddl	a	Lexical(Number)	a uint has no leading zero (RFC 8610 Appendix B)
+invalid/hexfloat-without-exponent.cddl	a	Lexical(Number)	a hexadecimal fraction has an exponent (RFC 8610 Appendix B)
+invalid/text-bad-escape.cddl	a	Lexical(Text)	an escape is one of SESC (RFC 9682 2.1)
+invalid/bytes-odd-hex.cddl	a	Lexical(Bytes)	h'' holds pairs of hexadecimal digits (RFC 8610 Appendix G.1)
+invalid/tab.cddl	a	Lexical(Space)	white space is space, LF and CR LF (RFC 8610 Appendix B)
+invalid/comment-without-line-end.cddl		Lexical(Space)	a comment ends with a line end (RFC 8610 Appendix B)
+invalid/tag-without-number.cddl	a	Lexical(Tag)	#6. is followed by a uint or <type> (RFC 9682 3.2)
+invalid/generic-space.cddl	a	Lexical(Generic)	generic arguments follow the name with no space (RFC 8610 Appendix B)
+invalid/cut-before-colon.cddl	a	Lexical(Cut)	a cut precedes =>; a colon key carries its own cut (RFC 8610 3.5.4)
+invalid/no-rule.cddl		NoRule	a document has at least one rule (RFC 9682 3.1)
+invalid/unknown-control-operator.cddl	a	ControlOperator	the control operators are those of the registry: RFC 8610 3.8 and RFC 9165
+invalid/undefined.cddl	a	Undefined	a name is a rule, a parameter, a prelude type or a socket (RFC 8610 3.1)
+invalid/redefined.cddl	a	Redefined	a rule is defined once with = (RFC 8610 3.1)
+invalid/prelude.cddl	uint	Prelude	the prelude is added to every document (RFC 8610 Appendix D)
+invalid/type-extension-of-group.cddl	a	Extension	/= extends a type choice, not a group (RFC 8610 2.2.2)
+invalid/arity.cddl	a	Arity	a generic is given as many arguments as it has parameters (RFC 8610 3.10)
+invalid/group-as-type.cddl	a	GroupAsType	a group of more than one entry is not a type (RFC 8610 2.1)
+invalid/nesting.cddl	a	Nesting	types nest at most 256 deep (a limit of this reader)

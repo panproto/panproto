@@ -1,0 +1,9 @@
+Geography = [
+  city           : tstr,
+  gpsCoordinates : GpsCoordinates,
+]
+
+GpsCoordinates = {
+  longitude      : uint,            ; degrees, scaled by 10^7
+  latitude       : uint,            ; degrees, scaled by 10^7
+}

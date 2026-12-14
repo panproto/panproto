@@ -288,7 +288,8 @@ fn graph_residue(
     residue: &mut BTreeSet<GraphResidueKind>,
 ) {
     match constructor {
-        ComplementConstructor::DroppedSortData { sort } => {
+        ComplementConstructor::DroppedSortData { sort }
+        | ComplementConstructor::SeveredSortData { sort, .. } => {
             residue.insert(GraphResidueKind::Node);
             let dropped_vertices = schema
                 .vertices
@@ -346,7 +347,8 @@ fn table_residue(
     residue: &mut BTreeSet<TableResidueKind>,
 ) {
     match constructor {
-        ComplementConstructor::DroppedSortData { sort } => {
+        ComplementConstructor::DroppedSortData { sort }
+        | ComplementConstructor::SeveredSortData { sort, .. } => {
             let mut dropped_tables = BTreeSet::new();
             for (name, vertex) in &schema.vertices {
                 if name == sort || vertex.kind == *sort {
@@ -379,6 +381,7 @@ fn table_residue(
             tgt,
             edge_name,
             edge_kind,
+            ..
         } => {
             for edge in schema.edges.keys().filter(|edge| {
                 edge.src == *src
@@ -421,7 +424,8 @@ fn spec_from_constructor(constructor: &ComplementConstructor, schema: &Schema) -
             captured_data: vec![],
             summary: "Lossless transformation.".into(),
         },
-        ComplementConstructor::DroppedSortData { sort } => {
+        ComplementConstructor::DroppedSortData { sort }
+        | ComplementConstructor::SeveredSortData { sort, .. } => {
             // Count how many vertices of this sort exist in the schema.
             let count = schema
                 .vertices

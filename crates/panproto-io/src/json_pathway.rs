@@ -409,6 +409,21 @@ fn json_unicode_escape(
     Ok(())
 }
 
+/// Check that `input` is one JSON text (RFC 8259) in which no object names
+/// a member twice, as every JSON reader of the crate reads it: UTF-8, an
+/// optional leading byte order mark, at most 128 levels of nesting.
+///
+/// # Errors
+///
+/// [`ParseInstanceError::Json`] for input that is not such a text and
+/// [`ParseInstanceError::DuplicateMember`] for an object naming a member
+/// twice, with the offset of the second occurrence.
+pub(crate) fn check_json_text(input: &[u8], protocol: &str) -> Result<(), ParseInstanceError> {
+    RawJsonParser::parse(input)
+        .map(|_| ())
+        .map_err(|error| error.into_parse_error(protocol))
+}
+
 struct RawJsonParser<'a> {
     input: &'a [u8],
     text: &'a str,

@@ -56,6 +56,9 @@ public struct Migration: Codable, Hashable, Sendable {
     /// The target schema's identifier, absent where the migration
     /// carries no schema identity.
     public var codomain: Name?
+    /// The severed source edges: `get` removes what lies below an arc of
+    /// one, and contracts along none.
+    public var severed: Set<Edge>
 
     /// The wire spellings, in the engine's field order.
     private enum CodingKeys: String, CodingKey {
@@ -68,9 +71,10 @@ public struct Migration: Codable, Hashable, Sendable {
         case exprResolvers = "expr_resolvers"
         case domain
         case codomain
+        case severed
     }
 
-    /// Assemble a migration from its nine parts.
+    /// Assemble a migration from its ten parts.
     public init(
         vertexMap: [Name: Name] = [:],
         edgeMap: [Edge: Edge] = [:],
@@ -80,7 +84,8 @@ public struct Migration: Codable, Hashable, Sendable {
         hyperResolver: [WirePair<Name, [Name]>: WirePair<Name, [Name: Name]>] = [:],
         exprResolvers: [WirePair<Name, Name>: Expr] = [:],
         domain: Name? = nil,
-        codomain: Name? = nil
+        codomain: Name? = nil,
+        severed: Set<Edge> = []
     ) {
         self.vertexMap = vertexMap
         self.edgeMap = edgeMap
@@ -91,13 +96,14 @@ public struct Migration: Codable, Hashable, Sendable {
         self.exprResolvers = exprResolvers
         self.domain = domain
         self.codomain = codomain
+        self.severed = severed
     }
 
     /// Read a migration.
     ///
-    /// The expression resolvers and the two schema identifiers may be
-    /// absent, which the engine's own decoder also allows; the other six
-    /// fields are required.
+    /// The expression resolvers, the two schema identifiers and the severed
+    /// edges may be absent, which the engine's own decoder also allows; the
+    /// other six fields are required.
     ///
     /// - Throws: `DecodingError` when a required field is missing or
     ///   holds the wrong shape.
@@ -130,14 +136,14 @@ public struct Migration: Codable, Hashable, Sendable {
         )
         self.domain = try container.decodeIfPresent(Name.self, forKey: .domain)
         self.codomain = try container.decodeIfPresent(Name.self, forKey: .codomain)
+        self.severed = try container.decodeIfPresent(Set<Edge>.self, forKey: .severed) ?? []
     }
 
     /// Write a migration, giving the five pair-array fields an order of
     /// their own.
     ///
-    /// All nine keys are written, matching what the engine writes, so a
-    /// migration this package builds decodes wherever one the engine
-    /// built does.
+    /// Every key is written, matching what the engine writes, except that
+    /// the severed edges are written only when there are some.
     ///
     /// - Throws: `EncodingError` when a nested value declines to encode.
     public func encode(to encoder: any Encoder) throws {
@@ -151,6 +157,7 @@ public struct Migration: Codable, Hashable, Sendable {
         try container.encode(WireMap.pairs(of: exprResolvers), forKey: .exprResolvers)
         try container.encode(domain, forKey: .domain)
         try container.encode(codomain, forKey: .codomain)
+        if !severed.isEmpty { try container.encode(severed, forKey: .severed) }
     }
 }
 
@@ -384,7 +391,7 @@ public enum ExistenceError: Codable, Hashable, Sendable {
 /// ties it to this package's CBOR codec: another coder receives
 /// ``CBORValue``'s own spelling instead of the wire shape.
 ///
-/// The last four fields are omitted from the map while they are empty,
+/// The last five fields are omitted from the map while they are empty,
 /// which this type reproduces in both directions.
 public struct CompiledMigration: Codable, Hashable, Sendable {
     /// The source vertices that survive.
@@ -417,6 +424,8 @@ public struct CompiledMigration: Codable, Hashable, Sendable {
     /// The endpoints are excluded and the order runs from the
     /// parent-adjacent anchor to the child-adjacent one.
     public var expansionPath: [WirePair<Name, Name>: [Name]]
+    /// The severed source edges.
+    public var severed: Set<Edge>
 
     /// The wire spellings, in the engine's field order.
     private enum Field: String {
@@ -430,9 +439,10 @@ public struct CompiledMigration: Codable, Hashable, Sendable {
         case conditionalSurvival = "conditional_survival"
         case opTermAssignments = "op_term_assignments"
         case expansionPath = "expansion_path"
+        case severed = "severed"
     }
 
-    /// Assemble a compiled migration from its ten parts.
+    /// Assemble a compiled migration from its eleven parts.
     public init(
         survivingVerts: Set<Name> = [],
         survivingEdges: Set<Edge> = [],
@@ -443,7 +453,8 @@ public struct CompiledMigration: Codable, Hashable, Sendable {
         fieldTransforms: [Name: [FieldTransform]] = [:],
         conditionalSurvival: [Name: Expr] = [:],
         opTermAssignments: [Name: [TermAssignment]] = [:],
-        expansionPath: [WirePair<Name, Name>: [Name]] = [:]
+        expansionPath: [WirePair<Name, Name>: [Name]] = [:],
+        severed: Set<Edge> = []
     ) {
         self.survivingVerts = survivingVerts
         self.survivingEdges = survivingEdges
@@ -455,6 +466,7 @@ public struct CompiledMigration: Codable, Hashable, Sendable {
         self.conditionalSurvival = conditionalSurvival
         self.opTermAssignments = opTermAssignments
         self.expansionPath = expansionPath
+        self.severed = severed
     }
 
     /// Read a compiled migration, handling its three non-text-keyed maps and
@@ -555,10 +567,14 @@ public struct CompiledMigration: Codable, Hashable, Sendable {
                 try decoded.decode([Name].self, from: entry.value)
         }
         self.expansionPath = expansionPath
+        self.severed =
+            try payload[Field.severed.rawValue].map {
+                try decoded.decode(Set<Edge>.self, from: $0)
+            } ?? []
     }
 
     /// Write a compiled migration, rebuilding the three non-text-keyed maps
-    /// and the pair-array hyper resolver, and leaving out the four fields the
+    /// and the pair-array hyper resolver, and leaving out the five fields the
     /// engine omits while they are empty.
     ///
     /// - Throws: `EncodingError` when a nested value declines to encode.
@@ -608,6 +624,7 @@ public struct CompiledMigration: Codable, Hashable, Sendable {
                 )
             )
         }
+        if !severed.isEmpty { put(.severed, try item(severed)) }
 
         var container = encoder.singleValueContainer()
         try container.encode(CBORValue.map(fields))

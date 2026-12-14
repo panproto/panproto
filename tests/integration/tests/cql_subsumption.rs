@@ -108,6 +108,7 @@ fn delta_f_is_functor_restrict() -> Result<(), Box<dyn std::error::Error>> {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = lift_functor(
@@ -237,6 +238,7 @@ fn functor_restrict_with_fk_is_delta() -> Result<(), Box<dyn std::error::Error>>
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = lift_functor(&compiled, &schema, &schema, &instance, protocols(&protocol))?;
@@ -317,6 +319,7 @@ fn sigma_as_theory_morphism_left_adjoint() -> Result<(), Box<dyn std::error::Err
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let extended = functor_extend(

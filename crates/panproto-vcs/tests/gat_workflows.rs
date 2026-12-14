@@ -909,6 +909,7 @@ fn acset_fixture() -> AcsetFixture {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
     AcsetFixture {
         protocol,
@@ -1146,6 +1147,7 @@ fn gat_validate_migration_with_schema_checking() {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let diag = gat_validate::validate_migration(&old_schema, &new_schema, &bad_migration);
@@ -1181,6 +1183,7 @@ fn gat_validate_migration_with_schema_checking() {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
 
     let diag_good = gat_validate::validate_migration(&old_schema, &new_schema, &good_migration);

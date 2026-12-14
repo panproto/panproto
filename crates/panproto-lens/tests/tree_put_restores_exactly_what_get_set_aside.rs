@@ -73,6 +73,7 @@ fn lens(
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     };
     let compiled = panproto_mig::compile(&src, &tgt, &migration).expect("compile");
     Lens {

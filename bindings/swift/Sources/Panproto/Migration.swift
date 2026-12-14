@@ -317,34 +317,11 @@ extension MigrationCarrying {
 
     /// Run this migration and then `next`, as one migration.
     ///
-    /// Composition is drop-on-miss. A vertex this migration sends to some
-    /// intermediate vertex keeps its place in the composite only where
-    /// `next` maps that intermediate vertex onward, or lists it among the
-    /// vertices that survive `next`; otherwise the composite sends that
-    /// vertex nowhere, which is to say it drops it. Edges compose the
-    /// same way.
-    ///
-    /// Drop-on-miss is also why there is no `Migration` value standing
-    /// as a unit here. The only identity on the right is the self-map
-    /// of the schema in the middle, and a self-map is a fact about one
-    /// schema rather than a value that can be written down once: the
-    /// empty mapping, the one candidate needing no schema, maps nothing
-    /// and so drops everything composed into it.
-    /// `Migration.identity(on:)` builds the self-map where a schema is
-    /// at hand. A monoid-shaped protocol would need the unit that does
-    /// not exist, so `Migration` conforms to none, and the `+` on the
-    /// value type is a semigroup operation rather than a monoid one.
-    ///
-    /// The composite is structural. The value-level work either side
-    /// carries, meaning field transforms, conditional survival, term
-    /// assignments, and expansion paths, is not composed and does not
-    /// appear in the result; a composite of two migrations that coerce
-    /// values moves the structure and leaves the coercions behind.
-    ///
-    /// The result is a bare ``MigrationHandle``, anchored to no
-    /// schemas. Composing the two *specifications* instead, which keeps
-    /// a `Migration` to check, invert, or compile, is
-    /// `Migration.composed(with:)`.
+    /// `get` along the result is `get` along this migration and then along
+    /// `next`, up to the ids of the edges it contracts to. Both handles
+    /// carry their schemas, the target schema of this migration is the
+    /// source schema of `next`, and the call fails when the two in sequence
+    /// are not one migration, or when a handle carries no schemas.
     ///
     /// - Throws: ``PanprotoError/migration(_:)``.
     @PanprotoEngine

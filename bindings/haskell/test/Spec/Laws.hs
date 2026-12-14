@@ -71,24 +71,20 @@ import Panproto.Migration
     ( HyperResolution (..)
     , Migration (..)
     , buildMigration
-    , composeMigrationsPure
     , decodeMigration
     , emptyMigration
     , encodeMigration
-    , identityMigrationOn
     , mapVertex
     , resolve
     )
 import Panproto.Hom (ByQuality (..), FoundMorphism (..))
-import Panproto.Migration.Combinators (pipeline)
 import Panproto.Schema qualified as S
 
 tests :: TestTree
 tests =
     testGroup
         "algebraic laws"
-        [ migrationLaws
-        , migrationCodecLaws
+        [ migrationCodecLaws
         , exprCodecLaws
         , termCodecLaws
         , chainLaws
@@ -197,6 +193,7 @@ fullMigration =
             HM.fromList
                 [(("h1", ["l1", "l2"]), HyperResolution {targetHyperEdge = "h3", labelRemap = HM.fromList [("l1", "x")]})]
         , exprResolvers = HM.fromList [(("a", "b"), String "expr")]
+        , severed = [e2, e1]
         }
   where
     base = buildMigration $ do
@@ -234,58 +231,6 @@ byQualityLaws =
         , testCase "different scores order by score and are /=" $ do
             compare sameScore1 higherScore @?= LT
             assertBool "/= agrees with compare /= EQ" (sameScore1 /= higherScore)
-        ]
-
--- ---------------------------------------------------------------------------
--- Migration: Semigroup / Monoid / Category
-
--- | Three distinct migrations that, between them, exercise vertex
--- renames /and/ the contraction-resolver remap path in
--- @composeMigrationsPure@ (the resolver keys and edges in @m1@ get
--- rewritten by @m2@'s vertex map during composition).
---
--- 'Migration' is a lawful 'Semigroup' (associative) but deliberately
--- not a 'Monoid': its composition is drop-on-miss, mirroring the engine
--- @panproto_mig::compose@, so the only identity is the per-schema
--- self-map 'identityMigrationOn' (which is why the identity laws below
--- supply explicit carriers rather than a universal @mempty@).
-m1, m2, m3 :: Migration
-m1 = buildMigration $ do
-    mapVertex "post" "note"
-    resolve "post" "text" S.Edge {S.src = "note", S.tgt = "text", S.kind = "prop", S.name = Just "text"}
-m2 = buildMigration $ do
-    mapVertex "note" "entry"
-    mapVertex "text" "body"
-m3 = buildMigration $ mapVertex "entry" "item"
-
--- | A resolver-free rename, used for the identity laws (mirroring the
--- engine's @compose_left_identity@ / @compose_right_identity@, which
--- likewise omit resolvers: the per-schema identity covers a migration's
--- carriers, and a resolver key lives in a separate vertex space).
-mv :: Migration
-mv = buildMigration $ do
-    mapVertex "post" "note"
-    mapVertex "author" "creator"
-
-migrationLaws :: TestTree
-migrationLaws =
-    testGroup
-        "Migration"
-        [ testCase "(<>) is associative (incl. resolver remap)" $
-            (m1 <> m2) <> m3 @?= m1 <> (m2 <> m3)
-        , testCase "identityMigrationOn is a left identity over its carriers" $
-            -- idSrc covers mv's source vertices, so id ; mv == mv.
-            composeMigrationsPure (identityMigrationOn ["post", "author"] []) mv @?= mv
-        , testCase "identityMigrationOn is a right identity over its carriers" $
-            -- idTgt covers mv's target vertices, so mv ; id == mv.
-            composeMigrationsPure mv (identityMigrationOn ["note", "creator"] []) @?= mv
-        , testCase "pipeline folds (<>) and does not annihilate (regression)" $ do
-            -- Guards the mconcat bug: folding with an emptyMigration seed
-            -- annihilated every edit, so pipeline returned the empty
-            -- migration for any non-empty input.
-            pipeline [] @?= emptyMigration
-            pipeline [mv] @?= mv
-            pipeline [m1, m2, m3] @?= m1 <> m2 <> m3
         ]
 
 -- ---------------------------------------------------------------------------

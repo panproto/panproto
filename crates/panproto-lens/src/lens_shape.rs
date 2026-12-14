@@ -777,6 +777,24 @@ fn same_edge_label(a: &Edge, b: &Edge) -> bool {
 /// compared up to those it derives), and the same edges, each between the
 /// same nodes, at the same position, under the same schema edge
 /// ([`same_edge_label`]).
+/// The first difference between two table instances, read on their graph
+/// forms ([`panproto_inst::GInstance::from_finstance`]), each row the node of
+/// its id and each foreign-key pair an edge, as [`graph_difference`] reads
+/// graphs: `__table__` for an instance with no graph form.
+pub(crate) fn table_difference(
+    a: &panproto_inst::FInstance,
+    ia: &SynthIndex,
+    b: &panproto_inst::FInstance,
+    ib: &SynthIndex,
+) -> Option<Difference> {
+    let (Ok((a_graph, _)), Ok((b_graph, _))) =
+        (GInstance::from_finstance(a), GInstance::from_finstance(b))
+    else {
+        return Some(Difference::whole("__table__"));
+    };
+    graph_difference(&a_graph, ia, &b_graph, ib, None)
+}
+
 pub(crate) fn graph_difference(
     a: &GInstance,
     ia: &SynthIndex,

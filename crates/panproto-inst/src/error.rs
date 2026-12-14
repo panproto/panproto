@@ -195,7 +195,10 @@ pub enum InstError {
 #[non_exhaustive]
 pub enum RestrictError {
     /// No edge found between two vertices after ancestor contraction.
-    #[error("no edge found between {src} and {tgt} in target schema")]
+    #[error(
+        "no edge found between {src} and {tgt} in target schema; resolve the pair, or sever the \
+         source edge that leads there to drop what lies below it"
+    )]
     NoEdgeFound {
         /// Source vertex anchor.
         src: String,
@@ -679,6 +682,22 @@ pub enum RestrictError {
         edge: Box<Edge>,
         /// How many arcs land on it under `parent`.
         count: usize,
+    },
+
+    /// A severed edge is not an edge of the source schema.
+    #[error("the migration severs {edge:?}, which is not an edge of the source schema")]
+    UndeclaredSeveredEdge {
+        /// The severed edge.
+        edge: Box<Edge>,
+    },
+
+    /// A severed edge also has an explicit image.
+    #[error("the migration severs {edge:?} and also sends it to {image:?}")]
+    SeveredEdgeHasImage {
+        /// The severed edge.
+        edge: Box<Edge>,
+        /// The image its edge map gives it.
+        image: Box<Edge>,
     },
 }
 

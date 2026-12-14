@@ -2007,6 +2007,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -2027,6 +2028,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -2098,6 +2100,7 @@ mod tests {
             conditional_survival: HashMap::new(),
             op_term_assignments: HashMap::new(),
             expansion_path: HashMap::new(),
+            severed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -2335,6 +2338,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 };
                 let tgt_schema = schema_of(&[t_root, t_leaf], &[edge(t_root, t_leaf, "child")]);
                 WScenario {

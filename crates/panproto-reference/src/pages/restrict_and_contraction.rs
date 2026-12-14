@@ -132,6 +132,18 @@ pub mod restrict {
             /// Canonical bytes of the supplied migration.
             found: Vec<u8>,
         },
+        /// A severed edge is not an edge of the source schema.
+        UndeclaredSeveredEdge {
+            /// The severed edge.
+            edge: Box<SEdge>,
+        },
+        /// A severed edge also has an explicit image.
+        SeveredEdgeHasImage {
+            /// The severed edge.
+            edge: Box<SEdge>,
+            /// Its explicit image.
+            image: Box<SEdge>,
+        },
         /// A kept or expanded image is not coherent.
         IncoherentEdgeImage {
             /// The source edge.
@@ -183,7 +195,8 @@ pub mod restrict {
     /// self-delimiting, maps and sets are already in key order, and vectors
     /// retain their semantic order. This is private plan-binding material,
     /// not a portable interchange format. Nonempty output metadata has a
-    /// trailing framed extension; empty metadata preserves the prior bytes.
+    /// trailing framed extension, and so does a nonempty severed set; an
+    /// empty one adds no bytes.
     pub(crate) fn canonical_migration_bytes(migration: &Migration) -> Vec<u8> {
         let mut writer = Writer::default();
         writer.raw(b"panproto-reference/restrict-plan-migration/v1");
@@ -273,7 +286,43 @@ pub mod restrict {
             }
         }
 
+        if !migration.severed.is_empty() {
+            writer.tag(10);
+            writer.len(migration.severed.len());
+            for edge in &migration.severed {
+                writer.edge(edge);
+            }
+        }
+
         writer.bytes
+    }
+
+    /// The source schema without its severed edges: the schema whose
+    /// restriction a migration with severed edges runs.
+    #[must_use]
+    pub fn without_severed(src: &Schema, m: &Migration) -> Schema {
+        let mut cut = src.clone();
+        cut.edges.retain(|edge| !m.severed.contains(edge));
+        cut
+    }
+
+    /// Every severed edge is a source edge with no explicit image; the least
+    /// offending severed edge is refused.
+    fn check_severed(src: &Schema, m: &Migration) -> Result<(), PlanError> {
+        for edge in &m.severed {
+            if !src.edges.contains(edge) {
+                return Err(PlanError::UndeclaredSeveredEdge {
+                    edge: Box::new(edge.clone()),
+                });
+            }
+            if let Some(image) = m.edge_remap.get(edge) {
+                return Err(PlanError::SeveredEdgeHasImage {
+                    edge: Box::new(edge.clone()),
+                    image: Box::new(image.clone()),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The direct image of a source edge between surviving endpoints.
@@ -378,8 +427,9 @@ pub mod restrict {
 
     /// Definition: The edge image is the fate of every source schema edge.
     ///
-    /// An edge with a non-surviving endpoint is `Drop`; otherwise its direct
-    /// image is `Keep`; otherwise, when the expansion path has the endpoint
+    /// A severed edge is `Drop`, and every other edge is decided in the source
+    /// schema without the severed edges. An edge with a non-surviving endpoint
+    /// is `Drop`; otherwise its direct image is `Keep`; otherwise, when the expansion path has the endpoint
     /// images, the pair resolution (`Keep` for a label, `Expand`, or
     /// `Unresolved`); otherwise `Drop`. Every `Keep` image and expansion label
     /// must be a target edge joining the right anchors.
@@ -396,7 +446,12 @@ pub mod restrict {
         src: &Schema,
         mig: &Migration,
     ) -> Result<BTreeMap<SEdge, EdgeFate>, PlanError> {
-        let mut fates = BTreeMap::new();
+        let src = &without_severed(src, mig);
+        let mut fates: BTreeMap<SEdge, EdgeFate> = mig
+            .severed
+            .iter()
+            .map(|edge| (edge.clone(), EdgeFate::Drop))
+            .collect();
         for edge in &src.edges {
             let fate = if !(mig.survives(&edge.src) && mig.survives(&edge.tgt)) {
                 EdgeFate::Drop
@@ -519,6 +574,7 @@ pub mod restrict {
         tgt: &Schema,
         m: &Migration,
     ) -> Result<BTreeMap<(Name, Name), PlannedPair>, PlanError> {
+        let src = &without_severed(src, m);
         let endpoint: BTreeSet<Name> = src
             .vertices
             .keys()
@@ -617,6 +673,7 @@ pub mod restrict {
         tgt: &Schema,
         migration: &Migration,
     ) -> BTreeMap<(Name, Name), PlannedPair> {
+        let src = &without_severed(src, migration);
         let endpoints: BTreeSet<Name> = src
             .vertices
             .keys()
@@ -886,8 +943,8 @@ pub mod restrict {
         out
     }
 
-    /// Compile the plan: source declarations, target declarations, the edge
-    /// image, the contraction plan, then possible transform outputs.
+    /// Compile the plan: source declarations, target declarations, the severed
+    /// edges, the edge image, the contraction plan, then possible transform outputs.
     ///
     /// # Errors
     ///
@@ -906,6 +963,7 @@ pub mod restrict {
     ) -> Result<Plan, PlanError> {
         validate_declarations(src).map_err(PlanError::SourceDeclarations)?;
         validate_declarations(tgt).map_err(PlanError::TargetDeclarations)?;
+        check_severed(src, m)?;
         let fates = edge_image(tgt, src, m)?;
         let pairs = contraction_plan(src, tgt, m)?;
         let mut attributes = columns.clone();
@@ -1110,7 +1168,8 @@ pub mod restrict {
     }
 
     /// A refusal of the value layer at put: an edited coordinate that has no
-    /// inverse.
+    /// inverse, or a node put back through one branch of a case whose
+    /// restored source selects another.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum PutFieldRefusal {
         /// A field written by a transform without an inverse.
@@ -1123,6 +1182,56 @@ pub mod restrict {
             /// The field.
             field: String,
         },
+        /// The node was put back through branch `inverted` of a case and the
+        /// restored source selects branch `selected`, on which get does not
+        /// show the view; it stands for every disagreement of the node.
+        CaseBranchSwitched {
+            /// The branch put pulled the node back through.
+            inverted: Option<usize>,
+            /// The branch get selects on the restored source.
+            selected: Option<usize>,
+        },
+    }
+
+    impl PutFieldRefusal {
+        /// The refused coordinate, `None` for a branch switch, which refuses
+        /// the node.
+        #[must_use]
+        pub fn field(&self) -> Option<&str> {
+            match self {
+                Self::TransformNotInvertible { field } | Self::DerivedCellEdited { field } => {
+                    Some(field)
+                }
+                Self::CaseBranchSwitched { .. } => None,
+            }
+        }
+    }
+
+    /// What put restores a node's payload to.
+    ///
+    /// The restoration is total. A node with refused edits still has restored
+    /// fields and a restored value, which the clauses read on the restored
+    /// source inspect.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Restored {
+        /// The restored source fields.
+        pub fields: BTreeMap<String, Value>,
+        /// The restored value.
+        pub value: Option<Presence>,
+        /// Every refused coordinate, each once, the latest writer first.
+        pub refusals: Vec<PutFieldRefusal>,
+    }
+
+    impl Restored {
+        /// A restoration that refuses no coordinate.
+        #[must_use]
+        pub const fn admitted(fields: BTreeMap<String, Value>, value: Option<Presence>) -> Self {
+            Self {
+                fields,
+                value,
+                refusals: Vec::new(),
+            }
+        }
     }
 
     /// The value layer of a migration, evaluated by the expression language.
@@ -1161,17 +1270,42 @@ pub mod restrict {
         ) -> Result<(BTreeMap<String, Value>, Option<Presence>), LayerRefusal>;
 
         /// Restore a node's source fields and value at put, from its view node
-        /// and the recorded originals.
+        /// and the recorded originals, with every edited coordinate the layer
+        /// refuses.
         ///
-        /// # Errors
-        ///
-        /// A put-side refusal of an edited coordinate.
+        /// Restoration is total: a coordinate whose edit is refused keeps its
+        /// baseline, and the rest of the payload is restored beside it.
         fn restore(
             &self,
             view: &Node,
             original_fields: Option<&BTreeMap<String, Value>>,
             original_value: Option<&Option<Presence>>,
-        ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal>;
+        ) -> Restored;
+
+        /// [`ValueLayer::restore`] with the baseline source put reconstructs,
+        /// in which `view`'s node holds its recorded payload. A layer whose
+        /// transform reads other nodes runs its baseline there; a layer that
+        /// reads its own node alone needs no more than that node.
+        fn restore_from(
+            &self,
+            _: &Graph,
+            view: &Node,
+            original_fields: Option<&BTreeMap<String, Value>>,
+            original_value: Option<&Option<Presence>>,
+        ) -> Restored {
+            self.restore(view, original_fields, original_value)
+        }
+
+        /// The refusal of a coordinate of `node`, named `field`, at which the
+        /// node's transform on the restored source differs from the view and
+        /// which [`ValueLayer::restore`] did not refuse. It arises only where
+        /// the transform reads other nodes, since such a layer cannot judge
+        /// the coordinate from its own node.
+        fn replay_refusal(&self, _: &Node, field: &str) -> PutFieldRefusal {
+            PutFieldRefusal::TransformNotInvertible {
+                field: field.to_owned(),
+            }
+        }
     }
 
     /// The transform-free value layer: no predicate refuses, transforms are the
@@ -1205,15 +1339,15 @@ pub mod restrict {
             view: &Node,
             original_fields: Option<&BTreeMap<String, Value>>,
             original_value: Option<&Option<Presence>>,
-        ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-            Ok((
+        ) -> Restored {
+            Restored::admitted(
                 original_fields
                     .cloned()
                     .unwrap_or_else(|| view.fields.clone()),
                 original_value
                     .cloned()
                     .unwrap_or_else(|| view.value.clone()),
-            ))
+            )
         }
     }
 
@@ -1531,7 +1665,10 @@ pub mod restrict {
         tgt: &'a Schema,
         m: &'a Migration,
         plan: &'a Plan,
+        /// The source without the elements of its severed edges.
         g: &'a Graph,
+        /// The source, which predicates and transforms read.
+        read: &'a Graph,
         view: Graph,
         c: Complement,
         pending: Vec<(SynthKey, Pending)>,
@@ -1575,7 +1712,7 @@ pub mod restrict {
                 let mut alive = self.m.survives(&n.anchor);
                 if alive && self.m.conditional.contains(&n.anchor) {
                     alive = vl
-                        .survives(self.g, n)
+                        .survives(self.read, n)
                         .map_err(|r| at(0, *id, 0, EngineError::Predicate(r)))?;
                 }
                 if !alive {
@@ -1586,7 +1723,7 @@ pub mod restrict {
                 self.m.vertex_image(&n.anchor).clone_into(&mut v.anchor);
                 if self.m.transformed.contains(&n.anchor) {
                     let (fields, value) = vl
-                        .transform(self.g, n)
+                        .transform(self.read, n)
                         .map_err(|r| at(0, *id, 0, EngineError::Layer(r)))?;
                     v.fields = fields;
                     v.value = value;
@@ -1963,7 +2100,9 @@ pub mod restrict {
 
     /// Internal put helper: map a non-synthesized view edge back to a source
     /// label without recorded originals. `source_anchor` gives the source
-    /// anchor of a view node.
+    /// anchor of a view node; a non-fan label runs between the source anchors
+    /// of the edge's endpoints where they are known, which singles out one
+    /// label where a migration merges several source vertices into one.
     ///
     /// # Errors
     ///
@@ -2017,6 +2156,8 @@ pub mod restrict {
                 matches!(f, EdgeFate::Keep(i) if *i == e.label)
                     && m.vertex_image(&p.src) == vs.anchor
                     && m.vertex_image(&p.tgt) == vt.anchor
+                    && source_anchor(e.src).is_none_or(|anchor| anchor == p.src)
+                    && source_anchor(e.tgt).is_none_or(|anchor| anchor == p.tgt)
             })
             .map(|(p, _)| p)
             .collect();
@@ -2033,7 +2174,8 @@ pub mod restrict {
     /// compile the plan; refuse a graph outside the fan domain (some node of
     /// the fan shape, or some source of an edge of a reserved kind, is not a
     /// well-formed fan) with its least offending node and that node's first
-    /// violation; stage 0, every non-fan node survives iff its anchor's
+    /// violation; remove the elements of the severed edges, which only
+    /// predicates and transforms still read; stage 0, every non-fan node survives iff its anchor's
     /// image survives and its survival predicate (if any) holds, and a
     /// surviving node takes its image anchor and its transforms; stage 1,
     /// every non-fan edge with both endpoints surviving takes its label's fate
@@ -2041,7 +2183,9 @@ pub mod restrict {
     /// path), every other one is dropped; stage 2, every realized pair
     /// (contraction through dropped nodes) gets its planned resolution; stage
     /// 3, fans; then synthesized objects get ids in ascending key order from
-    /// the floors. The complement records what the view does not determine.
+    /// the floors, which are those of the whole source. The complement records
+    /// what the view does not determine, the elements of the severed edges
+    /// among its dropped edges.
     ///
     /// # Errors
     ///
@@ -2082,12 +2226,15 @@ pub mod restrict {
         if let Some((node, reason)) = crate::fan::first_violation(g, None) {
             return Err(RestrictError::MalformedFan { node, reason });
         }
+        let mut kept = g.clone();
+        kept.edges.retain(|_, e| !m.severed.contains(&e.label));
         let mut run = Run {
             src,
             tgt,
             m,
             plan,
-            g,
+            g: &kept,
+            read: g,
             view: Graph::default(),
             c: Complement::default(),
             pending: Vec::new(),
@@ -2102,7 +2249,14 @@ pub mod restrict {
         run.fans()?;
         run.allocate()?;
         run.record();
-        Ok((run.view, run.c))
+        let (view, mut complement) = (run.view, run.c);
+        complement.dropped_edges.extend(
+            g.edges
+                .iter()
+                .filter(|(_, e)| m.severed.contains(&e.label))
+                .map(|(id, e)| (*id, e.clone())),
+        );
+        Ok((view, complement))
     }
 }
 

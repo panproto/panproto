@@ -212,6 +212,7 @@ fn compute_field_survives_restrict() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let result = restrict(&instance, &schema, &migration);
@@ -308,6 +309,7 @@ fn at_uri_decomposition_end_to_end() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = restrict(&instance, &schema, &migration).expect("restrict ok");
@@ -384,6 +386,7 @@ fn multiple_scalar_transforms_compose() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = restrict(&instance, &schema, &migration).expect("restrict ok");
@@ -420,6 +423,7 @@ fn scalar_child_identity_roundtrip() {
         conditional_survival: HashMap::new(),
         op_term_assignments: HashMap::new(),
         expansion_path: HashMap::new(),
+        severed: std::collections::BTreeSet::new(),
     };
 
     let restricted = restrict(&instance, &schema, &migration).expect("restrict ok");
@@ -539,8 +543,7 @@ mod property {
                 field_transforms,
                 conditional_survival: HashMap::new(),
                 op_term_assignments: HashMap::new(),
-                expansion_path: HashMap::new(),
-            };
+                expansion_path: HashMap::new(), severed: std::collections::BTreeSet::new(), };
 
             let restricted = restrict(&instance, &schema, &migration).expect("restrict ok");
             let json_out = to_json(&schema, &restricted).unwrap();
@@ -570,8 +573,7 @@ mod property {
                 field_transforms: HashMap::new(),
                 conditional_survival: HashMap::new(),
                 op_term_assignments: HashMap::new(),
-                expansion_path: HashMap::new(),
-            };
+                expansion_path: HashMap::new(), severed: std::collections::BTreeSet::new(), };
 
             let restricted = restrict(&instance, &schema, &migration).expect("restrict ok");
 

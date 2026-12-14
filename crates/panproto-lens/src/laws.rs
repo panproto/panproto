@@ -9108,17 +9108,19 @@ mod tests {
         );
         let mut stripped = complement;
         assert!(stripped.dropped_nodes.remove(&2).is_some());
-        assert_eq!(
-            GraphShape::check_put_domain(&lens, &replacement, &stripped, &()),
-            Ok(())
-        );
-        // The checker admits the counterfactual, and graph put refuses it at
-        // its last step: get of the source it restores does not show it.
-        let refused = GraphShape::put(&lens, &replacement, &stripped, &());
+        let Err(report) = GraphShape::check_put_domain(&lens, &replacement, &stripped, &()) else {
+            return Err("the counterfactual violates the source schema".into());
+        };
         assert!(
-            matches!(&refused, Err(crate::LensError::PutDomain(violation))
-                if matches!(**violation, PutDomainError::TransformNotInvertible { .. })),
-            "{refused:?}"
+            report.len() == 2
+                && report.iter().all(|violation| matches!(
+                    violation,
+                    PutDomainError::ResidueEndpointMoved {
+                        elem: ViewRef::Node(2),
+                        ..
+                    }
+                )),
+            "{report:?}"
         );
         Ok(())
     }
@@ -11010,6 +11012,7 @@ mod tests {
                                 conditional_survival: HashMap::new(),
                                 op_term_assignments: HashMap::new(),
                                 expansion_path: HashMap::new(),
+                                severed: std::collections::BTreeSet::new(),
                             },
                             src_schema: schema.clone(),
                             tgt_schema: schema,
@@ -11092,6 +11095,7 @@ mod tests {
                                 conditional_survival: HashMap::new(),
                                 op_term_assignments: HashMap::new(),
                                 expansion_path: HashMap::new(),
+                                severed: std::collections::BTreeSet::new(),
                             },
                             src_schema,
                             tgt_schema,
@@ -11289,6 +11293,7 @@ mod tests {
                                 conditional_survival: HashMap::new(),
                                 op_term_assignments: HashMap::new(),
                                 expansion_path: HashMap::new(),
+                                severed: std::collections::BTreeSet::new(),
                             },
                             src_schema: schema.clone(),
                             tgt_schema: schema,
@@ -11420,6 +11425,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema: schema.clone(),
                 tgt_schema: schema,
@@ -11528,6 +11534,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema,
                 tgt_schema,
@@ -11636,6 +11643,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema: schema.clone(),
                 tgt_schema: schema,
@@ -11730,6 +11738,7 @@ mod tests {
                     conditional_survival: HashMap::new(),
                     op_term_assignments: HashMap::new(),
                     expansion_path: HashMap::new(),
+                    severed: std::collections::BTreeSet::new(),
                 },
                 src_schema: schema.clone(),
                 tgt_schema: schema,

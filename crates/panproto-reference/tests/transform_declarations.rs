@@ -269,7 +269,7 @@ fn declared_transform_layers_preserve_other_source_anchors() {
         BoundedLensAddField, BoundedLensDropField, BoundedLensOpTerm, BoundedLensReadField,
     };
     use panproto_reference::model::{Graph, Node};
-    use panproto_reference::restrict::ValueLayer;
+    use panproto_reference::restrict::{Restored, ValueLayer};
     use panproto_reference::value::Value;
 
     let layers: [&dyn ValueLayer; 4] = [
@@ -294,7 +294,7 @@ fn declared_transform_layers_preserve_other_source_anchors() {
             assert_eq!(layer.transform(&source, &node), Ok(expected.clone()));
             assert_eq!(
                 layer.restore(&node, Some(&old_fields), Some(&None)),
-                Ok(expected)
+                Restored::admitted(expected.0, expected.1)
             );
         }
     }
@@ -306,7 +306,7 @@ fn declared_transform_layers_restore_only_their_field_coordinate() {
         BoundedLensAddField, BoundedLensDropField, BoundedLensOpTerm, BoundedLensReadField,
     };
     use panproto_reference::model::Node;
-    use panproto_reference::restrict::ValueLayer;
+    use panproto_reference::restrict::{Restored, ValueLayer};
     use panproto_reference::value::{Presence, Value};
 
     for (layer, original_f, view_f, expected_f) in [
@@ -335,7 +335,7 @@ fn declared_transform_layers_restore_only_their_field_coordinate() {
                 Some(&original),
                 Some(&Some(Presence::Present(Value::Int(7)))),
             ),
-            Ok((expected, view.value.clone())),
+            Restored::admitted(expected, view.value.clone()),
         );
     }
 }
@@ -344,7 +344,7 @@ fn declared_transform_layers_restore_only_their_field_coordinate() {
 fn drop_layer_refuses_reinsertion_of_its_erased_field() {
     use panproto_reference::enumerate::lenses::BoundedLensDropField;
     use panproto_reference::model::Node;
-    use panproto_reference::restrict::{PutFieldRefusal, ValueLayer};
+    use panproto_reference::restrict::{PutFieldRefusal, Restored, ValueLayer};
     use panproto_reference::value::Value;
 
     let mut view = Node::new(0, "a");
@@ -353,9 +353,13 @@ fn drop_layer_refuses_reinsertion_of_its_erased_field() {
     for recorded in [None, Some(&original)] {
         assert_eq!(
             BoundedLensDropField.restore(&view, recorded, None),
-            Err(PutFieldRefusal::TransformNotInvertible {
-                field: "f".to_owned(),
-            })
+            Restored {
+                fields: recorded.unwrap_or(&view.fields).clone(),
+                value: None,
+                refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                    field: "f".to_owned(),
+                }],
+            }
         );
     }
 }

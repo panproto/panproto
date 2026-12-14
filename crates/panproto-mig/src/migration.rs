@@ -5,7 +5,7 @@
 //! in the target. Resolvers handle ambiguous cases where ancestor
 //! contraction produces multiple candidate edges.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use panproto_gat::Name;
 use panproto_schema::{Edge, Schema};
@@ -67,6 +67,19 @@ pub struct Migration {
     /// name). `None` when the migration carries no schema identity.
     #[serde(default)]
     pub codomain: Option<Name>,
+    /// The severed source edges.
+    ///
+    /// `get` removes the elements of a severed edge before it decides
+    /// anything else about the structure of an instance, so a tree loses the
+    /// subtree below an arc of a severed edge. A migration that only leaves a
+    /// vertex out contracts what lies below it, or refuses when the target
+    /// has no edge to contract to; severing the edge into the vertex drops
+    /// what lies below it instead, and the complement keeps it.
+    ///
+    /// Every severed edge is an edge of the source schema, and none has an
+    /// entry in `edge_map`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub severed: BTreeSet<Edge>,
 }
 
 impl Migration {
@@ -89,6 +102,7 @@ impl Migration {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: BTreeSet::new(),
         }
     }
 
@@ -120,6 +134,7 @@ impl Migration {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: BTreeSet::new(),
         }
     }
 

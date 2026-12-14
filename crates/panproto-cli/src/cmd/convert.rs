@@ -44,7 +44,7 @@ pub fn cmd_convert(
         let src: Schema = load_json(fp)?;
         let tgt: Schema = load_json(tp)?;
         let lens = chain
-            .instantiate(&src, &protocol)
+            .instantiate_staged(&src, &protocol)
             .into_diagnostic()
             .wrap_err("failed to instantiate protolens chain")?;
         (lens, src, tgt)
@@ -59,7 +59,7 @@ pub fn cmd_convert(
         let result = lens::auto_generate(&src, &tgt, &protocol, &config)
             .into_diagnostic()
             .wrap_err("failed to generate lens between schemas")?;
-        (result.lens, src, tgt)
+        (result.lens.into(), src, tgt)
     } else {
         miette::bail!("specify --from and --to; add --chain to use a saved protolens chain");
     };
@@ -90,7 +90,8 @@ pub fn cmd_convert(
                 )
                 .into_diagnostic()
                 .wrap_err("failed to parse data as W-type instance")?;
-                let (view, _complement) = lens::get(&the_lens, &instance)
+                let (view, _complement) = the_lens
+                    .get(&instance)
                     .into_diagnostic()
                     .wrap_err("lens get (forward) failed")?;
                 inst::to_json(backward_schema, &view)

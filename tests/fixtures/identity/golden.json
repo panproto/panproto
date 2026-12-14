@@ -67,25 +67,13 @@
       "name": "graphql/swapi",
       "protocol": "graphql",
       "source": "fixtures/graphql/swapi.graphql",
-      "digest": "7141720e3a5cf89eb6af6556562511a548e26e7bf1dab434d4ba31c56f44281a"
+      "digest": "9ef04cb28fe79868c1ad5393fb017f469e87083c8f699ee88e4ceb25da351125"
     },
     {
-      "name": "jsonschema/github-workflow",
+      "name": "json-schema/person",
       "protocol": "json-schema",
-      "source": "fixtures/jsonschema/github-workflow.json",
-      "digest": "3b7b0067fe71f36934482a6861b6e0f2deb1df8d7fd5ad05e9127e9b62c087c8"
-    },
-    {
-      "name": "jsonschema/package",
-      "protocol": "json-schema",
-      "source": "fixtures/jsonschema/package.json",
-      "digest": "2e7cdf894b2446d481ddb712a91ee8ff50f538af8bfb324223d90c4c663e7cae"
-    },
-    {
-      "name": "jsonschema/tsconfig",
-      "protocol": "json-schema",
-      "source": "fixtures/jsonschema/tsconfig.json",
-      "digest": "acb8af73dfee55ebc59c652d4bca27aadbd6cb66e7aa395f0d6ad4b02a7775da"
+      "source": "tests/fixtures/json-schema/person.json",
+      "digest": "799834e070b15e1ecae9897d1a6bb9ed1c4e0377c3a4ce4884f0318524cd06cd"
     },
     {
       "name": "protobuf/common",
@@ -112,28 +100,16 @@
       "digest": "2362e4f91d1bb3ce3b7dfbf75d9cd0576655fa22efc67ef77cbc762f5fc1f62b"
     },
     {
-      "name": "sql/sakila-postgres",
-      "protocol": "sql",
-      "source": "fixtures/sql/sakila-postgres.sql",
-      "digest": "abef2d4037749815a491128f0634a41e565a62cdbec47cf4727e9ab64d003f22"
-    },
-    {
-      "name": "sql/sakila-sqlite",
-      "protocol": "sql",
-      "source": "fixtures/sql/sakila-sqlite.sql",
-      "digest": "bcece7515010757e585885612d9a4ac078abe8c217bc551acd41767c8c31474e"
-    },
-    {
       "name": "sql-tests/users",
-      "protocol": "sql",
+      "protocol": "postgresql",
       "source": "tests/fixtures/sql/users.sql",
-      "digest": "29c4c2dd13c8a0568aee97cac34b73938bbf194b92182935e537903c065b1f7e"
+      "digest": "ad806db2e0e940f856617e8ab4a2f826266915fc7070b7cebca34a62b3ca6b82"
     },
     {
       "name": "sql-tests/users_posts",
-      "protocol": "sql",
+      "protocol": "postgresql",
       "source": "tests/fixtures/sql/users_posts.sql",
-      "digest": "5704342411e7722fd488bfb542a1992978efac9cb13167a090b0c576f7092338"
+      "digest": "44c08bbedf9d090000dbfbdb0e156acfd7868450fa21e37b7b1ecbb4ba67249e"
     }
   ],
   "lenses": [
@@ -248,7 +224,7 @@
         "version": 2,
         "source_schema": "b5dcada510bc954715eb1ccb77d279c046445a04ce95b283a7e3d7ffcf868ecf",
         "target_schema": "1b8e5e7d05a892312f1275c5376b4fe30ad88920b4538099e55c748a908528cd",
-        "lens": "f8403317b377b45788ddc5e9822cbd3404ff5680ed99b6385f5941577ad3f861",
+        "lens": "23fa37522bb55d53ce3a5bb01b29a94be30159edbf03e4f6fcdb89b639a8a780",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -276,15 +252,15 @@
     {
       "name": "auto/users-posts-to-users",
       "kind": "auto",
-      "protocol": "sql",
+      "protocol": "postgresql",
       "src": "sql-tests/users_posts",
       "tgt": "sql-tests/users",
       "shape": "wtype",
       "envelope": {
         "version": 2,
-        "source_schema": "5704342411e7722fd488bfb542a1992978efac9cb13167a090b0c576f7092338",
-        "target_schema": "5f476adc5bdcb42ae5af6d425604999273b7b204d2882e77277a207b9923ad6b",
-        "lens": "b088d2cbe8559c22a9129e50ecd59e04d4eb7b93d1a087a6c593d54189954015",
+        "source_schema": "44c08bbedf9d090000dbfbdb0e156acfd7868450fa21e37b7b1ecbb4ba67249e",
+        "target_schema": "46b1efbeaae2894d25197a7622e4e3b252890f41fcec07a9e0690f4376196d34",
+        "lens": "c653fe8d0a182cd21bcd7411bf219e58893ab0e626b2dbb4ccfd30d3d3e22c39",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -320,25 +296,7 @@
         "version": 2,
         "source_schema": "2362e4f91d1bb3ce3b7dfbf75d9cd0576655fa22efc67ef77cbc762f5fc1f62b",
         "target_schema": "7ba469a046d3339096a86cbede53ae704bbce5c6d2a16afc2bd4d4284a2605f9",
-        "lens": "85cc5b0591f61afc12de5b3e01e946c5bd3ef36b7ce2ebe7ff1ee9126cd7d44d",
-        "complement_format": {
-          "shape": "wtype",
-          "version": 1
-        }
-      }
-    },
-    {
-      "name": "auto/users-to-sakila-postgres",
-      "kind": "auto",
-      "protocol": "sql",
-      "src": "sql-tests/users",
-      "tgt": "sql/sakila-postgres",
-      "shape": "wtype",
-      "envelope": {
-        "version": 2,
-        "source_schema": "29c4c2dd13c8a0568aee97cac34b73938bbf194b92182935e537903c065b1f7e",
-        "target_schema": "bc374f410594901a46651007cd59852460012e68dd686852a138d86f2145895f",
-        "lens": "e096862960d9633cf29c1372832e3c1402f2572655a56995ecdd00b7517efeff",
+        "lens": "9dfbffda0d5cc15049943340b8d4664b8d19cdb52c44942aa344b0816b606da2",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -356,7 +314,7 @@
         "version": 2,
         "source_schema": "358f4c942e1aafea32767e23c8fd17be7c3e330d84e0560dc2431be671992030",
         "target_schema": "b831e4f944cb62054d128ebaebed0e7acd97bdd1d93088b3fce7163c512c6ebd",
-        "lens": "a50e9e956537040a95b0796120f21285c5fa01d6a4e70e14178c40c683af2795",
+        "lens": "d57bda4082fa9d9f4868376ec636818b93b68ed5671b78da8d97da4f08d6ed37",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -374,7 +332,7 @@
         "version": 2,
         "source_schema": "b5dcada510bc954715eb1ccb77d279c046445a04ce95b283a7e3d7ffcf868ecf",
         "target_schema": "5602d54d6c24b0bd7cb385adb32cdc40154e3d5ba34f5a867e626d7652e1f207",
-        "lens": "acd20491701ec15c83ef02a645c0d690eab5c8c9c4caa7930fb6b09ea790e3a1",
+        "lens": "ec5e50f64604f1b0cff507e3265e0696a9df0fec1ef0e4ed7f3cbb5a90e331a8",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -392,7 +350,7 @@
         "version": 2,
         "source_schema": "b5dcada510bc954715eb1ccb77d279c046445a04ce95b283a7e3d7ffcf868ecf",
         "target_schema": "c0e4e3312dea6b6f8188ebef4b0326653318f3e3f4e6970909deebac692f6b00",
-        "lens": "1332ea5792ce3467ef51f75dac29fef945249925408d5aaa1875cca53db8fd49",
+        "lens": "199d74b6a292e0add0877a4abace76ecaf73184923bd5f724462c0ac4b26041c",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -410,7 +368,7 @@
         "version": 2,
         "source_schema": "1b4fd84245f0ebe5dd958f277e8416dd11e980fdd359a7315589d031876af247",
         "target_schema": "c8326e5b67959384670b5d7fc04983be1032a6f5a008fbdad912b9ff4dc103a1",
-        "lens": "526a8760b3629b0a58fa48594802baaac7321638ade279972d2c700c68392380",
+        "lens": "f64de1168bb859381eee0238233ebb0835a9bccf687def538a62166d8eb811d2",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -428,7 +386,7 @@
         "version": 2,
         "source_schema": "1b4fd84245f0ebe5dd958f277e8416dd11e980fdd359a7315589d031876af247",
         "target_schema": "844e79135014b457ae52792063b0764540ea20e0e99831c385f079ca62acb0d1",
-        "lens": "c63887c275b8f34367d6699f45efd316b9e31f2850f8eac6efbfb513649927b8",
+        "lens": "9a9e858c94f85eedd09815c64819e07fd44b4120a35f07291795ec4150ad0804",
         "complement_format": {
           "shape": "wtype",
           "version": 1
@@ -446,7 +404,7 @@
         "version": 2,
         "source_schema": "1b4fd84245f0ebe5dd958f277e8416dd11e980fdd359a7315589d031876af247",
         "target_schema": "8e632407d6e83d704af6057090ae319db9ff9be8bd4dc97c8a813fa4755d7111",
-        "lens": "3d1f1deecbe19ac4a173790d7a2da1c95d9565a955099655d7f02edc3ac21db0",
+        "lens": "848236b95e4f0791841ca6fb396ee6ee608cb9d3ee42e9838a470ab56afb285e",
         "complement_format": {
           "shape": "wtype",
           "version": 1

@@ -1,0 +1,1 @@
+{"nodes": [{"id": 0, "anchor": "a", "extra_fields": {}}, {"id": 1, "anchor": "b", "extra_fields": {}}], "edges": [{"id": 2, "src": 0, "tgt": 1, "edge": {"src": "a", "tgt": "b", "kind": "prop", "name": "x"}, "weight": 1.5}]}

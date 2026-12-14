@@ -1,0 +1,6 @@
+c = "foo" .cat '
+  bar
+  baz
+'
+; on a system where the newline is \n, is the same string as:
+b = "foo\n  bar\n  baz\n"

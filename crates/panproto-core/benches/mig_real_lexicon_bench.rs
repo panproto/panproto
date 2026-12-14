@@ -13,7 +13,7 @@ use divan::Bencher;
 use panproto_core::gat::Name;
 use panproto_core::mig::{Migration, check_existence, compile, compose, lift_wtype};
 use panproto_core::protocols::web_document::atproto;
-use panproto_core::schema::{Edge, Schema};
+use panproto_core::schema::{Edge, Schema, SchemaBuilder};
 
 fn main() {
     divan::main();
@@ -107,7 +107,7 @@ fn check_existence_actor_profile(bencher: Bencher) {
 fn compose_identity_feed_post(bencher: Bencher) {
     let schema = load_lexicon(FEED_POST);
     let m = identity_migration(&schema);
-    bencher.bench(|| compose(&m, &m));
+    bencher.bench(|| compose(&m, &m, &schema, &schema, &schema));
 }
 
 #[divan::bench]
@@ -115,9 +115,9 @@ fn compose_chain_actor_profile(bencher: Bencher) {
     let schema = load_lexicon(ACTOR_PROFILE);
     let m = identity_migration(&schema);
     bencher.bench(|| {
-        let m2 = compose(&m, &m).expect("compose 1-2");
-        let m3 = compose(&m2, &m).expect("compose 1-3");
-        compose(&m3, &m).expect("compose 1-4")
+        let m2 = compose(&m, &m, &schema, &schema, &schema).expect("compose 1-2");
+        let m3 = compose(&m2, &m, &schema, &schema, &schema).expect("compose 1-3");
+        compose(&m3, &m, &schema, &schema, &schema).expect("compose 1-4")
     });
 }
 
@@ -166,7 +166,24 @@ fn rename_all_migration(schema: &Schema) -> Migration {
         coercions: HashMap::new(),
         domain: None,
         codomain: None,
+        severed: std::collections::BTreeSet::new(),
     }
+}
+
+/// The schema `rename_all_migration` sends `schema` to.
+fn renamed_schema(schema: &Schema, migration: &Migration) -> Schema {
+    let protocol = make_protocol();
+    let mut builder = SchemaBuilder::new(&protocol);
+    for (source, image) in &migration.vertex_map {
+        let kind = &schema.vertices[source].kind;
+        builder = builder.vertex(image, kind, None).expect("a renamed vertex");
+    }
+    for image in migration.edge_map.values() {
+        builder = builder
+            .edge(&image.src, &image.tgt, &image.kind, image.name.as_deref())
+            .expect("a renamed edge");
+    }
+    builder.build().expect("the renamed schema")
 }
 
 #[divan::bench]
@@ -174,7 +191,8 @@ fn compose_rename_feed_post(bencher: Bencher) {
     let schema = load_lexicon(FEED_POST);
     let m1 = identity_migration(&schema);
     let m2 = rename_all_migration(&schema);
-    bencher.bench(|| compose(&m1, &m2));
+    let renamed = renamed_schema(&schema, &m2);
+    bencher.bench(|| compose(&m1, &m2, &schema, &schema, &renamed));
 }
 
 // ---------------------------------------------------------------------------

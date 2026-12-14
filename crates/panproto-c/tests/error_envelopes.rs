@@ -19,6 +19,7 @@ use panproto_c::api::helpers::default_protocol;
 use panproto_c::api::lens::{
     pp_lens_compile_document, pp_lens_compile_document_with_refs, pp_lens_compose,
 };
+use panproto_c::api::mig::pp_mig_serialize_compiled;
 use panproto_c::api::protocol::pp_protocol_serialize;
 use panproto_c::api::schema::pp_schema_to_cbor;
 use panproto_c::api::vcs::{pp_vcs_branch, pp_vcs_commit, pp_vcs_init};
@@ -392,7 +393,7 @@ fn alloc_lens(src: &Schema, tgt: &Schema) -> u32 {
 }
 
 #[test]
-fn composing_lenses_that_stay_two_groups_is_not_single_stage() {
+fn lenses_that_stay_two_groups_compose_to_no_one_migration() {
     let _slot = exclusive_slot();
     let source = post_schema("post");
     let mut middle = source.clone();
@@ -407,19 +408,22 @@ fn composing_lenses_that_stay_two_groups_is_not_single_stage() {
 
     let mut composed: u32 = u32::MAX;
     let status = pp_lens_compose(first, second, &mut composed);
-    assert_eq!(status, PpStatus::NotSingleStage as i32);
-    assert_eq!(composed, u32::MAX, "no handle is allocated on failure");
+    assert_eq!(status, PpStatus::Ok as i32);
 
+    let mut out: repr_c::Vec<u8> = Vec::new().into();
+    let status = pp_mig_serialize_compiled(composed, &mut out);
+    assert_eq!(status, PpStatus::NotSingleStage as i32);
+    pp_buf_free(out);
     let env = drain().expect("an envelope is stashed");
     assert_eq!(env.status, PpStatus::NotSingleStage as i32);
     assert_eq!(env.tag, "not_single_stage");
     assert!(
-        env.message.contains("compose") && env.message.contains('2'),
-        "the message names the operation and the group count, got: {}",
+        env.message.contains('2'),
+        "the message names the stage count, got: {}",
         env.message
     );
 
-    for h in [first, second] {
+    for h in [first, second, composed] {
         assert_eq!(pp_handle_free(h), PpStatus::Ok as i32);
     }
 }

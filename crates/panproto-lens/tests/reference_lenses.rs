@@ -54,8 +54,8 @@ use panproto_reference::pages::representation::canonical::{
 };
 use panproto_reference::restrict::{
     Complement as RefComplement, EngineError, LayerRefusal, NoValueLayer, Plan, PlanError,
-    PredicateRefusal as RefPredicateRefusal, PutFieldRefusal, RestrictError as RefRestrictError,
-    SynthKey as RefSynthKey, ValueLayer, ValueLayerSemantics,
+    PredicateRefusal as RefPredicateRefusal, PutFieldRefusal, Restored as RefRestored,
+    RestrictError as RefRestrictError, SynthKey as RefSynthKey, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::Schema as RefSchema;
 use panproto_reference::value::{Presence as RefPresence, Value as RefValue};
@@ -720,8 +720,27 @@ fn put_domain_reason(error: &PutDomainError) -> String {
         PutDomainError::KeyRefused { table, key, reason } => {
             format!("KeyRefused {table} {key} {}", key_refusal_reason(reason))
         }
+        PutDomainError::ResidueEndpointMoved { elem, edge, found } => format!(
+            "ResidueEndpointMoved {} {} {} {} {:?} {found}",
+            view_ref(elem),
+            edge.src,
+            edge.tgt,
+            edge.kind,
+            edge.name.as_deref()
+        ),
+        PutDomainError::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => format!(
+            "CaseBranchSwitched {} {inverted:?} {selected:?}",
+            view_ref(elem)
+        ),
         PutDomainError::PlanCompilation { detail } => {
             format!("PlanCompilation {detail}")
+        }
+        PutDomainError::ViewNotReproduced { elem, part } => {
+            format!("ViewNotReproduced {} {part}", view_ref(elem))
         }
     }
 }
@@ -815,6 +834,22 @@ fn ref_put_domain_reason_with(
                 ref_key_refusal_reason(reason)
             )
         }
+        R::ResidueEndpointMoved { elem, edge, found } => format!(
+            "ResidueEndpointMoved {} {} {} {} {:?} {found}",
+            elem_reason(elem),
+            edge.src,
+            edge.tgt,
+            edge.kind,
+            edge.name.as_deref()
+        ),
+        R::CaseBranchSwitched {
+            elem,
+            inverted,
+            selected,
+        } => format!(
+            "CaseBranchSwitched {} {inverted:?} {selected:?}",
+            elem_reason(elem)
+        ),
     }
 }
 
@@ -923,6 +958,9 @@ fn restrict_reason(error: &RestrictError) -> String {
         } => {
             format!("UndeclaredTransformField {source_vertex} {target_vertex} {field}")
         }
+        // The evaluator's diagnostic is the expression language's, outside
+        // the reference; the refused field is the common observation.
+        RestrictError::FieldTransformFailed { key, .. } => format!("FieldTransformFailed {key}"),
         other => format!("production restrict refusal {other:?}"),
     }
 }
@@ -1084,6 +1122,9 @@ fn ref_engine_reason(error: &EngineError) -> String {
         }
         EngineError::ExpansionTooLong { src, tgt, hops } => {
             format!("ExpansionTooLong {src} {tgt} {hops}")
+        }
+        EngineError::Layer(LayerRefusal { kind, detail }) if kind == "field_transform_failed" => {
+            format!("FieldTransformFailed {detail}")
         }
         other => format!("reference engine refusal {other:?}"),
     }
@@ -3022,15 +3063,15 @@ impl ValueLayer for RefusingTablePredicate {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         original_value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Ok((
+    ) -> RefRestored {
+        RefRestored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -3065,15 +3106,15 @@ impl ValueLayer for RefusingTableTransform {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         original_value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Ok((
+    ) -> RefRestored {
+        RefRestored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -3106,13 +3147,19 @@ impl ValueLayer for NonInvertibleTableTransform {
 
     fn restore(
         &self,
-        _: &RefNode,
-        _: Option<&BTreeMap<String, RefValue>>,
+        view: &RefNode,
+        original_fields: Option<&BTreeMap<String, RefValue>>,
         _: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Err(PutFieldRefusal::TransformNotInvertible {
-            field: "x".to_owned(),
-        })
+    ) -> RefRestored {
+        RefRestored {
+            fields: original_fields
+                .cloned()
+                .unwrap_or_else(|| view.fields.clone()),
+            value: view.value.clone(),
+            refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                field: "x".to_owned(),
+            }],
+        }
     }
 }
 
@@ -3156,15 +3203,15 @@ impl ValueLayer for ConditionalGraphPredicate {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         original_value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
-        Ok((
+    ) -> RefRestored {
+        RefRestored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -3982,6 +4029,49 @@ fn table_put_refusals_are_typed_and_complete() {
     for case in TablePutRefusalCase::ALL {
         assert_table_put_refusal_case(case);
     }
+}
+
+#[test]
+fn table_put_agrees_on_the_moved_endpoint_of_a_dropped_pair() {
+    let target = RefSchema {
+        vertices: ["a", "b", "c"]
+            .into_iter()
+            .map(|name| (name.to_owned(), TABLE_FIXTURE_TABLE_KIND.to_owned()))
+            .collect(),
+        ..RefSchema::default()
+    };
+    let edge = RefSEdge::new("a", "b", "foreign-key", Some("ab"));
+    let mut source_schema = target.clone();
+    source_schema.edges.insert(edge.clone());
+    let migration = reference_carrier_migration(&target);
+    let pair = TablePair::new(
+        source_schema,
+        target,
+        migration,
+        TABLE_FIXTURE_VALUE_KIND,
+        ScalarKind::Any,
+    );
+    let source = RefTable {
+        rows: [(0, "a"), (1, "b")]
+            .into_iter()
+            .map(|(id, name)| (id, (name.to_owned(), BTreeMap::new())))
+            .collect(),
+        pairs: [(edge, 0, 1)].into(),
+    };
+    let mut view = reference_table_get(&pair, &source).unwrap().0;
+    view.rows.get_mut(&1).unwrap().0 = "c".to_owned();
+    let expected_reason = "ResidueEndpointMoved Row(1) a b foreign-key Some(\"ab\") c";
+    let expected = TablePutOutcome {
+        put: Err(Reason::PutDomain(expected_reason.to_owned())),
+        domain: Err(vec![expected_reason.to_owned()]),
+    };
+    assert_eq!(production_table_put(&pair, &source, &view), expected);
+    assert_eq!(reference_table_put(&pair, &source, &view), expected);
+
+    view.rows.remove(&0);
+    let production = production_table_put(&pair, &source, &view);
+    assert_eq!(reference_table_put(&pair, &source, &view), production);
+    assert_eq!(production.domain, Ok(()));
 }
 
 #[test]
@@ -11058,6 +11148,7 @@ fn ref_migration(compiled: &CompiledMigration) -> RefMigration {
             )
             .collect(),
         output_fields: reference_output_fields(compiled),
+        severed: compiled.severed.iter().map(ref_edge).collect(),
         ..RefMigration::default()
     }
 }
@@ -11782,7 +11873,14 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             Some(8),
             true,
         ),
-        ("baseline default disappears", 0, None, 1, Some(0), false),
+        (
+            "default left by a discriminator edit",
+            0,
+            None,
+            1,
+            Some(0),
+            true,
+        ),
         ("replay default appears", 1, None, 0, None, false),
     ];
     let mut accepted = [0_usize; 3];
@@ -11844,10 +11942,10 @@ fn declared_transform_conditional_defaults_track_actual_writes() {
             refused[1] += 1;
         }
     }
-    assert_eq!(accepted, [3, 3, 3]);
-    assert_eq!(refused, [2, 2]);
+    assert_eq!(accepted, [4, 4, 4]);
+    assert_eq!(refused, [1, 1]);
     println!(
-        "conditional default edits: graph=5, tree=5, table=3, accepted=9, refused=4, total=13"
+        "conditional default edits: graph=5, tree=5, table=4, accepted=12, refused=2, total=14"
     );
 }
 
@@ -12024,7 +12122,9 @@ fn declared_transform_conditional_absent_cells_agree_at_table_get() {
 
 /// Fixed independent layer for Drop(hidden); Case(g=0, Default(f,0)).
 /// Its baseline and replay inspect actual default insertion, not the set
-/// of fields named by either syntactic branch.
+/// of fields named by either syntactic branch. The case's predicate reads
+/// `g` alone, which no operation writes, so the baseline takes `g` from the
+/// view and selects the branch the view shows.
 struct ConditionalDefaultWithResidue;
 
 impl ConditionalDefaultWithResidue {
@@ -12037,9 +12137,9 @@ impl ValueLayer for ConditionalDefaultWithResidue {
     fn canonical_semantics(&self) -> ValueLayerSemantics {
         ValueLayerSemantics {
             domain: "panproto-reference/conditional-default-with-residue",
-            version: 1,
-            canonical_payload: b"a:drop(hidden);if(g=0):default(f,0);baseline-pullback-replay"
-                .to_vec(),
+            version: 2,
+            canonical_payload:
+                b"a:drop(hidden);if(g=0):default(f,0);baseline-g-from-view-pullback-replay".to_vec(),
         }
     }
 
@@ -12067,21 +12167,22 @@ impl ValueLayer for ConditionalDefaultWithResidue {
         view: &RefNode,
         original_fields: Option<&BTreeMap<String, RefValue>>,
         _: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+    ) -> RefRestored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
+            return RefRestored::admitted(view.fields.clone(), view.value.clone());
         }
-        if view.fields.contains_key("hidden") {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "hidden".to_owned(),
-            });
-        }
-        let baseline = original_fields.unwrap_or(&view.fields);
-        let baseline_writes_f = Self::inserts_default(baseline);
+        let mut baseline = original_fields.unwrap_or(&view.fields).clone();
+        match view.fields.get("g") {
+            Some(g) => baseline.insert("g".to_owned(), g.clone()),
+            None => baseline.remove("g"),
+        };
+        let baseline_writes_f = Self::inserts_default(&baseline);
         let mut restored = view.fields.clone();
-        if let Some(hidden) = baseline.get("hidden") {
-            restored.insert("hidden".to_owned(), hidden.clone());
-        }
+        match baseline.get("hidden") {
+            Some(hidden) => restored.insert("hidden".to_owned(), hidden.clone()),
+            None => restored.remove("hidden"),
+        };
+        let mut refusals = Vec::new();
         if baseline_writes_f {
             restored.remove(BOUNDED_LENS_FIELD);
         }
@@ -12093,11 +12194,20 @@ impl ValueLayer for ConditionalDefaultWithResidue {
         };
         if (baseline_writes_f || replay_writes_f) && replay_f != view.fields.get(BOUNDED_LENS_FIELD)
         {
-            return Err(PutFieldRefusal::DerivedCellEdited {
+            refusals.push(PutFieldRefusal::DerivedCellEdited {
                 field: BOUNDED_LENS_FIELD.to_owned(),
             });
         }
-        Ok((restored, view.value.clone()))
+        if view.fields.contains_key("hidden") {
+            refusals.push(PutFieldRefusal::TransformNotInvertible {
+                field: "hidden".to_owned(),
+            });
+        }
+        RefRestored {
+            fields: restored,
+            value: view.value.clone(),
+            refusals,
+        }
     }
 }
 
@@ -12523,6 +12633,7 @@ fn assert_false_precondition_protolens_refusal() {
                 TheoryConstraint::Unconstrained,
             ),
             complement_constructor: ComplementConstructor::Empty,
+            composition: panproto_lens::Composition::Step,
         };
         let empty_schema = Schema::default();
         let expected_reasons = vec![
@@ -12613,7 +12724,17 @@ fn assert_overlong_protolens_expansion_refusal() {
             transform: TheoryTransform::Identity,
         },
         target: protolens_add_enrichment("l19-overlong-expansion", TheoryConstraint::Unconstrained),
-        complement_constructor: ComplementConstructor::Empty,
+        // The step nests the data of the edge it drops along the path it adds.
+        complement_constructor: ComplementConstructor::DroppedEdge {
+            src: "a".into(),
+            tgt: "b".into(),
+            edge_name: Some("ab".into()),
+            edge_kind: "source".into(),
+            through: (0..L19_OVERLONG_EXPANSION_INTERMEDIATES)
+                .map(|index| format!("m{index}").into())
+                .collect(),
+        },
+        composition: panproto_lens::Composition::Step,
     };
     let production_error = panproto_lens::graph_protolens::apply(
         &overlong,
@@ -12877,6 +12998,7 @@ fn assert_malformed_fan_protolens_application_refusal() {
         source: identity_endofunctor(),
         target: identity_endofunctor(),
         complement_constructor: ComplementConstructor::Empty,
+        composition: panproto_lens::Composition::Step,
     };
     let production_error = panproto_lens::graph_protolens::apply(
         &production,
@@ -13109,10 +13231,19 @@ fn parallel_edge_resolver_does_not_relabel_a_dropped_protolens_edge() {
     let reference_target = ref_schema(&lens.tgt_schema);
     let reference_migration = ref_migration(&lens.compiled);
     let endpoint = ("a".to_owned(), "a".to_owned());
+    // A step's resolver repeats the unique target edge between a pair of
+    // vertices it keeps, which L-lenses-19 quotients: a later step of a
+    // chain may contract a path onto an edge an earlier one added between
+    // them. The dropped parallel edge is severed instead, so no rule finds
+    // it an image.
     assert_eq!(
         reference_migration.resolver.get(&endpoint),
         Some(&retained),
-        "the fixture must exercise the endpoint-resolver fallback",
+        "the resolver repeats only the unique direct target edge",
+    );
+    assert!(
+        reference_migration.severed.contains(&dropped),
+        "the step severs the parallel edge it drops",
     );
     let reference_plan =
         panproto_reference::restrict::compile(&source, &reference_target, &reference_migration)
@@ -16945,12 +17076,12 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = fields.remove("new") {
                 fields.insert("old".to_owned(), value);
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -16987,12 +17118,12 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = int(&fields, "a") {
                 fields.insert("a".to_owned(), RefValue::Int(value - 1));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17031,13 +17162,13 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = int(&fields, "b") {
                 fields.remove("b");
                 fields.insert("a".to_owned(), RefValue::Int(value - 1));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17075,13 +17206,13 @@ mod transformed_tables {
             view: &RefNode,
             _: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if let Some(value) = int(&fields, "b") {
                 fields.remove("b");
                 fields.insert("a".to_owned(), RefValue::Int(value - 1));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17116,7 +17247,7 @@ mod transformed_tables {
             view: &RefNode,
             original: Option<&BTreeMap<String, RefValue>>,
             _: Option<&Option<RefPresence>>,
-        ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), PutFieldRefusal> {
+        ) -> RefRestored {
             let mut fields = view.fields.clone();
             if fields.contains_key("a") {
                 let kept = original
@@ -17125,7 +17256,7 @@ mod transformed_tables {
                     .cloned();
                 fields.insert("a".to_owned(), kept.unwrap_or(RefValue::Int(8)));
             }
-            Ok((fields, view.value.clone()))
+            RefRestored::admitted(fields, view.value.clone())
         }
     }
 
@@ -17189,6 +17320,32 @@ mod transformed_tables {
         assert_eq!(
             agreed_put(&pair, &one_row(&[("a", 1)]), &one_row(&[("a", 5)])).put,
             Ok(one_row(&[("a", 4)]))
+        );
+    }
+
+    /// An edit of one cell leaves the unchanged output of a row's rewrite at
+    /// its exact source, whatever its inverse would give.
+    #[test]
+    fn an_edit_beside_an_unchanged_output_keeps_its_exact_source() {
+        let mut compiled = CompiledMigration {
+            surviving_verts: ["t", "t.a", "t.b"].into_iter().map(Into::into).collect(),
+            surviving_edges: [column("a"), column("b")].into(),
+            ..CompiledMigration::default()
+        };
+        compiled.field_transforms.insert(
+            "t".into(),
+            vec![FieldTransform::ApplyExpr {
+                key: "a".to_owned(),
+                expr: Expr::Lit(Literal::Int(7)),
+                inverse: Some(Expr::Lit(Literal::Int(8))),
+                coercion_class: CoercionClass::Projection,
+            }],
+        );
+        let pair = pair(&["a", "b"], &["a", "b"], compiled, &ConstantSeven);
+        let source = one_row(&[("a", 3), ("b", 1)]);
+        assert_eq!(
+            agreed_put(&pair, &source, &one_row(&[("a", 7), ("b", 5)])).put,
+            Ok(one_row(&[("a", 3), ("b", 5)]))
         );
     }
 
@@ -17379,6 +17536,3873 @@ mod transformed_tables {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Elementary protolens kinds: instantiation, get, put and their refusals
+// against the reference's elementary kinds
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{
+    ELEMENTARY_SOURCE_BOUND, ELEMENTARY_VIEW_BOUND, elementary_protolens_alphabet,
+    elementary_protolens_count_certificate, elementary_protolens_schemas, elementary_view_schema,
+    graph_state_count_up_to, graph_states_up_to,
+};
+use panproto_reference::lens::{ElementaryProtolens, ElementaryRefusal};
+
+/// The production protolens of each entry of
+/// [`elementary_protolens_alphabet`], built with the constructors the lens
+/// DSL's steps compile to.
+fn production_elementary_alphabet() -> Vec<panproto_lens::Protolens> {
+    use std::sync::Arc;
+    let swap = |left: &str, right: &str| {
+        HashMap::from([
+            (Arc::<str>::from(left), Arc::<str>::from(right)),
+            (Arc::<str>::from(right), Arc::<str>::from(left)),
+        ])
+    };
+    let equation = panproto_gat::Equation {
+        name: Arc::from("eq"),
+        lhs: panproto_gat::Term::Var(Arc::from("v")),
+        rhs: panproto_gat::Term::Var(Arc::from("v")),
+    };
+    vec![
+        elementary::rename_sort("s", "u"),
+        elementary::rename_sort("s", "t"),
+        elementary::rename_op("p", "r"),
+        elementary::rename_op("p", "q"),
+        elementary::rename_edge_name("a", "b", "x", "z"),
+        elementary::rename_edge_name("a", "b", "x", "y"),
+        elementary::pullback(panproto_gat::TheoryMorphism::new(
+            "swap",
+            "domain",
+            "codomain",
+            swap("s", "t"),
+            swap("p", "q"),
+        )),
+        elementary::add_equation(equation),
+        elementary::drop_equation("eq"),
+        elementary::drop_sort("t"),
+        elementary::drop_sort("a"),
+        elementary::drop_op("p"),
+        elementary::drop_edge("a", "b", Some("x".into())),
+        elementary::add_sort("c", "t", Value::Null),
+        elementary::add_edge("a", "b", "w", "p"),
+        elementary::add_op("o", "a", "b", "o"),
+    ]
+}
+
+/// The observable result of applying an elementary protolens to a source:
+/// the typed category of a refusal before instantiation, or the target
+/// schema with the view and complement, or a refusal of get.
+#[derive(Debug, PartialEq, Eq)]
+enum ElementaryApplication {
+    Inapplicable,
+    IdentifiesEdges,
+    Applied(Box<(RefSchema, RefGraph, RefComplement)>),
+    Refused(String),
+}
+
+const IDENTIFIES_EDGES: &str = "renaming operations sends the edges";
+
+fn production_elementary_application(
+    protolens: &panproto_lens::Protolens,
+    schema: &RefSchema,
+    source: &RefGraph,
+) -> ElementaryApplication {
+    match panproto_lens::graph_protolens::apply(
+        protolens,
+        &prod_schema(schema),
+        &Protocol::default(),
+        &prod_graph(source),
+    ) {
+        Ok(applied) => ElementaryApplication::Applied(Box::new((
+            ref_schema(&applied.lens.tgt_schema),
+            ref_graph(&applied.view),
+            ref_complement(&applied.complement),
+        ))),
+        Err(LensError::ProtolensInapplicable { .. }) => ElementaryApplication::Inapplicable,
+        Err(LensError::ProtolensError(message)) if message.starts_with(IDENTIFIES_EDGES) => {
+            ElementaryApplication::IdentifiesEdges
+        }
+        Err(error) => ElementaryApplication::Refused(format!("{:?}", lens_reason(&error))),
+    }
+}
+
+fn reference_elementary_application(
+    kind: &ElementaryProtolens,
+    schema: &RefSchema,
+    source: &RefGraph,
+) -> ElementaryApplication {
+    if !kind.precondition().holds(schema) {
+        return ElementaryApplication::Inapplicable;
+    }
+    let protolens = match kind.at(schema) {
+        Ok(protolens) => protolens,
+        Err(ElementaryRefusal::IdentifiesEdges { .. }) => {
+            return ElementaryApplication::IdentifiesEdges;
+        }
+    };
+    match panproto_reference::lens::protolens_instance(&protolens, schema, source) {
+        Ok(application) => ElementaryApplication::Applied(Box::new((
+            application.lens.target().clone(),
+            application.view,
+            without_identity(&application.complement),
+        ))),
+        Err(RefProtolensError::FalsePrecondition { .. }) => ElementaryApplication::Inapplicable,
+        Err(RefProtolensError::Restrict(error)) => ElementaryApplication::Refused(format!(
+            "{:?}",
+            Reason::Restrict(ref_restrict_reason(&error))
+        )),
+        Err(RefProtolensError::Plan(error)) => ElementaryApplication::Refused(format!(
+            "{:?}",
+            Reason::Restrict(ref_restrict_reason(&RefRestrictError::Plan(error)))
+        )),
+    }
+}
+
+/// One elementary case: a kind, a schema and a source, with a view to put
+/// back or none for the application itself.
+#[derive(Clone, Copy, Debug)]
+struct ElementaryCase {
+    kind: usize,
+    schema: usize,
+    source: usize,
+    view: Option<usize>,
+}
+
+/// Per-thread state of the elementary certificate: the two alphabets, the
+/// carrier, and for each instantiated `(kind, schema)` its lens pair and put
+/// views.
+struct ElementaryContext {
+    production: Vec<panproto_lens::Protolens>,
+    reference: Vec<ElementaryProtolens>,
+    schemas: Vec<RefSchema>,
+    sources: Vec<Vec<RefGraph>>,
+    pairs: BTreeMap<(usize, usize), (Pair, Vec<RefGraph>)>,
+}
+
+impl ElementaryContext {
+    fn new() -> Self {
+        let production = production_elementary_alphabet();
+        let reference = elementary_protolens_alphabet();
+        let schemas = elementary_protolens_schemas();
+        let (nodes, edges) = ELEMENTARY_SOURCE_BOUND;
+        let sources = schemas
+            .iter()
+            .map(|schema| graph_states_up_to(schema, nodes, edges))
+            .collect();
+        let mut pairs = BTreeMap::new();
+        for (kind, reference_kind) in reference.iter().enumerate() {
+            for (index, schema) in schemas.iter().enumerate() {
+                if !reference_kind.precondition().holds(schema) {
+                    continue;
+                }
+                let Ok((target, migration)) = reference_kind.target_and_migration(schema) else {
+                    continue;
+                };
+                let lens = production[kind]
+                    .instantiate_checked(&prod_schema(schema), &Protocol::default())
+                    .unwrap_or_else(|error| {
+                        panic!("kind {kind} instantiates at schema {index} in production: {error}")
+                    });
+                let (view_nodes, view_edges) = ELEMENTARY_VIEW_BOUND;
+                let views = graph_states_up_to(
+                    &elementary_view_schema(schema, &target),
+                    view_nodes,
+                    view_edges,
+                );
+                let pair =
+                    Pair::with_production(schema.clone(), target, migration, &NoValueLayer, lens);
+                pairs.insert((kind, index), (pair, views));
+            }
+        }
+        Self {
+            production,
+            reference,
+            schemas,
+            sources,
+            pairs,
+        }
+    }
+
+    fn expand(&self, unit: &(usize, usize, usize)) -> Vec<ElementaryCase> {
+        let &(kind, schema, source) = unit;
+        let mut cases = vec![ElementaryCase {
+            kind,
+            schema,
+            source,
+            view: None,
+        }];
+        if let Some((_, views)) = self.pairs.get(&(kind, schema)) {
+            cases.extend((0..views.len()).map(|view| ElementaryCase {
+                kind,
+                schema,
+                source,
+                view: Some(view),
+            }));
+        }
+        cases
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ElementaryObservation {
+    Application(ElementaryApplication),
+    Put(Box<Option<PutOutcome>>),
+}
+
+fn production_elementary_case(
+    context: &ElementaryContext,
+    case: &ElementaryCase,
+) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.map_or_else(
+        || {
+            ElementaryObservation::Application(production_elementary_application(
+                &context.production[case.kind],
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            let (pair, views) = &context.pairs[&(case.kind, case.schema)];
+            ElementaryObservation::Put(Box::new(production_put(pair, source, &views[view])))
+        },
+    )
+}
+
+fn reference_elementary_case(
+    context: &ElementaryContext,
+    case: &ElementaryCase,
+) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.map_or_else(
+        || {
+            ElementaryObservation::Application(reference_elementary_application(
+                &context.reference[case.kind],
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            let (pair, views) = &context.pairs[&(case.kind, case.schema)];
+            ElementaryObservation::Put(Box::new(reference_put(pair, source, &views[view])))
+        },
+    )
+}
+
+#[test]
+fn elementary_protolens_kinds_agree_with_the_reference_exhaustively() {
+    let certificate = elementary_protolens_count_certificate();
+    assert_eq!(certificate.kinds, 16);
+    assert_eq!(certificate.schemas, 14);
+    assert_eq!(certificate.source_states, 678);
+    assert_eq!(certificate.get_cases, 10_848);
+    assert_eq!(certificate.inapplicable, 19);
+    assert_eq!(certificate.identifying, 2);
+    assert_eq!(certificate.instantiated, 203);
+    assert_eq!(certificate.put_cases, 388_847);
+
+    let context = ElementaryContext::new();
+    assert_eq!(context.production.len(), certificate.kinds);
+    assert_eq!(context.pairs.len(), certificate.instantiated);
+    let (nodes, edges) = ELEMENTARY_SOURCE_BOUND;
+    for (schema, sources) in context.schemas.iter().zip(&context.sources) {
+        assert_eq!(sources.len(), graph_state_count_up_to(schema, nodes, edges));
+    }
+    let units: Vec<(usize, usize, usize)> = (0..certificate.kinds)
+        .flat_map(|kind| {
+            context
+                .sources
+                .iter()
+                .enumerate()
+                .flat_map(move |(schema, sources)| {
+                    (0..sources.len()).map(move |source| (kind, schema, source))
+                })
+        })
+        .collect();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!(
+        "L-lenses-21 elementary protolens kinds: kinds={}, schemas={}, source_states={}, \
+         get_cases={}, inapplicable={}, identifying={}, instantiated={}, put_cases={}",
+        certificate.kinds,
+        certificate.schemas,
+        certificate.source_states,
+        certificate.get_cases,
+        certificate.inapplicable,
+        certificate.identifying,
+        certificate.instantiated,
+        certificate.put_cases
+    );
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        ElementaryContext::new,
+        ElementaryContext::expand,
+        production_elementary_case,
+        reference_elementary_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
+}
+
+/// A random graph over `schema` with at most four nodes and four edges,
+/// each edge a typed candidate between its nodes' anchors.
+fn random_elementary_graph(schema: &RefSchema, seed: u64) -> RefGraph {
+    let mut state = seed;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).unwrap() % bound.max(1)
+    };
+    let vertices: Vec<&String> = schema.vertices.keys().collect();
+    let mut graph = RefGraph::default();
+    for id in 0..u32::try_from(next(5)).unwrap() {
+        let node = RefNode::new(id, vertices[next(vertices.len())]);
+        let node = if next(2) == 1 {
+            node.with_value(BOUNDED_LENS_VALUE)
+        } else {
+            node
+        };
+        graph.nodes.insert(id, node);
+    }
+    let mut candidates = Vec::new();
+    for (src, src_node) in &graph.nodes {
+        for (tgt, tgt_node) in &graph.nodes {
+            for label in &schema.edges {
+                if label.src == src_node.anchor && label.tgt == tgt_node.anchor {
+                    candidates.push((*src, *tgt, label.clone()));
+                }
+            }
+        }
+    }
+    if !candidates.is_empty() {
+        for id in 0..u32::try_from(next(5)).unwrap() {
+            let (src, tgt, label) = candidates[next(candidates.len())].clone();
+            graph.edges.insert(
+                id,
+                RefGEdge {
+                    src,
+                    tgt,
+                    label,
+                    position: None,
+                },
+            );
+        }
+    }
+    graph
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+    #[test]
+    fn randomized_elementary_protolens_differential(
+        kind in 0..16_usize,
+        schema in 0..14_usize,
+        source_seed in any::<u64>(),
+        view_seed in any::<u64>(),
+    ) {
+        let production = production_elementary_alphabet();
+        let reference = elementary_protolens_alphabet();
+        let schemas = elementary_protolens_schemas();
+        let schema_ref = &schemas[schema];
+        let source = random_elementary_graph(schema_ref, source_seed);
+        let production_application =
+            production_elementary_application(&production[kind], schema_ref, &source);
+        let reference_application =
+            reference_elementary_application(&reference[kind], schema_ref, &source);
+        prop_assert_eq!(&production_application, &reference_application);
+        if let ElementaryApplication::Applied(applied) = reference_application {
+            let (target, view, _) = *applied;
+            let (_, migration) = reference[kind]
+                .target_and_migration(schema_ref)
+                .expect("an applied kind has a target");
+            let lens = production[kind]
+                .instantiate_checked(&prod_schema(schema_ref), &Protocol::default())
+                .expect("an applied kind instantiates");
+            let edited =
+                random_elementary_graph(&elementary_view_schema(schema_ref, &target), view_seed);
+            let pair =
+                Pair::with_production(schema_ref.clone(), target, migration, &NoValueLayer, lens);
+            for put_view in [&view, &edited] {
+                prop_assert_eq!(
+                    production_put(&pair, &source, put_view),
+                    reference_put(&pair, &source, put_view)
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fused chains, scoped protolenses and sequential composites against the
+// reference's protolens terms
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{
+    COMPOSITE_SOURCE_BOUND, FUSED_SOURCE_BOUND, composite_protolens_count_certificate,
+    composite_protolens_pairs, fused_protolens_alphabet, fused_protolens_count_certificate,
+    fused_protolens_layer, fused_protolens_schemas, put_views_of,
+};
+use panproto_reference::lens::{
+    CompositeInstantiationError, CompositeLens, CompositePutError, ProtolensTerm, TermRefusal,
+};
+
+/// The production chain of each entry of [`fused_protolens_alphabet`], built
+/// with the combinators the lens DSL's steps compile to.
+fn production_fused_alphabet() -> Vec<panproto_lens::ProtolensChain> {
+    use panproto_lens::ProtolensChain;
+    use panproto_lens::protolens::combinators;
+    let hoist = combinators::hoist_field("p", "i", "c");
+    let fused_hoist = hoist.fuse().expect("the hoist chain fuses");
+    let scoped = |focus: &str, inner: panproto_lens::Protolens| {
+        ProtolensChain::new(vec![combinators::map_items(focus, inner)])
+    };
+    vec![
+        combinators::add_field("p", "f", "integer", Value::Int(0)),
+        hoist,
+        combinators::nest_field("p", "c", "m", "object", "prop", Some("c".into()), "m", "c"),
+        scoped("i", elementary::drop_sort("c")),
+        scoped("i", elementary::rename_sort("string", "text")),
+        scoped("i", elementary::rename_edge_name("i", "c", "c", "d")),
+        scoped("i", elementary::drop_edge("i", "c", Some("c".into()))),
+        scoped("i", elementary::add_sort("z", "string", Value::Null)),
+        scoped("p", fused_hoist),
+        scoped("c", elementary::drop_sort("c")),
+    ]
+}
+
+/// The production chain of each pair of [`composite_protolens_pairs`]: the
+/// two elementary protolenses as one chain.
+fn production_pair_chains() -> Vec<panproto_lens::ProtolensChain> {
+    let alphabet = production_elementary_alphabet();
+    composite_protolens_pairs()
+        .into_iter()
+        .map(|(first, second)| {
+            panproto_lens::ProtolensChain::new(vec![
+                alphabet[first].clone(),
+                alphabet[second].clone(),
+            ])
+        })
+        .collect()
+}
+
+/// The reference term of each pair of [`composite_protolens_pairs`], fused.
+fn reference_pair_terms() -> Vec<ProtolensTerm> {
+    let alphabet = elementary_protolens_alphabet();
+    composite_protolens_pairs()
+        .into_iter()
+        .map(|(first, second)| {
+            ProtolensTerm::Fused(vec![
+                ProtolensTerm::Elementary(alphabet[first].clone()),
+                ProtolensTerm::Elementary(alphabet[second].clone()),
+            ])
+        })
+        .collect()
+}
+
+/// The category of a production refusal before instantiation: a
+/// relabelling that identifies two edges, or any other failed precondition.
+fn production_instantiation_refusal(reasons: &str) -> ElementaryApplication {
+    if reasons.contains(IDENTIFIES_EDGES) {
+        ElementaryApplication::IdentifiesEdges
+    } else {
+        ElementaryApplication::Inapplicable
+    }
+}
+
+fn production_term_application(
+    chain: &panproto_lens::ProtolensChain,
+    schema: &RefSchema,
+    source: &RefGraph,
+) -> ElementaryApplication {
+    match panproto_lens::graph_protolens::apply_chain(
+        chain,
+        &prod_schema(schema),
+        &Protocol::default(),
+        &prod_graph(source),
+    ) {
+        Ok(applied) => ElementaryApplication::Applied(Box::new((
+            ref_schema(&applied.lens.tgt_schema),
+            ref_graph(&applied.view),
+            ref_complement(&applied.complement),
+        ))),
+        Err(LensError::ProtolensInapplicable { reasons }) => {
+            production_instantiation_refusal(&reasons.join("; "))
+        }
+        Err(error) => ElementaryApplication::Refused(format!("{:?}", lens_reason(&error))),
+    }
+}
+
+/// The reference's application of a term: its refusal category, or the
+/// target, view and complement of get through the graph lens of its
+/// protolens with the term's value layer.
+fn reference_term_application(
+    term: &ProtolensTerm,
+    layer: &'static dyn ValueLayer,
+    schema: &RefSchema,
+    source: &RefGraph,
+) -> ElementaryApplication {
+    let protolens = match term.at(schema) {
+        Ok(protolens) => protolens,
+        Err(TermRefusal::Inapplicable) => return ElementaryApplication::Inapplicable,
+        Err(TermRefusal::Elementary(_)) => return ElementaryApplication::IdentifiesEdges,
+    };
+    let plan = match panproto_reference::restrict::compile(
+        schema,
+        &protolens.target,
+        &protolens.migration,
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return ElementaryApplication::Refused(format!(
+                "{:?}",
+                Reason::Restrict(ref_restrict_reason(&RefRestrictError::Plan(error)))
+            ));
+        }
+    };
+    let lens = RefGraphLens::new(
+        schema,
+        &protolens.target,
+        &protolens.migration,
+        &plan,
+        &BTreeMap::new(),
+        layer,
+    )
+    .expect("a plan binds the schemas it was compiled for");
+    match lens.get(source) {
+        Ok((view, complement)) => ElementaryApplication::Applied(Box::new((
+            protolens.target.clone(),
+            view,
+            without_identity(&complement),
+        ))),
+        Err(error) => ElementaryApplication::Refused(format!(
+            "{:?}",
+            Reason::Restrict(ref_restrict_reason(&error))
+        )),
+    }
+}
+
+/// One term case: a term, a schema and a source, with a view to put back or
+/// none for the application itself.
+#[derive(Clone, Debug)]
+struct TermCase {
+    kind: usize,
+    schema: usize,
+    source: usize,
+    view: Option<RefGraph>,
+}
+
+/// Per-thread state of a term certificate: the two alphabets, the carrier,
+/// and for each instantiated `(kind, schema)` its lens pair.
+struct TermContext {
+    production: Vec<panproto_lens::ProtolensChain>,
+    reference: Vec<ProtolensTerm>,
+    schemas: Vec<RefSchema>,
+    sources: Vec<Vec<RefGraph>>,
+    pairs: BTreeMap<(usize, usize), Pair>,
+}
+
+impl TermContext {
+    fn new(
+        production: Vec<panproto_lens::ProtolensChain>,
+        reference: Vec<ProtolensTerm>,
+        schemas: Vec<RefSchema>,
+        (nodes, edges): (usize, usize),
+    ) -> Self {
+        let sources = schemas
+            .iter()
+            .map(|schema| graph_states_up_to(schema, nodes, edges))
+            .collect();
+        let mut pairs = BTreeMap::new();
+        for (kind, term) in reference.iter().enumerate() {
+            for (index, schema) in schemas.iter().enumerate() {
+                let Ok(protolens) = term.at(schema) else {
+                    continue;
+                };
+                let Ok(lens) =
+                    production[kind].instantiate(&prod_schema(schema), &Protocol::default())
+                else {
+                    continue;
+                };
+                let pair = Pair::with_production(
+                    schema.clone(),
+                    protolens.target,
+                    protolens.migration,
+                    fused_protolens_layer(term),
+                    lens,
+                );
+                pairs.insert((kind, index), pair);
+            }
+        }
+        Self {
+            production,
+            reference,
+            schemas,
+            sources,
+            pairs,
+        }
+    }
+
+    fn fused() -> Self {
+        Self::new(
+            production_fused_alphabet(),
+            fused_protolens_alphabet(),
+            fused_protolens_schemas(),
+            FUSED_SOURCE_BOUND,
+        )
+    }
+
+    fn fused_pairs() -> Self {
+        Self::new(
+            production_pair_chains(),
+            reference_pair_terms(),
+            elementary_protolens_schemas(),
+            COMPOSITE_SOURCE_BOUND,
+        )
+    }
+
+    /// The units of the carrier: every `(kind, schema, source)`.
+    fn units(&self) -> Vec<(usize, usize, usize)> {
+        (0..self.reference.len())
+            .flat_map(|kind| {
+                self.sources
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(schema, sources)| {
+                        (0..sources.len()).map(move |source| (kind, schema, source))
+                    })
+            })
+            .collect()
+    }
+
+    /// The application case, then a put case for the reference view and
+    /// each of its one-step edits.
+    fn expand(&self, unit: &(usize, usize, usize)) -> Vec<TermCase> {
+        let &(kind, schema, source) = unit;
+        let mut cases = vec![TermCase {
+            kind,
+            schema,
+            source,
+            view: None,
+        }];
+        let term = &self.reference[kind];
+        if let ElementaryApplication::Applied(applied) = reference_term_application(
+            term,
+            fused_protolens_layer(term),
+            &self.schemas[schema],
+            &self.sources[schema][source],
+        ) {
+            let (target, view, complement) = *applied;
+            cases.extend(
+                put_views_of(&view, &target, &complement)
+                    .into_iter()
+                    .map(|view| TermCase {
+                        kind,
+                        schema,
+                        source,
+                        view: Some(view),
+                    }),
+            );
+        }
+        cases
+    }
+}
+
+fn production_term_case(context: &TermContext, case: &TermCase) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.as_ref().map_or_else(
+        || {
+            ElementaryObservation::Application(production_term_application(
+                &context.production[case.kind],
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            ElementaryObservation::Put(Box::new(
+                context
+                    .pairs
+                    .get(&(case.kind, case.schema))
+                    .and_then(|pair| production_put(pair, source, view)),
+            ))
+        },
+    )
+}
+
+fn reference_term_case(context: &TermContext, case: &TermCase) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.as_ref().map_or_else(
+        || {
+            let term = &context.reference[case.kind];
+            ElementaryObservation::Application(reference_term_application(
+                term,
+                fused_protolens_layer(term),
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            ElementaryObservation::Put(Box::new(
+                context
+                    .pairs
+                    .get(&(case.kind, case.schema))
+                    .and_then(|pair| reference_put(pair, source, view)),
+            ))
+        },
+    )
+}
+
+#[test]
+fn fused_and_scoped_protolenses_agree_with_the_reference_exhaustively() {
+    check_fused_and_scoped_protolenses(LawShard::from_environment());
+}
+
+/// The quarter of the fused and scoped carrier at residue `0`, which the
+/// ordinary CI profile runs; the full carrier runs, sharded, in the
+/// `exhaustive-reference` job.
+#[test]
+fn fused_and_scoped_protolenses_agree_with_the_reference_on_one_quarter_of_the_carrier() {
+    check_fused_and_scoped_protolenses(Some(LawShard { index: 0, count: 4 }));
+}
+
+/// The L-lenses-22 and L-lenses-23 fused carrier differential, over the
+/// get cases of `shard` (every case when there is none).
+fn check_fused_and_scoped_protolenses(shard: Option<LawShard>) {
+    let certificate = fused_protolens_count_certificate();
+    assert_eq!(certificate.kinds, 10);
+    assert_eq!(certificate.schemas, 8);
+    assert_eq!(certificate.source_states, 7448);
+    assert_eq!(certificate.get_cases, 74_480);
+    assert_eq!(certificate.inapplicable, 0);
+    assert_eq!(certificate.identifying, 0);
+    assert_eq!(certificate.instantiated, 80);
+    assert_eq!(certificate.get_refusals, 192);
+    assert_eq!(certificate.put_cases, 1_534_344);
+
+    let context = TermContext::fused();
+    assert_eq!(context.production.len(), certificate.kinds);
+    let (nodes, edges) = FUSED_SOURCE_BOUND;
+    for (schema, sources) in context.schemas.iter().zip(&context.sources) {
+        assert_eq!(sources.len(), graph_state_count_up_to(schema, nodes, edges));
+    }
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let units = sharded_units(shard, units);
+    let bound =
+        format!("L-lenses-22 and L-lenses-23 fused and scoped protolenses: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        TermContext::fused,
+        TermContext::expand,
+        production_term_case,
+        reference_term_case,
+        |production, reference| production == reference,
+    ));
+    assert_sharded_count(
+        shard,
+        compared,
+        certificate.get_cases + certificate.put_cases,
+    );
+}
+
+/// The units of `shard` in enumeration order, or every unit when there is
+/// none: the units whose position is the shard's residue.
+fn sharded_units<U>(shard: Option<LawShard>, units: Vec<U>) -> Vec<U> {
+    let total = units.len();
+    let selected: Vec<U> = units
+        .into_iter()
+        .enumerate()
+        .filter(|(position, _)| shard.is_none_or(|shard| shard.contains(*position)))
+        .map(|(_, unit)| unit)
+        .collect();
+    if let Some(shard) = shard {
+        assert_eq!(selected.len(), shard.share(total));
+    }
+    selected
+}
+
+/// The full carrier compares `total` cases; a shard compares some of them.
+fn assert_sharded_count(shard: Option<LawShard>, compared: u64, total: usize) {
+    let total = u64::try_from(total).unwrap();
+    if shard.is_some() {
+        assert!(compared > 0 && compared <= total);
+    } else {
+        assert_eq!(compared, total);
+    }
+}
+
+/// The observable result of a sequential composite: the category of a
+/// refusal before instantiation, or the target, the view and, when the
+/// production path keeps one complement per part, the complements, or a
+/// refusal of get.
+#[derive(Debug, PartialEq, Eq)]
+enum CompositeApplication {
+    Inapplicable,
+    IdentifiesEdges,
+    Applied(Box<(RefSchema, RefGraph, Option<Vec<RefComplement>>)>),
+    Refused(String),
+}
+
+/// The production composite of elementary protolenses at a schema, as the
+/// lens DSL instantiates compiled stages: each chain at the running schema,
+/// the lenses joined into a path.
+fn production_composite(
+    parts: &[&panproto_lens::Protolens],
+    schema: &RefSchema,
+) -> Result<panproto_lens::LensPath, CompositeApplication> {
+    let protocol = Protocol::default();
+    let refuse = |error: LensError| match error {
+        LensError::ProtolensError(message) => production_composite_refusal(&message),
+        other => CompositeApplication::Refused(format!("{:?}", lens_reason(&other))),
+    };
+    let mut path: Option<panproto_lens::LensPath> = None;
+    let source = prod_schema(schema);
+    for part in parts {
+        let running = path
+            .as_ref()
+            .map_or(&source, panproto_lens::LensPath::tgt_schema);
+        let lens = panproto_lens::ProtolensChain::new(vec![(*part).clone()])
+            .instantiate(running, &protocol)
+            .map_err(refuse)?;
+        let stage = panproto_lens::LensPath::single(lens);
+        path = Some(match path {
+            Some(path) => path.then(&stage).map_err(refuse)?,
+            None => stage,
+        });
+    }
+    Ok(path.unwrap_or_else(|| panproto_lens::LensPath::identity(&source)))
+}
+
+fn production_composite_refusal(message: &str) -> CompositeApplication {
+    match production_instantiation_refusal(message) {
+        ElementaryApplication::IdentifiesEdges => CompositeApplication::IdentifiesEdges,
+        _ => CompositeApplication::Inapplicable,
+    }
+}
+
+/// The inner refusal of a located path error.
+fn path_reason(error: &LensError) -> Reason {
+    match error {
+        LensError::AtStage { error, .. } => lens_reason(error),
+        other => lens_reason(other),
+    }
+}
+
+fn production_composite_application(
+    path: &Result<panproto_lens::LensPath, CompositeApplication>,
+    source: &RefGraph,
+) -> CompositeApplication {
+    let path = match path {
+        Ok(path) => path,
+        Err(CompositeApplication::Inapplicable) => return CompositeApplication::Inapplicable,
+        Err(CompositeApplication::IdentifiesEdges) => {
+            return CompositeApplication::IdentifiesEdges;
+        }
+        Err(other) => return CompositeApplication::Refused(format!("{other:?}")),
+    };
+    match path.get_graph(&prod_graph(source)) {
+        Ok((view, complement)) => {
+            let complements: Vec<RefComplement> = complement
+                .entries()
+                .iter()
+                .flat_map(|entry| entry.complement.complements())
+                .map(ref_complement)
+                .collect();
+            CompositeApplication::Applied(Box::new((
+                ref_schema(path.tgt_schema()),
+                ref_graph(&view),
+                (complements.len() == path.stages().len()).then_some(complements),
+            )))
+        }
+        Err(error) => CompositeApplication::Refused(format!("{:?}", path_reason(&error))),
+    }
+}
+
+fn reference_composite_application(
+    composite: &Result<CompositeLens, CompositeApplication>,
+    source: &RefGraph,
+) -> CompositeApplication {
+    let composite = match composite {
+        Ok(composite) => composite,
+        Err(CompositeApplication::Inapplicable) => return CompositeApplication::Inapplicable,
+        Err(CompositeApplication::IdentifiesEdges) => {
+            return CompositeApplication::IdentifiesEdges;
+        }
+        Err(other) => return CompositeApplication::Refused(format!("{other:?}")),
+    };
+    match composite.get(source) {
+        Ok((view, complements)) => CompositeApplication::Applied(Box::new((
+            composite.target().cloned().unwrap_or_default(),
+            view,
+            Some(complements.iter().map(without_identity).collect()),
+        ))),
+        Err(refusal) => CompositeApplication::Refused(format!(
+            "{:?}",
+            Reason::Restrict(ref_restrict_reason(&refusal.error))
+        )),
+    }
+}
+
+fn reference_composite(
+    parts: &[&ElementaryProtolens],
+    schema: &RefSchema,
+) -> Result<CompositeLens, CompositeApplication> {
+    let parts: Vec<ProtolensTerm> = parts
+        .iter()
+        .map(|kind| ProtolensTerm::Elementary((*kind).clone()))
+        .collect();
+    CompositeLens::instantiate(&parts, schema).map_err(|refusal| match refusal.error {
+        CompositeInstantiationError::Term(TermRefusal::Inapplicable) => {
+            CompositeApplication::Inapplicable
+        }
+        CompositeInstantiationError::Term(TermRefusal::Elementary(_)) => {
+            CompositeApplication::IdentifiesEdges
+        }
+        CompositeInstantiationError::Plan(error) => CompositeApplication::Refused(format!(
+            "{:?}",
+            Reason::Restrict(ref_restrict_reason(&RefRestrictError::Plan(error)))
+        )),
+    })
+}
+
+fn production_composite_put(
+    path: &panproto_lens::LensPath,
+    source: &RefGraph,
+    edited: &RefGraph,
+) -> Option<PutOutcome> {
+    let (_, complement) = path.get_graph(&prod_graph(source)).ok()?;
+    let view = prod_graph(edited);
+    Some(PutOutcome {
+        put: path
+            .put_graph(&view, &complement)
+            .map(|restored| ref_graph(&restored))
+            .map_err(|error| path_reason(&error)),
+        domain: path
+            .check_graph_put_domain(&view, &complement)
+            .map_err(|(_, errors)| errors.iter().map(put_domain_reason).collect()),
+    })
+}
+
+fn reference_composite_put(
+    composite: &CompositeLens,
+    source: &RefGraph,
+    edited: &RefGraph,
+) -> Option<PutOutcome> {
+    let (_, complements) = composite.get(source).ok()?;
+    Some(PutOutcome {
+        put: composite
+            .put(edited, &complements)
+            .map_err(|refusal| match refusal.error {
+                CompositePutError::Lens(error) => ref_lens_reason(&error),
+                other => Reason::Identity(format!("{other:?}")),
+            }),
+        domain: composite
+            .check_put_domain(edited, &complements)
+            .map_err(|refusal| refusal.error.iter().map(ref_put_domain_reason).collect()),
+    })
+}
+
+/// Per-thread state of the sequential composite certificate: each pair at
+/// each schema instantiated on both sides.
+struct CompositeContext {
+    schemas: Vec<RefSchema>,
+    sources: Vec<Vec<RefGraph>>,
+    production: Vec<Vec<Result<panproto_lens::LensPath, CompositeApplication>>>,
+    reference: Vec<Vec<Result<CompositeLens, CompositeApplication>>>,
+}
+
+impl CompositeContext {
+    fn new() -> Self {
+        let production_alphabet = production_elementary_alphabet();
+        let reference_alphabet = elementary_protolens_alphabet();
+        let schemas = elementary_protolens_schemas();
+        let (nodes, edges) = COMPOSITE_SOURCE_BOUND;
+        let sources = schemas
+            .iter()
+            .map(|schema| graph_states_up_to(schema, nodes, edges))
+            .collect();
+        let pairs = composite_protolens_pairs();
+        let production = pairs
+            .iter()
+            .map(|&(first, second)| {
+                schemas
+                    .iter()
+                    .map(|schema| {
+                        production_composite(
+                            &[&production_alphabet[first], &production_alphabet[second]],
+                            schema,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let reference = pairs
+            .iter()
+            .map(|&(first, second)| {
+                schemas
+                    .iter()
+                    .map(|schema| {
+                        reference_composite(
+                            &[&reference_alphabet[first], &reference_alphabet[second]],
+                            schema,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            schemas,
+            sources,
+            production,
+            reference,
+        }
+    }
+
+    fn units(&self) -> Vec<(usize, usize, usize)> {
+        (0..self.reference.len())
+            .flat_map(|pair| {
+                self.sources
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(schema, sources)| {
+                        (0..sources.len()).map(move |source| (pair, schema, source))
+                    })
+            })
+            .collect()
+    }
+
+    /// The application case, then a put case for the reference view and
+    /// each of its one-step edits over the second part's target against
+    /// its complement.
+    fn expand(&self, unit: &(usize, usize, usize)) -> Vec<TermCase> {
+        let &(kind, schema, source) = unit;
+        let mut cases = vec![TermCase {
+            kind,
+            schema,
+            source,
+            view: None,
+        }];
+        if let Ok(composite) = &self.reference[kind][schema]
+            && let Ok((view, complements)) = composite.get(&self.sources[schema][source])
+            && let Some(target) = composite.target()
+        {
+            cases.extend(
+                put_views_of(&view, target, &complements[complements.len() - 1])
+                    .into_iter()
+                    .map(|view| TermCase {
+                        kind,
+                        schema,
+                        source,
+                        view: Some(view),
+                    }),
+            );
+        }
+        cases
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CompositeObservation {
+    Application(CompositeApplication),
+    Put(Box<Option<PutOutcome>>),
+}
+
+fn production_composite_case(context: &CompositeContext, case: &TermCase) -> CompositeObservation {
+    let source = &context.sources[case.schema][case.source];
+    let path = &context.production[case.kind][case.schema];
+    case.view.as_ref().map_or_else(
+        || CompositeObservation::Application(production_composite_application(path, source)),
+        |view| {
+            CompositeObservation::Put(Box::new(
+                path.as_ref()
+                    .ok()
+                    .and_then(|path| production_composite_put(path, source, view)),
+            ))
+        },
+    )
+}
+
+fn reference_composite_case(context: &CompositeContext, case: &TermCase) -> CompositeObservation {
+    let source = &context.sources[case.schema][case.source];
+    let composite = &context.reference[case.kind][case.schema];
+    case.view.as_ref().map_or_else(
+        || CompositeObservation::Application(reference_composite_application(composite, source)),
+        |view| {
+            CompositeObservation::Put(Box::new(
+                composite
+                    .as_ref()
+                    .ok()
+                    .and_then(|composite| reference_composite_put(composite, source, view)),
+            ))
+        },
+    )
+}
+
+/// Production and reference composite observations agree: equal, except
+/// that a production path that fused the two parts into one group keeps one
+/// complement for both, which is then compared through put alone.
+fn composite_observations_agree(
+    production: &CompositeObservation,
+    reference: &CompositeObservation,
+) -> bool {
+    match (production, reference) {
+        (
+            CompositeObservation::Application(CompositeApplication::Applied(production)),
+            CompositeObservation::Application(CompositeApplication::Applied(reference)),
+        ) => {
+            let (production_target, production_view, production_complements) = &**production;
+            let (reference_target, reference_view, reference_complements) = &**reference;
+            production_target == reference_target
+                && production_view == reference_view
+                && production_complements
+                    .as_ref()
+                    .is_none_or(|complements| Some(complements) == reference_complements.as_ref())
+        }
+        _ => production == reference,
+    }
+}
+
+#[test]
+fn sequential_composites_of_elementary_protolenses_agree_with_the_reference_exhaustively() {
+    check_sequential_composites(LawShard::from_environment());
+}
+
+/// The eighth of the sequential composite carrier at residue `0`, which
+/// the ordinary CI profile runs; the full carrier runs, sharded, in the
+/// `exhaustive-reference` job.
+#[test]
+fn sequential_composites_of_elementary_protolenses_agree_with_the_reference_on_one_eighth_of_the_carrier()
+ {
+    check_sequential_composites(Some(LawShard { index: 0, count: 8 }));
+}
+
+/// The L-lenses-24 sequential composite differential, over the get cases of
+/// `shard` (every case when there is none).
+fn check_sequential_composites(shard: Option<LawShard>) {
+    let certificate = composite_protolens_count_certificate().sequential;
+    assert_eq!(certificate.kinds, 256);
+    assert_eq!(certificate.schemas, 14);
+    assert_eq!(certificate.source_states, 438);
+    assert_eq!(certificate.get_cases, 112_128);
+    assert_eq!(certificate.inapplicable, 777);
+    assert_eq!(certificate.identifying, 54);
+    assert_eq!(certificate.instantiated, 2753);
+    assert_eq!(certificate.get_refusals, 0);
+    assert_eq!(certificate.put_cases, 953_227);
+
+    let context = CompositeContext::new();
+    let (nodes, edges) = COMPOSITE_SOURCE_BOUND;
+    for (schema, sources) in context.schemas.iter().zip(&context.sources) {
+        assert_eq!(sources.len(), graph_state_count_up_to(schema, nodes, edges));
+    }
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let units = sharded_units(shard, units);
+    let bound = format!("L-lenses-24 sequential composites: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        CompositeContext::new,
+        CompositeContext::expand,
+        production_composite_case,
+        reference_composite_case,
+        composite_observations_agree,
+    ));
+    assert_sharded_count(
+        shard,
+        compared,
+        certificate.get_cases + certificate.put_cases,
+    );
+}
+
+#[test]
+fn fused_two_step_chains_of_elementary_protolenses_agree_with_the_reference_exhaustively() {
+    let certificate = composite_protolens_count_certificate().fused;
+    assert_eq!(certificate.kinds, 256);
+    assert_eq!(certificate.schemas, 14);
+    assert_eq!(certificate.source_states, 438);
+    assert_eq!(certificate.get_cases, 112_128);
+    assert_eq!(certificate.inapplicable, 777);
+    assert_eq!(certificate.identifying, 54);
+    assert_eq!(certificate.instantiated, 2753);
+    assert_eq!(certificate.get_refusals, 0);
+    assert_eq!(certificate.put_cases, 961_969);
+
+    let context = TermContext::fused_pairs();
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!("L-lenses-22 fused two-step chains: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        TermContext::fused_pairs,
+        TermContext::expand,
+        production_term_case,
+        reference_term_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
+}
+
+/// One case of the fused and scoped protolens property differential.
+fn fused_and_scoped_case(
+    kind: usize,
+    schema: usize,
+    source_seed: u64,
+    view_seed: u64,
+) -> Result<(), proptest::test_runner::TestCaseError> {
+    let production = production_fused_alphabet();
+    let reference = fused_protolens_alphabet();
+    let schemas = fused_protolens_schemas();
+    let schema_ref = &schemas[schema];
+    let term = &reference[kind];
+    let layer = fused_protolens_layer(term);
+    let source = random_elementary_graph(schema_ref, source_seed);
+    let production_application =
+        production_term_application(&production[kind], schema_ref, &source);
+    let reference_application = reference_term_application(term, layer, schema_ref, &source);
+    prop_assert_eq!(&production_application, &reference_application);
+    if let ElementaryApplication::Applied(applied) = reference_application {
+        let (target, view, _) = *applied;
+        let protolens = term
+            .at(schema_ref)
+            .expect("an applied term has a protolens");
+        let lens = production[kind]
+            .instantiate(&prod_schema(schema_ref), &Protocol::default())
+            .expect("an applied chain instantiates");
+        let edited =
+            random_elementary_graph(&elementary_view_schema(schema_ref, &target), view_seed);
+        let pair = Pair::with_production(
+            schema_ref.clone(),
+            protolens.target,
+            protolens.migration,
+            layer,
+            lens,
+        );
+        for put_view in [&view, &edited] {
+            prop_assert_eq!(
+                production_put(&pair, &source, put_view),
+                reference_put(&pair, &source, put_view)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One case of the sequential composite property differential.
+fn sequential_composite_case(
+    steps: &[usize],
+    schema: usize,
+    source_seed: u64,
+    view_seed: u64,
+) -> Result<(), proptest::test_runner::TestCaseError> {
+    let production_alphabet = production_elementary_alphabet();
+    let reference_alphabet = elementary_protolens_alphabet();
+    let schemas = elementary_protolens_schemas();
+    let schema_ref = &schemas[schema];
+    let production_parts: Vec<&panproto_lens::Protolens> = steps
+        .iter()
+        .map(|step| &production_alphabet[*step])
+        .collect();
+    let reference_parts: Vec<&ElementaryProtolens> = steps
+        .iter()
+        .map(|step| &reference_alphabet[*step])
+        .collect();
+    let path = production_composite(&production_parts, schema_ref);
+    let composite = reference_composite(&reference_parts, schema_ref);
+    let source = random_elementary_graph(schema_ref, source_seed);
+    let production_application = production_composite_application(&path, &source);
+    let reference_application = reference_composite_application(&composite, &source);
+    prop_assert!(
+        composite_observations_agree(
+            &CompositeObservation::Application(production_application),
+            &CompositeObservation::Application(reference_application),
+        ),
+        "the composite applications differ"
+    );
+    if let (Ok(path), Ok(composite)) = (&path, &composite)
+        && let Ok((view, _)) = composite.get(&source)
+    {
+        let target = composite.target().expect("a composite has a target");
+        let edited =
+            random_elementary_graph(&elementary_view_schema(schema_ref, target), view_seed);
+        for put_view in [&view, &edited] {
+            prop_assert_eq!(
+                production_composite_put(path, &source, put_view),
+                reference_composite_put(composite, &source, put_view)
+            );
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+    #[test]
+    fn randomized_fused_and_scoped_protolens_differential(
+        kind in 0..10_usize,
+        schema in 0..8_usize,
+        source_seed in any::<u64>(),
+        view_seed in any::<u64>(),
+    ) {
+        fused_and_scoped_case(kind, schema, source_seed, view_seed)?;
+    }
+
+    #[test]
+    fn randomized_sequential_composite_differential(
+        steps in proptest::collection::vec(0..16_usize, 1..=5),
+        schema in 0..14_usize,
+        source_seed in any::<u64>(),
+        view_seed in any::<u64>(),
+    ) {
+        sequential_composite_case(&steps, schema, source_seed, view_seed)?;
+    }
+}
+
+/// The two property cases that found a view edge mapped back between
+/// restored anchors and a synthesized edge left unchecked, kept as fixed
+/// cases.
+#[test]
+fn the_fused_and_sequential_property_cases_found_on_ci_agree_with_the_reference() {
+    fused_and_scoped_case(8, 3, 13_441_363_339_738_864_164, 15_836_754_594_278_096_309)
+        .unwrap_or_else(|error| panic!("{error}"));
+    sequential_composite_case(&[4, 15, 4], 4, 0, 5_140_339_549_472_419_083)
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+// ---------------------------------------------------------------------------
+// Sort coercions against the reference's coercion value layer
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{
+    COERCION_SOURCE_BOUND, coercion_alphabet, coercion_count_certificate, coercion_schemas,
+};
+
+/// The production protolens of each entry of [`coercion_alphabet`]: the
+/// same maps as expressions over the coerced value `v`.
+fn production_coercion_alphabet() -> Vec<panproto_lens::Protolens> {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::{CoercionClass, ValueKind};
+    let v = || Expr::Var(std::sync::Arc::from("v"));
+    let successor = || Expr::Builtin(BuiltinOp::Add, vec![v(), Expr::Lit(Literal::Int(1))]);
+    let coerce = |forward, inverse, kind, class| {
+        elementary::sort_coerce("integer", kind, forward, inverse, class)
+    };
+    vec![
+        coerce(
+            Expr::Builtin(BuiltinOp::IntToStr, vec![v()]),
+            Some(Expr::Builtin(BuiltinOp::StrToInt, vec![v()])),
+            ValueKind::Str,
+            CoercionClass::Iso,
+        ),
+        coerce(
+            successor(),
+            Some(Expr::Builtin(
+                BuiltinOp::Sub,
+                vec![v(), Expr::Lit(Literal::Int(1))],
+            )),
+            ValueKind::Int,
+            CoercionClass::Retraction,
+        ),
+        coerce(successor(), None, ValueKind::Int, CoercionClass::Projection),
+        coerce(successor(), None, ValueKind::Int, CoercionClass::Opaque),
+    ]
+}
+
+/// Per-thread state of the sort coercion certificate.
+struct CoercionContext {
+    production: Vec<panproto_lens::Protolens>,
+    layers: Vec<&'static panproto_reference::lens::SortCoercion>,
+    schemas: Vec<RefSchema>,
+    sources: Vec<Vec<RefGraph>>,
+    pairs: BTreeMap<(usize, usize), Pair>,
+}
+
+impl CoercionContext {
+    fn new() -> Self {
+        let production = production_coercion_alphabet();
+        let layers: Vec<&'static panproto_reference::lens::SortCoercion> = coercion_alphabet()
+            .into_iter()
+            .map(|layer| &*Box::leak(Box::new(layer)))
+            .collect();
+        let schemas = coercion_schemas();
+        let (nodes, edges) = COERCION_SOURCE_BOUND;
+        let sources = schemas
+            .iter()
+            .map(|schema| graph_states_up_to(schema, nodes, edges))
+            .collect();
+        let mut pairs = BTreeMap::new();
+        for (kind, layer) in layers.iter().enumerate() {
+            for (index, schema) in schemas.iter().enumerate() {
+                let (target, migration) = layer.target_and_migration(schema);
+                let Ok(lens) = production[kind]
+                    .instantiate_checked(&prod_schema(schema), &Protocol::default())
+                else {
+                    continue;
+                };
+                pairs.insert(
+                    (kind, index),
+                    Pair::with_production(schema.clone(), target, migration, *layer, lens),
+                );
+            }
+        }
+        Self {
+            production,
+            layers,
+            schemas,
+            sources,
+            pairs,
+        }
+    }
+
+    fn units(&self) -> Vec<(usize, usize, usize)> {
+        (0..self.layers.len())
+            .flat_map(|kind| {
+                self.sources
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(schema, sources)| {
+                        (0..sources.len()).map(move |source| (kind, schema, source))
+                    })
+            })
+            .collect()
+    }
+
+    fn reference_application(
+        &self,
+        kind: usize,
+        schema: usize,
+        source: usize,
+    ) -> ElementaryApplication {
+        let Some(pair) = self.pairs.get(&(kind, schema)) else {
+            return ElementaryApplication::Inapplicable;
+        };
+        match reference_get(pair, &self.sources[schema][source]) {
+            Ok((view, complement)) => {
+                ElementaryApplication::Applied(Box::new((pair.tgt.clone(), view, complement)))
+            }
+            Err(reason) => ElementaryApplication::Refused(format!("{reason:?}")),
+        }
+    }
+
+    fn expand(&self, unit: &(usize, usize, usize)) -> Vec<TermCase> {
+        let &(kind, schema, source) = unit;
+        let mut cases = vec![TermCase {
+            kind,
+            schema,
+            source,
+            view: None,
+        }];
+        if let ElementaryApplication::Applied(applied) =
+            self.reference_application(kind, schema, source)
+        {
+            let (target, view, complement) = *applied;
+            cases.extend(
+                put_views_of(&view, &target, &complement)
+                    .into_iter()
+                    .map(|view| TermCase {
+                        kind,
+                        schema,
+                        source,
+                        view: Some(view),
+                    }),
+            );
+        }
+        cases
+    }
+}
+
+fn production_coercion_case(context: &CoercionContext, case: &TermCase) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.as_ref().map_or_else(
+        || {
+            ElementaryObservation::Application(production_elementary_application(
+                &context.production[case.kind],
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            ElementaryObservation::Put(Box::new(
+                context
+                    .pairs
+                    .get(&(case.kind, case.schema))
+                    .and_then(|pair| production_put(pair, source, view)),
+            ))
+        },
+    )
+}
+
+fn reference_coercion_case(context: &CoercionContext, case: &TermCase) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.as_ref().map_or_else(
+        || {
+            ElementaryObservation::Application(context.reference_application(
+                case.kind,
+                case.schema,
+                case.source,
+            ))
+        },
+        |view| {
+            ElementaryObservation::Put(Box::new(
+                context
+                    .pairs
+                    .get(&(case.kind, case.schema))
+                    .and_then(|pair| reference_put(pair, source, view)),
+            ))
+        },
+    )
+}
+
+#[test]
+fn sort_coercions_agree_with_the_reference_exhaustively() {
+    let certificate = coercion_count_certificate();
+    assert_eq!(certificate.kinds, 4);
+    assert_eq!(certificate.schemas, 3);
+    assert_eq!(certificate.source_states, 81);
+    assert_eq!(certificate.get_cases, 324);
+    assert_eq!(certificate.inapplicable, 0);
+    assert_eq!(certificate.identifying, 0);
+    assert_eq!(certificate.instantiated, 12);
+    assert_eq!(certificate.get_refusals, 0);
+    assert_eq!(certificate.put_cases, 3_624);
+
+    let context = CoercionContext::new();
+    let (nodes, edges) = COERCION_SOURCE_BOUND;
+    for (schema, sources) in context.schemas.iter().zip(&context.sources) {
+        assert_eq!(sources.len(), graph_state_count_up_to(schema, nodes, edges));
+    }
+    assert_eq!(context.pairs.len(), certificate.instantiated);
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!("L-lenses-25 sort coercions: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        CoercionContext::new,
+        CoercionContext::expand,
+        production_coercion_case,
+        reference_coercion_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+    #[test]
+    fn randomized_sort_coercion_differential(
+        kind in 0..4_usize,
+        schema in 0..3_usize,
+        source_seed in any::<u64>(),
+        view_seed in any::<u64>(),
+    ) {
+        let context = CoercionContext::new();
+        let schema_ref = &context.schemas[schema];
+        let source = random_elementary_graph(schema_ref, source_seed);
+        prop_assert_eq!(
+            production_elementary_application(&context.production[kind], schema_ref, &source),
+            match reference_get(&context.pairs[&(kind, schema)], &source) {
+                Ok((view, complement)) => ElementaryApplication::Applied(Box::new((
+                    schema_ref.clone(),
+                    view,
+                    complement,
+                ))),
+                Err(reason) => ElementaryApplication::Refused(format!("{reason:?}")),
+            }
+        );
+        let pair = &context.pairs[&(kind, schema)];
+        if let Ok((view, _)) = reference_get(pair, &source) {
+            let edited = random_elementary_graph(schema_ref, view_seed);
+            for put_view in [&view, &edited] {
+                prop_assert_eq!(
+                    production_put(pair, &source, put_view),
+                    reference_put(pair, &source, put_view)
+                );
+            }
+        }
+    }
+}
+
+/// A migration that merges two source vertices into one target vertex: a
+/// view edge between the merged anchors maps back to the source label only
+/// between its endpoints' restored anchors, on both sides.
+#[test]
+fn a_view_edge_between_merged_anchors_maps_back_between_its_restored_endpoints() {
+    let edge_ab = RefSEdge::new("a", "b", "k", Some("e"));
+    let edge_tt = RefSEdge::new("t", "t", "k", Some("e"));
+    let src = RefSchema::default()
+        .vertex("a", "s")
+        .vertex("b", "s")
+        .edge("a", "b", "k", Some("e"));
+    let tgt = RefSchema::default()
+        .vertex("t", "s")
+        .edge("t", "t", "k", Some("e"));
+    let migration = RefMigration {
+        surviving_verts: std::iter::once("t".to_owned()).collect(),
+        surviving_edges: [edge_ab.clone(), edge_tt.clone()].into_iter().collect(),
+        vertex_remap: [
+            ("a".to_owned(), "t".to_owned()),
+            ("b".to_owned(), "t".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+        edge_remap: std::iter::once((edge_ab.clone(), edge_tt.clone())).collect(),
+        ..RefMigration::default()
+    };
+    let pair = Pair::new(src, tgt, migration);
+    let mut source = RefGraph::default();
+    source.nodes.insert(0, RefNode::new(0, "a"));
+    source.nodes.insert(1, RefNode::new(1, "b"));
+    source.edges.insert(
+        0,
+        RefGEdge {
+            src: 0,
+            tgt: 1,
+            label: edge_ab.clone(),
+            position: None,
+        },
+    );
+    let (view, _) = reference_get(&pair, &source).expect("get reads the source");
+    let added = |src: u32, tgt: u32| {
+        let mut edited = view.clone();
+        edited.edges.insert(
+            5,
+            RefGEdge {
+                src,
+                tgt,
+                label: edge_tt.clone(),
+                position: None,
+            },
+        );
+        edited
+    };
+    let forward = added(0, 1);
+    let mut restored = source.clone();
+    restored.edges.insert(
+        5,
+        RefGEdge {
+            src: 0,
+            tgt: 1,
+            label: edge_ab,
+            position: None,
+        },
+    );
+    let expected_forward = Some(PutOutcome {
+        put: Ok(restored),
+        domain: Ok(()),
+    });
+    assert_eq!(production_put(&pair, &source, &forward), expected_forward);
+    assert_eq!(reference_put(&pair, &source, &forward), expected_forward);
+    let backward = added(1, 0);
+    let refused = Some(PutOutcome {
+        put: Err(Reason::PutDomain(
+            "UnrepresentableViewEdge Edge(5)".to_owned(),
+        )),
+        domain: Err(vec!["UnrepresentableViewEdge Edge(5)".to_owned()]),
+    });
+    assert_eq!(production_put(&pair, &source, &backward), refused);
+    assert_eq!(reference_put(&pair, &source, &backward), refused);
+}
+
+// ---------------------------------------------------------------------------
+// Sort merges against the reference's merge relabelling
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{merge_sorts_alphabet, merge_sorts_count_certificate};
+
+/// The production protolens of each entry of [`merge_sorts_alphabet`].
+fn production_merge_alphabet() -> Vec<panproto_lens::Protolens> {
+    let merger = || panproto_expr::Expr::Var(std::sync::Arc::from("v"));
+    merge_sorts_alphabet()
+        .into_iter()
+        .map(|kind| match kind {
+            ElementaryProtolens::MergeSorts {
+                first,
+                second,
+                merged,
+            } => {
+                elementary::merge_sorts(first.as_str(), second.as_str(), merged.as_str(), merger())
+            }
+            other => panic!("the merge alphabet holds only merges, not {other:?}"),
+        })
+        .collect()
+}
+
+/// Per-thread state of the sort merge certificate: the elementary context's
+/// layout over the merge alphabet.
+struct MergeContext {
+    production: Vec<panproto_lens::Protolens>,
+    reference: Vec<ElementaryProtolens>,
+    schemas: Vec<RefSchema>,
+    sources: Vec<Vec<RefGraph>>,
+    pairs: BTreeMap<(usize, usize), (Pair, Vec<RefGraph>)>,
+}
+
+impl MergeContext {
+    fn new() -> Self {
+        let production = production_merge_alphabet();
+        let reference = merge_sorts_alphabet();
+        let schemas = elementary_protolens_schemas();
+        let (nodes, edges) = ELEMENTARY_SOURCE_BOUND;
+        let sources = schemas
+            .iter()
+            .map(|schema| graph_states_up_to(schema, nodes, edges))
+            .collect();
+        let mut pairs = BTreeMap::new();
+        for (kind, reference_kind) in reference.iter().enumerate() {
+            for (index, schema) in schemas.iter().enumerate() {
+                if !reference_kind.precondition().holds(schema) {
+                    continue;
+                }
+                let Ok((target, migration)) = reference_kind.target_and_migration(schema) else {
+                    continue;
+                };
+                let lens = production[kind]
+                    .instantiate_checked(&prod_schema(schema), &Protocol::default())
+                    .unwrap_or_else(|error| {
+                        panic!("merge {kind} instantiates at schema {index} in production: {error}")
+                    });
+                let (view_nodes, view_edges) = ELEMENTARY_VIEW_BOUND;
+                let views = graph_states_up_to(
+                    &elementary_view_schema(schema, &target),
+                    view_nodes,
+                    view_edges,
+                );
+                let pair =
+                    Pair::with_production(schema.clone(), target, migration, &NoValueLayer, lens);
+                pairs.insert((kind, index), (pair, views));
+            }
+        }
+        Self {
+            production,
+            reference,
+            schemas,
+            sources,
+            pairs,
+        }
+    }
+
+    fn units(&self) -> Vec<(usize, usize, usize)> {
+        (0..self.reference.len())
+            .flat_map(|kind| {
+                self.sources
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(schema, sources)| {
+                        (0..sources.len()).map(move |source| (kind, schema, source))
+                    })
+            })
+            .collect()
+    }
+
+    fn expand(&self, unit: &(usize, usize, usize)) -> Vec<ElementaryCase> {
+        let &(kind, schema, source) = unit;
+        let mut cases = vec![ElementaryCase {
+            kind,
+            schema,
+            source,
+            view: None,
+        }];
+        if let Some((_, views)) = self.pairs.get(&(kind, schema)) {
+            cases.extend((0..views.len()).map(|view| ElementaryCase {
+                kind,
+                schema,
+                source,
+                view: Some(view),
+            }));
+        }
+        cases
+    }
+}
+
+fn production_merge_case(context: &MergeContext, case: &ElementaryCase) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.map_or_else(
+        || {
+            ElementaryObservation::Application(production_elementary_application(
+                &context.production[case.kind],
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            let (pair, views) = &context.pairs[&(case.kind, case.schema)];
+            ElementaryObservation::Put(Box::new(production_put(pair, source, &views[view])))
+        },
+    )
+}
+
+fn reference_merge_case(context: &MergeContext, case: &ElementaryCase) -> ElementaryObservation {
+    let source = &context.sources[case.schema][case.source];
+    case.view.map_or_else(
+        || {
+            ElementaryObservation::Application(reference_elementary_application(
+                &context.reference[case.kind],
+                &context.schemas[case.schema],
+                source,
+            ))
+        },
+        |view| {
+            let (pair, views) = &context.pairs[&(case.kind, case.schema)];
+            ElementaryObservation::Put(Box::new(reference_put(pair, source, &views[view])))
+        },
+    )
+}
+
+#[test]
+fn sort_merges_agree_with_the_reference_exhaustively() {
+    let certificate = merge_sorts_count_certificate();
+    assert_eq!(certificate.kinds, 4);
+    assert_eq!(certificate.schemas, 14);
+    assert_eq!(certificate.source_states, 678);
+    assert_eq!(certificate.get_cases, 2_712);
+    assert_eq!(certificate.inapplicable, 28);
+    assert_eq!(certificate.identifying, 0);
+    assert_eq!(certificate.instantiated, 28);
+    assert_eq!(certificate.put_cases, 45_276);
+
+    let context = MergeContext::new();
+    assert_eq!(context.pairs.len(), certificate.instantiated);
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!("L-lenses-26 sort merges: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        MergeContext::new,
+        MergeContext::expand,
+        production_merge_case,
+        reference_merge_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+    #[test]
+    fn randomized_sort_merge_differential(
+        kind in 0..4_usize,
+        schema in 0..14_usize,
+        source_seed in any::<u64>(),
+        view_seed in any::<u64>(),
+    ) {
+        let production = production_merge_alphabet();
+        let reference = merge_sorts_alphabet();
+        let schemas = elementary_protolens_schemas();
+        let schema_ref = &schemas[schema];
+        let source = random_elementary_graph(schema_ref, source_seed);
+        prop_assert_eq!(
+            production_elementary_application(&production[kind], schema_ref, &source),
+            reference_elementary_application(&reference[kind], schema_ref, &source)
+        );
+        if let Ok((target, migration)) = reference[kind].target_and_migration(schema_ref)
+            && reference[kind].precondition().holds(schema_ref)
+        {
+            let lens = production[kind]
+                .instantiate_checked(&prod_schema(schema_ref), &Protocol::default())
+                .unwrap();
+            let pair = Pair::with_production(
+                schema_ref.clone(),
+                target.clone(),
+                migration,
+                &NoValueLayer,
+                lens,
+            );
+            let edited = random_elementary_graph(&elementary_view_schema(schema_ref, &target), view_seed);
+            prop_assert_eq!(
+                production_put(&pair, &source, &edited),
+                reference_put(&pair, &source, &edited)
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Value-level steps against the reference's field programs
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{
+    VALUE_STEP_FIELDS, VALUE_STEP_PARENT, case_step_alphabet, case_step_count_certificate,
+    value_step_alphabet, value_step_count_certificate, value_step_schemas, value_step_sources,
+    value_step_view_count, value_step_views,
+};
+
+/// A value-level step as production instantiates it: a compiled stage (a
+/// chain with the value transforms it carries, keyed by the parent, as
+/// `CompiledLens::instantiate` instantiates a stage), or a protolens.
+enum ProductionValueStep {
+    Stage {
+        chain: panproto_lens::ProtolensChain,
+        transforms: Vec<panproto_inst::FieldTransform>,
+    },
+    Protolens(Box<panproto_lens::Protolens>),
+}
+
+impl ProductionValueStep {
+    fn instantiate(&self, schema: &Schema) -> Result<Lens, LensError> {
+        let protocol = Protocol::default();
+        match self {
+            Self::Stage { chain, transforms } => {
+                let mut lens = chain.instantiate(schema, &protocol)?;
+                if !transforms.is_empty() {
+                    lens.compiled
+                        .field_transforms
+                        .entry(VALUE_STEP_PARENT.into())
+                        .or_default()
+                        .extend(transforms.iter().cloned());
+                }
+                panproto_inst::RestrictPlan::compile_with_protocols(
+                    &lens.src_schema,
+                    &lens.tgt_schema,
+                    &lens.compiled,
+                    panproto_inst::BoundaryProtocols {
+                        src: &protocol,
+                        tgt: &protocol,
+                    },
+                )?;
+                Ok(lens)
+            }
+            Self::Protolens(protolens) => protolens.instantiate_checked(schema, &protocol),
+        }
+    }
+}
+
+/// The production step of each entry of [`value_step_alphabet`]: the field
+/// transforms and chains the lens DSL compiles `apply_expr`, `compute_field`
+/// and `add_field` to, and the directed equations, with their maps as
+/// expressions.
+fn production_value_step_alphabet() -> Vec<ProductionValueStep> {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::{CoercionClass, DirectedEquation, Term};
+    use panproto_inst::FieldTransform;
+    use panproto_lens::ProtolensChain;
+    let var = |name: &str| Expr::Var(std::sync::Arc::from(name));
+    let succ =
+        |name: &str| Expr::Builtin(BuiltinOp::Add, vec![var(name), Expr::Lit(Literal::Int(1))]);
+    let pred =
+        |name: &str| Expr::Builtin(BuiltinOp::Sub, vec![var(name), Expr::Lit(Literal::Int(1))]);
+    let stage = |chain, transforms| ProductionValueStep::Stage { chain, transforms };
+    let apply = |inverse: Option<Expr>, class| FieldTransform::ApplyExpr {
+        key: "n".to_owned(),
+        expr: succ("n"),
+        inverse,
+        coercion_class: class,
+    };
+    let compute = |inverse: Option<Expr>, class| FieldTransform::ComputeField {
+        target_key: "d".to_owned(),
+        expr: succ("n"),
+        inverse,
+        coercion_class: class,
+    };
+    let add_field = || {
+        panproto_lens::combinators::add_field_with_label(
+            VALUE_STEP_PARENT,
+            "p.d",
+            "d",
+            "integer",
+            Value::Int(0),
+        )
+    };
+    let none = || ProtolensChain::new(Vec::new());
+    let equation = |lhs: Term, rhs: Term, inverse: Option<Expr>, class| {
+        ProductionValueStep::Protolens(Box::new(elementary::directed_eq(DirectedEquation {
+            name: std::sync::Arc::from("succ"),
+            lhs,
+            rhs,
+            impl_term: succ("x"),
+            inverse,
+            source_kind: None,
+            target_kind: None,
+            coercion_class: class,
+        })))
+    };
+    let n_of_x = || Term::app("n", vec![Term::var("x")]);
+    vec![
+        stage(none(), vec![apply(Some(pred("n")), CoercionClass::Iso)]),
+        stage(none(), vec![apply(None, CoercionClass::Projection)]),
+        stage(none(), vec![compute(None, CoercionClass::Projection)]),
+        stage(none(), vec![compute(Some(pred("d")), CoercionClass::Iso)]),
+        stage(add_field(), Vec::new()),
+        stage(add_field(), vec![compute(None, CoercionClass::Projection)]),
+        equation(n_of_x(), n_of_x(), Some(pred("x")), CoercionClass::Iso),
+        equation(n_of_x(), n_of_x(), None, CoercionClass::Projection),
+        equation(
+            Term::var("x"),
+            Term::app("succ", vec![Term::var("x")]),
+            None,
+            CoercionClass::Projection,
+        ),
+    ]
+}
+
+/// The production step of each entry of [`case_step_alphabet`]: the case
+/// transform the lens DSL compiles a `case` step to, with its guards and
+/// maps as expressions.
+fn production_case_step_alphabet() -> Vec<ProductionValueStep> {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::CoercionClass;
+    use panproto_inst::{CaseBranch, FieldTransform};
+    let var = |name: &str| Expr::Var(std::sync::Arc::from(name));
+    let int = |value: i64| Expr::Lit(Literal::Int(value));
+    let succ = |name: &str| Expr::Builtin(BuiltinOp::Add, vec![var(name), int(1)]);
+    let pred = |name: &str| Expr::Builtin(BuiltinOp::Sub, vec![var(name), int(1)]);
+    let is = |name: &str, value: i64| Expr::Builtin(BuiltinOp::Eq, vec![var(name), int(value)]);
+    let always = || Expr::Lit(Literal::Bool(true));
+    let rewrite = |expr: Expr, inverse: Option<Expr>| FieldTransform::ApplyExpr {
+        key: "n".to_owned(),
+        expr,
+        coercion_class: if inverse.is_some() {
+            CoercionClass::Iso
+        } else {
+            CoercionClass::Projection
+        },
+        inverse,
+    };
+    let compute = |inverse: Option<Expr>| FieldTransform::ComputeField {
+        target_key: "d".to_owned(),
+        expr: succ("n"),
+        coercion_class: if inverse.is_some() {
+            CoercionClass::Iso
+        } else {
+            CoercionClass::Projection
+        },
+        inverse,
+    };
+    let arm = |predicate, transforms| CaseBranch {
+        predicate,
+        transforms,
+    };
+    let case = |branches| ProductionValueStep::Stage {
+        chain: panproto_lens::ProtolensChain::new(Vec::new()),
+        transforms: vec![FieldTransform::Case { branches }],
+    };
+    vec![
+        case(vec![
+            arm(is("d", 0), vec![rewrite(succ("n"), Some(pred("n")))]),
+            arm(is("d", 1), vec![rewrite(pred("n"), Some(succ("n")))]),
+        ]),
+        case(vec![
+            arm(is("n", 0), vec![rewrite(succ("n"), Some(pred("n")))]),
+            arm(always(), vec![rewrite(pred("n"), Some(succ("n")))]),
+        ]),
+        case(vec![
+            arm(
+                is("d", 0),
+                vec![
+                    rewrite(succ("n"), Some(pred("n"))),
+                    rewrite(succ("n"), Some(pred("n"))),
+                ],
+            ),
+            arm(always(), vec![rewrite(succ("n"), None)]),
+        ]),
+        case(vec![arm(is("n", 0), vec![compute(None)])]),
+        case(vec![arm(is("d", 0), vec![compute(Some(pred("d")))])]),
+    ]
+}
+
+/// An evaluation failure's message is the expression evaluator's, which the
+/// reference does not model; its location and kind remain compared.
+fn without_evaluator_message(reason: &str) -> String {
+    const KIND: &str = "EvaluationFailed";
+    reason.find(KIND).map_or_else(
+        || reason.to_owned(),
+        |at| reason[..at + KIND.len()].to_owned(),
+    )
+}
+
+fn without_evaluator_messages(outcome: PutOutcome) -> PutOutcome {
+    PutOutcome {
+        put: outcome.put.map_err(|reason| match reason {
+            Reason::PutDomain(text) => Reason::PutDomain(without_evaluator_message(&text)),
+            other => other,
+        }),
+        domain: outcome.domain.map_err(|reasons| {
+            reasons
+                .iter()
+                .map(|reason| without_evaluator_message(reason))
+                .collect()
+        }),
+    }
+}
+
+/// A reference term of a value-level carrier at a schema: its target,
+/// migration and value layer.
+type ValueStepTermAt = (RefSchema, RefMigration, &'static dyn ValueLayer);
+
+/// Per-thread state of a value-level certificate: the value-level steps of
+/// L-lenses-27 or the case steps of L-lenses-29, over the same carrier.
+struct ValueStepContext {
+    production: Vec<ProductionValueStep>,
+    schemas: Vec<RefSchema>,
+    sources: Vec<RefGraph>,
+    terms: BTreeMap<(usize, usize), ValueStepTermAt>,
+    applications: BTreeMap<(usize, usize), Result<Pair, String>>,
+}
+
+impl ValueStepContext {
+    fn new() -> Self {
+        let alphabet = value_step_alphabet();
+        Self::with(production_value_step_alphabet(), |kind, schema| {
+            let (target, migration, program) = alphabet[kind].at(schema);
+            (target, migration, Box::leak(Box::new(program)))
+        })
+    }
+
+    fn for_cases() -> Self {
+        let alphabet = case_step_alphabet();
+        Self::with(production_case_step_alphabet(), |kind, schema| {
+            let (target, migration, program) = alphabet[kind].at(schema);
+            (target, migration, Box::leak(Box::new(program)))
+        })
+    }
+
+    /// The context of the production steps `production`, the reference
+    /// term of kind `kind` at a schema being `at(kind, schema)`.
+    fn with(
+        production: Vec<ProductionValueStep>,
+        at: impl Fn(usize, &RefSchema) -> ValueStepTermAt,
+    ) -> Self {
+        let schemas = value_step_schemas();
+        let mut terms = BTreeMap::new();
+        let mut applications = BTreeMap::new();
+        for (kind, step) in production.iter().enumerate() {
+            for (index, schema) in schemas.iter().enumerate() {
+                let (target, migration, layer) = at(kind, schema);
+                let application = match step.instantiate(&prod_schema(schema)) {
+                    Ok(lens) => Ok(Pair::with_production(
+                        schema.clone(),
+                        target.clone(),
+                        migration.clone(),
+                        layer,
+                        lens,
+                    )),
+                    Err(error) => Err(format!("{:?}", lens_reason(&error))),
+                };
+                terms.insert((kind, index), (target, migration, layer));
+                applications.insert((kind, index), application);
+            }
+        }
+        Self {
+            production,
+            schemas,
+            sources: value_step_sources(),
+            terms,
+            applications,
+        }
+    }
+
+    fn units(&self) -> Vec<(usize, usize, usize)> {
+        let sources = self.sources.len();
+        (0..self.production.len())
+            .flat_map(|kind| {
+                (0..self.schemas.len())
+                    .flat_map(move |schema| (0..sources).map(move |source| (kind, schema, source)))
+            })
+            .collect()
+    }
+
+    fn reference_application(
+        &self,
+        kind: usize,
+        schema: usize,
+        source: &RefGraph,
+    ) -> ElementaryApplication {
+        let (target, migration, program) = &self.terms[&(kind, schema)];
+        let plan =
+            match panproto_reference::restrict::compile(&self.schemas[schema], target, migration) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    return ElementaryApplication::Refused(format!(
+                        "{:?}",
+                        Reason::Restrict(ref_restrict_reason(&RefRestrictError::Plan(error)))
+                    ));
+                }
+            };
+        let lens = RefGraphLens::new(
+            &self.schemas[schema],
+            target,
+            migration,
+            &plan,
+            &BTreeMap::new(),
+            *program,
+        )
+        .expect("a plan binds the schemas it was compiled for");
+        match panproto_reference::lens::get(&lens, source) {
+            Ok((view, complement)) => ElementaryApplication::Applied(Box::new((
+                target.clone(),
+                view,
+                without_identity(&complement),
+            ))),
+            Err(error) => ElementaryApplication::Refused(format!(
+                "{:?}",
+                Reason::Restrict(ref_restrict_reason(&error))
+            )),
+        }
+    }
+
+    fn production_application(
+        &self,
+        kind: usize,
+        schema: usize,
+        source: &RefGraph,
+    ) -> ElementaryApplication {
+        let lens = match self.production[kind].instantiate(&prod_schema(&self.schemas[schema])) {
+            Ok(lens) => lens,
+            Err(LensError::ProtolensInapplicable { .. }) => {
+                return ElementaryApplication::Inapplicable;
+            }
+            Err(error) => {
+                return ElementaryApplication::Refused(format!("{:?}", lens_reason(&error)));
+            }
+        };
+        match graph_lens::get(&lens, &prod_graph(source)) {
+            Ok((view, complement)) => ElementaryApplication::Applied(Box::new((
+                ref_schema(&lens.tgt_schema),
+                ref_graph(&view),
+                ref_complement(&complement),
+            ))),
+            Err(error) => ElementaryApplication::Refused(format!("{:?}", lens_reason(&error))),
+        }
+    }
+
+    fn expand(&self, unit: &(usize, usize, usize)) -> Vec<TermCase> {
+        let &(kind, schema, source) = unit;
+        let mut cases = vec![TermCase {
+            kind,
+            schema,
+            source,
+            view: None,
+        }];
+        if let ElementaryApplication::Applied(applied) =
+            self.reference_application(kind, schema, &self.sources[source])
+        {
+            let (_, view, complement) = *applied;
+            cases.extend(
+                value_step_views(&view, &complement)
+                    .into_iter()
+                    .map(|view| TermCase {
+                        kind,
+                        schema,
+                        source,
+                        view: Some(view),
+                    }),
+            );
+        }
+        cases
+    }
+}
+
+fn production_value_step_case(
+    context: &ValueStepContext,
+    case: &TermCase,
+) -> ElementaryObservation {
+    let source = &context.sources[case.source];
+    case.view.as_ref().map_or_else(
+        || {
+            ElementaryObservation::Application(context.production_application(
+                case.kind,
+                case.schema,
+                source,
+            ))
+        },
+        |view| {
+            ElementaryObservation::Put(Box::new(
+                context.applications[&(case.kind, case.schema)]
+                    .as_ref()
+                    .ok()
+                    .and_then(|pair| production_put(pair, source, view))
+                    .map(without_evaluator_messages),
+            ))
+        },
+    )
+}
+
+fn reference_value_step_case(context: &ValueStepContext, case: &TermCase) -> ElementaryObservation {
+    let source = &context.sources[case.source];
+    case.view.as_ref().map_or_else(
+        || {
+            ElementaryObservation::Application(context.reference_application(
+                case.kind,
+                case.schema,
+                source,
+            ))
+        },
+        |view| {
+            ElementaryObservation::Put(Box::new(
+                context.applications[&(case.kind, case.schema)]
+                    .as_ref()
+                    .ok()
+                    .and_then(|pair| reference_put(pair, source, view))
+                    .map(without_evaluator_messages),
+            ))
+        },
+    )
+}
+
+#[test]
+fn value_level_steps_agree_with_the_reference_exhaustively() {
+    let certificate = value_step_count_certificate();
+    assert_eq!(certificate.kinds, 9);
+    assert_eq!(certificate.schemas, 2);
+    assert_eq!(certificate.source_states, 182);
+    assert_eq!(certificate.get_cases, 1_638);
+    assert_eq!(certificate.inapplicable, 2);
+    assert_eq!(certificate.identifying, 0);
+    assert_eq!(certificate.instantiated, 16);
+    assert_eq!(certificate.get_refusals, 192);
+    assert_eq!(certificate.put_cases, 144_992);
+
+    let context = ValueStepContext::new();
+    assert_eq!(VALUE_STEP_FIELDS.len(), 2);
+    assert_eq!(
+        context.sources.len() * context.schemas.len(),
+        certificate.source_states
+    );
+    assert_eq!(
+        context
+            .applications
+            .values()
+            .filter(|application| application.is_ok())
+            .count(),
+        certificate.instantiated
+    );
+    assert_eq!(value_step_view_count(0), 2);
+    assert_eq!(value_step_view_count(2), 128);
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!("L-lenses-27 value-level steps: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        ValueStepContext::new,
+        ValueStepContext::expand,
+        production_value_step_case,
+        reference_value_step_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
+}
+
+/// A put of a view edited at two nodes reports every node's edit beside the
+/// one refusal of the replay get, and of several nodes whose computation
+/// lacks its read field only the first, as one get refuses once.
+#[test]
+fn a_view_edited_at_two_nodes_reports_each_edit_and_the_first_replay_refusal() {
+    let context = ValueStepContext::new();
+    // `compute_field` of `d` as the successor of `n`, with no inverse.
+    let pair = context.applications[&(2, 1)]
+        .as_ref()
+        .expect("the computation applies where `d` is declared");
+    let mut source = RefGraph::default();
+    for id in 0..2 {
+        let mut node = RefNode::new(id, VALUE_STEP_PARENT);
+        node.fields.insert("n".to_owned(), RefValue::Int(0));
+        source.nodes.insert(id, node);
+    }
+    let (view, _) = reference_get_of(&context, 2, 1, &source).expect("get computes `d`");
+    let edit = |edits: &[(u32, Option<i64>, &str)]| {
+        let mut edited = view.clone();
+        for (id, value, field) in edits {
+            let fields = &mut edited.nodes.get_mut(id).expect("a view node").fields;
+            match value {
+                Some(value) => {
+                    fields.insert((*field).to_owned(), RefValue::Int(*value));
+                }
+                None => {
+                    fields.remove(*field);
+                }
+            }
+        }
+        edited
+    };
+    let cases = [
+        (
+            edit(&[(0, Some(2), "d"), (1, None, "n")]),
+            vec![
+                "DerivedCellEdited Node(0) d",
+                "SurvivalPredicateRefused Node(1) EvaluationFailed",
+            ],
+        ),
+        (
+            edit(&[(0, None, "n"), (1, None, "n")]),
+            vec!["SurvivalPredicateRefused Node(0) EvaluationFailed"],
+        ),
+    ];
+    for (edited, expected) in cases {
+        let production = production_put(pair, &source, &edited).map(without_evaluator_messages);
+        assert_eq!(
+            production,
+            reference_put(pair, &source, &edited).map(without_evaluator_messages)
+        );
+        let domain = production
+            .expect("get succeeds")
+            .domain
+            .expect_err("the view is outside the domain");
+        assert_eq!(domain, expected);
+    }
+}
+
+/// The reference's get of a value-level source, when it succeeds.
+fn reference_get_of(
+    context: &ValueStepContext,
+    kind: usize,
+    schema: usize,
+    source: &RefGraph,
+) -> Result<(RefGraph, RefComplement), ()> {
+    match context.reference_application(kind, schema, source) {
+        ElementaryApplication::Applied(applied) => {
+            let (_, view, complement) = *applied;
+            Ok((view, complement))
+        }
+        _ => Err(()),
+    }
+}
+
+/// A random value-level source: up to four nodes at the parent, each field
+/// absent or a value in `-2..=3`.
+fn random_value_step_graph(seed: u64) -> RefGraph {
+    let mut state = seed;
+    let mut next = |bound: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    let mut graph = RefGraph::default();
+    for id in 0..u32::try_from(next(5)).unwrap() {
+        let mut node = RefNode::new(id, VALUE_STEP_PARENT);
+        for field in VALUE_STEP_FIELDS {
+            let choice = next(7);
+            if choice > 0 {
+                node.fields.insert(
+                    field.to_owned(),
+                    RefValue::Int(i64::try_from(choice).unwrap() - 3),
+                );
+            }
+        }
+        graph.nodes.insert(id, node);
+    }
+    graph
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+    #[test]
+    fn randomized_value_level_step_differential(
+        kind in 0..9_usize,
+        schema in 0..2_usize,
+        source_seed in any::<u64>(),
+        view_seed in any::<u64>(),
+    ) {
+        let context = ValueStepContext::new();
+        let source = random_value_step_graph(source_seed);
+        prop_assert_eq!(
+            context.production_application(kind, schema, &source),
+            context.reference_application(kind, schema, &source)
+        );
+        if let (Ok(pair), Ok((view, complement))) = (
+            &context.applications[&(kind, schema)],
+            reference_get_of(&context, kind, schema, &source),
+        ) {
+            // A view of the law's domain differs from get's view at any set
+            // of nodes.
+            let views = value_step_views(&view, &complement);
+            let edited = &views[usize::try_from(view_seed % u64::try_from(views.len()).unwrap()).unwrap()];
+            prop_assert_eq!(
+                production_put(pair, &source, edited).map(without_evaluator_messages),
+                reference_put(pair, &source, edited).map(without_evaluator_messages)
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Edited derived fields beside a refusal of the next get
+// ---------------------------------------------------------------------------
+
+use panproto_reference::enumerate::lenses::{
+    ReplayRefusalCarrier, ReplayRefusalCase, ReplayRefusalStage, for_each_replay_refusal_case,
+    refuse_replay_at, replay_refusal_carrier, replay_refusal_case_count,
+};
+
+/// The transforms of the replay carrier's program.
+fn production_replay_program() -> Vec<panproto_inst::FieldTransform> {
+    use panproto_inst::FieldTransform as F;
+    let default = |key: &str| F::AddField {
+        key: key.to_owned(),
+        value: panproto_inst::Value::Int(0),
+    };
+    vec![
+        default("f"),
+        default("g"),
+        F::ComputeField {
+            target_key: "s".to_owned(),
+            expr: panproto_expr::Expr::Builtin(
+                panproto_expr::BuiltinOp::Add,
+                vec![
+                    panproto_expr::Expr::Var("n".into()),
+                    panproto_expr::Expr::Lit(panproto_expr::Literal::Int(1)),
+                ],
+            ),
+            inverse: None,
+            coercion_class: panproto_gat::CoercionClass::Projection,
+        },
+    ]
+}
+
+/// The replay carrier's lens on both sides.
+fn replay_refusal_pair(carrier: &ReplayRefusalCarrier) -> Pair {
+    let mut structural = carrier.migration.clone();
+    structural.conditional.clear();
+    structural.transformed.clear();
+    structural.output_fields.clear();
+    let mut compiled = prod_migration(&structural);
+    for vertex in &carrier.migration.conditional {
+        compiled.conditional_survival.insert(
+            vertex.clone().into(),
+            panproto_expr::Expr::Var("keep".into()),
+        );
+    }
+    for vertex in &carrier.migration.transformed {
+        compiled
+            .field_transforms
+            .insert(vertex.clone().into(), production_replay_program());
+    }
+    assert_eq!(
+        reference_output_fields(&compiled),
+        carrier.migration.output_fields
+    );
+    let production = Lens {
+        compiled,
+        src_schema: prod_schema(&carrier.source),
+        tgt_schema: prod_schema(&carrier.target),
+    };
+    Pair::with_production(
+        carrier.source.clone(),
+        carrier.target.clone(),
+        carrier.migration.clone(),
+        Box::leak(Box::new(carrier.layer.clone())),
+        production,
+    )
+}
+
+/// The view of the replay carrier's source, agreed between the two sides.
+fn replay_refusal_view(pair: &Pair, source: &RefGraph) -> RefGraph {
+    let production = production_get(pair, source).expect("get of the replay source");
+    assert_eq!(Ok(&production), reference_get(pair, source).as_ref());
+    production.0
+}
+
+/// The report L-lenses-4 gives a replay case, from the case alone.
+fn replay_refusal_report(case: &ReplayRefusalCase) -> Vec<String> {
+    let refused_at = match case.stage {
+        // Under `Contraction`, node 5 moved to `c` holds the dropped arc `ab`
+        // from `a`: the pair get finds no edge for is clause (10)'s, and
+        // clause (5) reports nothing.
+        ReplayRefusalStage::None | ReplayRefusalStage::Contraction => None,
+        ReplayRefusalStage::Predicate => Some("Node(0) NotBoolean int"),
+        ReplayRefusalStage::Transform => Some("Node(0) EvaluationFailed"),
+        ReplayRefusalStage::Edge => Some("Edge(12) EvaluationFailed"),
+        // A hidden child leaves the fan no surviving child.
+        ReplayRefusalStage::Fan => (!case.hidden).then_some("Node(4) EvaluationFailed"),
+    };
+    let moved = case.stage == ReplayRefusalStage::Contraction;
+    let mut report = Vec::new();
+    if case.stage == ReplayRefusalStage::Edge {
+        report.push("IdCollision Node(3)".to_owned());
+    }
+    if case.hidden && refused_at.is_none() && !moved {
+        report.push("SurvivalPredicateFails Node(2)".to_owned());
+        report.push("SurvivalPredicateFails Node(4)".to_owned());
+    }
+    if case.stage != ReplayRefusalStage::Transform {
+        report.extend(
+            case.first
+                .refused()
+                .iter()
+                .map(|field| format!("DerivedCellEdited Node(0) {field}")),
+        );
+    }
+    report.extend(
+        case.second
+            .refused()
+            .iter()
+            .map(|field| format!("DerivedCellEdited Node(2) {field}")),
+    );
+    report.extend(refused_at.map(|at| format!("SurvivalPredicateRefused {at}")));
+    if moved {
+        report.push(r#"ResidueEndpointMoved Node(5) a b rel Some("ab") c"#.to_owned());
+    }
+    report
+}
+
+/// Clause 5 reports the one refusal of one get, and clause 6 reports every
+/// edited derived field of every node beside it, whichever stage of get
+/// refuses and whether or not get keeps the node.
+#[test]
+fn every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_get() {
+    let carrier = replay_refusal_carrier();
+    let pair = replay_refusal_pair(&carrier);
+    let view = replay_refusal_view(&pair, &carrier.graph);
+    let mut cases = 0;
+    let mut admitted = 0;
+    for_each_replay_refusal_case(&view, |case| {
+        cases += 1;
+        let production =
+            production_put(&pair, &carrier.graph, &case.view).map(without_evaluator_messages);
+        let reference =
+            reference_strict_put(&pair, &carrier.graph, &case.view).map(without_evaluator_messages);
+        assert_eq!(production, reference, "{case:?}");
+        let outcome = production.expect("get of the replay source succeeds");
+        let expected = replay_refusal_report(case);
+        assert_eq!(
+            outcome.domain,
+            if expected.is_empty() {
+                Ok(())
+            } else {
+                Err(expected.clone())
+            },
+            "{case:?}"
+        );
+        match outcome.put {
+            Ok(restored) => {
+                admitted += 1;
+                assert_eq!(replay_refusal_view(&pair, &restored), case.view);
+            }
+            Err(reason) => assert_eq!(reason, Reason::PutDomain(expected[0].clone())),
+        }
+    });
+    assert_eq!(cases, replay_refusal_case_count());
+    assert_eq!(cases, 588);
+    // Only the unedited view is admitted.
+    assert_eq!(admitted, 1);
+}
+
+proptest! {
+    /// Any edits of the carrier's fields at any nodes, beside refusals at any
+    /// stages at once, give one report on both sides, and an admitted view is
+    /// the view of its restored source.
+    #[test]
+    fn randomized_replay_refusal_differential(
+        stages in proptest::collection::vec(0..ReplayRefusalStage::ALL.len(), 0..3),
+        edits in proptest::collection::vec(
+            (
+                prop::sample::select(vec![0_u32, 2, 5, 7]),
+                prop::sample::select(vec!["f", "g", "s", "n", "keep", "other"]),
+                prop::option::of(-1_i64..3),
+            ),
+            0..6,
+        ),
+        consistent in prop::bool::ANY,
+    ) {
+        let carrier = replay_refusal_carrier();
+        let pair = replay_refusal_pair(&carrier);
+        let mut view = replay_refusal_view(&pair, &carrier.graph);
+        for (id, field, value) in edits {
+            let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+            let value = match field {
+                "keep" => Some(RefValue::Bool(value.is_some())),
+                _ => value.map(RefValue::Int),
+            };
+            match value {
+                Some(value) => fields.insert(field.to_owned(), value),
+                None => fields.remove(field),
+            };
+        }
+        for stage in stages {
+            refuse_replay_at(ReplayRefusalStage::ALL[stage], &mut view);
+        }
+        if consistent {
+            // Show the fields the program gives, so that some views are admitted.
+            for id in [0, 2, 5, 7] {
+                let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+                for field in ["f", "g"] {
+                    fields.insert(field.to_owned(), RefValue::Int(0));
+                }
+                if let Some(RefValue::Int(n)) = fields.get("n").cloned() {
+                    fields.insert("s".to_owned(), RefValue::Int(n + 1));
+                }
+            }
+        }
+        let production =
+            production_put(&pair, &carrier.graph, &view).map(without_evaluator_messages);
+        let reference =
+            reference_strict_put(&pair, &carrier.graph, &view).map(without_evaluator_messages);
+        prop_assert_eq!(&production, &reference);
+        let outcome = production.unwrap();
+        prop_assert_eq!(outcome.put.is_ok(), outcome.domain.is_ok());
+        if let Ok(domain) = &outcome.domain {
+            let () = *domain;
+            let restored = outcome.put.unwrap();
+            prop_assert_eq!(replay_refusal_view(&pair, &restored), view);
+        }
+    }
+}
+
+/// `f := 10 / x` at `p`, reading the child `x`, and the successor of its own
+/// value, with its inverse, at `v`.
+struct QuotientOfChild;
+
+impl QuotientOfChild {
+    fn child(graph: &RefGraph, node: u32) -> Option<i64> {
+        let mut children = graph
+            .edges
+            .values()
+            .filter(|edge| edge.src == node && edge.label.name.as_deref() == Some("x"))
+            .map(|edge| &graph.nodes[&edge.tgt]);
+        match (children.next().map(|child| &child.value), children.next()) {
+            (Some(Some(RefPresence::Present(RefValue::Int(value)))), None) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+impl ValueLayer for QuotientOfChild {
+    fn canonical_semantics(&self) -> ValueLayerSemantics {
+        ValueLayerSemantics {
+            domain: "panproto-lens/graph-test/quotient-of-child",
+            version: 1,
+            canonical_payload: Vec::new(),
+        }
+    }
+
+    fn survives(&self, _: &RefGraph, _: &RefNode) -> Result<bool, RefPredicateRefusal> {
+        Ok(true)
+    }
+
+    fn transform(
+        &self,
+        source: &RefGraph,
+        node: &RefNode,
+    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), LayerRefusal> {
+        let mut fields = node.fields.clone();
+        let mut value = node.value.clone();
+        if node.anchor == "p" {
+            let quotient = Self::child(source, node.id)
+                .filter(|divisor| *divisor != 0)
+                .map(|divisor| 10 / divisor)
+                .ok_or_else(|| LayerRefusal {
+                    kind: "field_transform_failed".to_owned(),
+                    detail: "f".to_owned(),
+                })?;
+            fields.insert("f".to_owned(), RefValue::Int(quotient));
+        } else if let Some(RefPresence::Present(RefValue::Int(own))) = value {
+            value = Some(RefPresence::Present(RefValue::Int(own + 1)));
+        }
+        Ok((fields, value))
+    }
+
+    fn restore(
+        &self,
+        view: &RefNode,
+        original_fields: Option<&BTreeMap<String, RefValue>>,
+        original_value: Option<&Option<RefPresence>>,
+    ) -> RefRestored {
+        let fields = original_fields
+            .cloned()
+            .unwrap_or_else(|| view.fields.clone());
+        let own = |value: Option<&RefPresence>| match value {
+            Some(RefPresence::Present(RefValue::Int(own))) => Some(*own),
+            _ => None,
+        };
+        let recorded = original_value.and_then(Option::as_ref);
+        let value = match (own(view.value.as_ref()), own(recorded)) {
+            (Some(shown), Some(source)) if source + 1 == shown => recorded.cloned(),
+            (Some(shown), _) => Some(RefPresence::Present(RefValue::Int(shown - 1))),
+            _ => view.value.clone(),
+        };
+        RefRestored::admitted(fields, value)
+    }
+
+    fn restore_from(
+        &self,
+        baseline: &RefGraph,
+        view: &RefNode,
+        original_fields: Option<&BTreeMap<String, RefValue>>,
+        original_value: Option<&Option<RefPresence>>,
+    ) -> RefRestored {
+        let node = &baseline.nodes[&view.id];
+        if node.anchor != "p" {
+            return self.restore(view, original_fields, original_value);
+        }
+        if self.transform(baseline, node).is_err() {
+            return RefRestored::admitted(node.fields.clone(), node.value.clone());
+        }
+        // The run wrote `f`; every other field is the view's.
+        let mut fields = view.fields.clone();
+        match node.fields.get("f") {
+            Some(source) => fields.insert("f".to_owned(), source.clone()),
+            None => fields.remove("f"),
+        };
+        RefRestored::admitted(fields, view.value.clone())
+    }
+
+    fn replay_refusal(&self, _: &RefNode, field: &str) -> PutFieldRefusal {
+        let field = field.to_owned();
+        if field == "f" {
+            PutFieldRefusal::DerivedCellEdited { field }
+        } else {
+            PutFieldRefusal::TransformNotInvertible { field }
+        }
+    }
+}
+
+/// The graph of one `p` node 0 over the `v` node its edge names, and two `v`
+/// nodes 1 and 2 with the given values.
+fn quotient_graph(fields: &[(&str, i64)], values: [i64; 2], (edge, child): (u32, u32)) -> RefGraph {
+    let mut graph = RefGraph::default();
+    let mut parent = RefNode::new(0, "p");
+    parent.fields = fields
+        .iter()
+        .map(|(field, value)| ((*field).to_owned(), RefValue::Int(*value)))
+        .collect();
+    graph.nodes.insert(0, parent);
+    for (id, value) in [1, 2].into_iter().zip(values) {
+        let mut node = RefNode::new(id, "v");
+        node.value = Some(RefPresence::Present(RefValue::Int(value)));
+        graph.nodes.insert(id, node);
+    }
+    graph.edges.insert(
+        edge,
+        RefGEdge {
+            src: 0,
+            tgt: child,
+            label: RefSEdge::new("p", "v", "prop", Some("x")),
+            position: None,
+        },
+    );
+    graph
+}
+
+/// The baseline run refuses a node whose new child's recorded value is zero,
+/// while the restored child's value is not: the replay on the restored
+/// source decides the node, and no edit of the node that the replay does not
+/// reproduce is admitted.
+#[test]
+fn a_refusing_baseline_run_leaves_the_replay_to_decide_the_node() {
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::CoercionClass;
+    use panproto_inst::FieldTransform as F;
+
+    let schema = RefSchema::default()
+        .vertex("p", "object")
+        .vertex("v", "integer")
+        .edge("p", "v", "prop", Some("x"))
+        .edge("p", "v", "prop", Some("f"));
+    let mut compiled = prod_migration(&RefMigration {
+        surviving_verts: schema.vertices.keys().cloned().collect(),
+        surviving_edges: schema.edges.clone(),
+        ..RefMigration::default()
+    });
+    let step = |op, left, right| Expr::Builtin(op, vec![left, right]);
+    compiled.field_transforms.insert(
+        "p".into(),
+        vec![F::ComputeField {
+            target_key: "f".to_owned(),
+            expr: step(
+                BuiltinOp::Div,
+                Expr::Lit(Literal::Int(10)),
+                Expr::Var("x".into()),
+            ),
+            inverse: None,
+            coercion_class: CoercionClass::Projection,
+        }],
+    );
+    compiled.field_transforms.insert(
+        "v".into(),
+        vec![F::ApplyExpr {
+            key: "__value__".to_owned(),
+            expr: step(
+                BuiltinOp::Add,
+                Expr::Var("v".into()),
+                Expr::Lit(Literal::Int(1)),
+            ),
+            inverse: Some(step(
+                BuiltinOp::Sub,
+                Expr::Var("v".into()),
+                Expr::Lit(Literal::Int(1)),
+            )),
+            coercion_class: CoercionClass::Iso,
+        }],
+    );
+    let mut migration = ref_migration(&compiled);
+    migration.output_fields = reference_output_fields(&compiled);
+    let production = Lens {
+        compiled,
+        src_schema: prod_schema(&schema),
+        tgt_schema: prod_schema(&schema),
+    };
+    let pair = Pair::with_production(
+        schema.clone(),
+        schema,
+        migration,
+        &QuotientOfChild,
+        production,
+    );
+    let source = quotient_graph(&[("k", 0)], [1, 0], (10, 1));
+    let view = quotient_graph(&[("k", 0), ("f", 10)], [2, 1], (10, 1));
+    assert_eq!(replay_refusal_view(&pair, &source), view);
+
+    let derived = "DerivedCellEdited Node(0) f";
+    let independent = "TransformNotInvertible Node(0) k";
+    let refused = "SurvivalPredicateRefused Node(0) EvaluationFailed";
+    for (f, k, shown, expected) in [
+        (2, 0, 6, vec![]),
+        (10, 0, 6, vec![derived]),
+        (2, 3, 6, vec![independent]),
+        (10, 3, 6, vec![derived, independent]),
+        // The new child still holds zero, so get refuses the node.
+        (10, 0, 1, vec![refused]),
+        (2, 3, 1, vec![refused]),
+    ] {
+        let edited = quotient_graph(&[("k", k), ("f", f)], [2, shown], (11, 2));
+        let production = production_put(&pair, &source, &edited).map(without_evaluator_messages);
+        let reference =
+            reference_strict_put(&pair, &source, &edited).map(without_evaluator_messages);
+        assert_eq!(production, reference, "f={f} k={k} shown={shown}");
+        let outcome = production.expect("get of the source succeeds");
+        if expected.is_empty() {
+            let restored = outcome.put.expect("the view is in the domain");
+            assert_eq!(
+                restored,
+                quotient_graph(&[("k", 0)], [1, 5], (11, 2)),
+                "the restored source"
+            );
+            assert_eq!(replay_refusal_view(&pair, &restored), edited);
+        } else {
+            let domain = outcome.domain.expect_err("the view is outside the domain");
+            assert_eq!(domain, expected, "f={f} k={k} shown={shown}");
+        }
+    }
+}
+
+/// Rows of one table with the replay program: the default `f` and the
+/// computed `s := n + 1`, at columns the source lacks, and the rewrite
+/// `w := w + 1` of a source column, with no inverse.
+mod replayed_rows {
+    use super::*;
+    use panproto_expr::{BuiltinOp, Expr, Literal};
+    use panproto_gat::CoercionClass;
+    use panproto_inst::FieldTransform as F;
+    use panproto_reference::enumerate::lenses::KeptFieldProgram;
+    use panproto_reference::lens::{FieldProgram, FieldStep};
+
+    fn successor(value: &RefValue) -> Option<RefValue> {
+        match value {
+            RefValue::Int(value) => Some(RefValue::Int(value + 1)),
+            _ => None,
+        }
+    }
+
+    fn schema(columns: &[&str]) -> RefSchema {
+        let mut schema = RefSchema::default().vertex("t", TABLE_FIXTURE_TABLE_KIND);
+        for column in columns {
+            schema = schema
+                .vertex(&format!("t.{column}"), WRITER_VALUE_KIND)
+                .edge("t", &format!("t.{column}"), "prop", Some(column));
+        }
+        schema
+            .edge("t", "t", "fk", Some("next"))
+            .edge("t", "t", "fk", Some("prev"))
+    }
+
+    fn pair() -> TablePair {
+        let source = schema(&["keep", "n", "w"]);
+        let target = schema(&["f", "keep", "n", "s", "w"]);
+        let program = FieldProgram {
+            name: "default f, compute s, rewrite w",
+            vertices: vec!["t".to_owned()],
+            steps: vec![
+                FieldStep::Default {
+                    key: "f",
+                    value: RefValue::Int(0),
+                },
+                FieldStep::Compute {
+                    target: "s",
+                    source: "n",
+                    forward: successor,
+                    inverse: None,
+                },
+                FieldStep::Rewrite {
+                    key: "w",
+                    forward: successor,
+                    inverse: None,
+                },
+            ],
+        };
+        let structural = RefMigration {
+            surviving_verts: source.vertices.keys().cloned().collect(),
+            surviving_edges: source.edges.clone(),
+            ..RefMigration::default()
+        };
+        let migration = RefMigration {
+            conditional: BTreeSet::from(["t".to_owned()]),
+            transformed: BTreeSet::from(["t".to_owned()]),
+            output_fields: BTreeMap::from([("t".to_owned(), program.output_fields())]),
+            ..structural.clone()
+        };
+        let mut compiled = prod_migration(&structural);
+        compiled
+            .conditional_survival
+            .insert("t".into(), Expr::Var("keep".into()));
+        let plus_one = |field: &str| {
+            Expr::Builtin(
+                BuiltinOp::Add,
+                vec![Expr::Var(field.into()), Expr::Lit(Literal::Int(1))],
+            )
+        };
+        compiled.field_transforms.insert(
+            "t".into(),
+            vec![
+                F::AddField {
+                    key: "f".to_owned(),
+                    value: panproto_inst::Value::Int(0),
+                },
+                F::ComputeField {
+                    target_key: "s".to_owned(),
+                    expr: plus_one("n"),
+                    inverse: None,
+                    coercion_class: CoercionClass::Projection,
+                },
+                F::ApplyExpr {
+                    key: "w".to_owned(),
+                    expr: plus_one("w"),
+                    inverse: None,
+                    coercion_class: CoercionClass::Projection,
+                },
+            ],
+        );
+        let mut pair = TablePair::new(
+            source,
+            target,
+            structural,
+            WRITER_VALUE_KIND,
+            ScalarKind::Any,
+        );
+        pair.plan = panproto_reference::table::compile_for_tables(
+            &pair.src,
+            &pair.tgt,
+            &pair.boundaries.0,
+            &pair.boundaries.1,
+            &migration,
+        );
+        pair.migration = migration;
+        pair.production = Lens {
+            compiled,
+            src_schema: prod_schema(&pair.src),
+            tgt_schema: prod_schema(&pair.tgt),
+        };
+        pair.layer = Box::leak(Box::new(KeptFieldProgram(program)));
+        pair
+    }
+
+    /// Three rows linked `0 -> 5 -> 6`: hiding row 5 contracts the pair
+    /// `(0, 6)`, which has two target edges.
+    fn source() -> RefTable {
+        let next = RefSEdge::new("t", "t", "fk", Some("next"));
+        let cells = BTreeMap::from([
+            ("keep".to_owned(), RefValue::Bool(true)),
+            ("n".to_owned(), RefValue::Int(0)),
+            ("w".to_owned(), RefValue::Int(0)),
+        ]);
+        RefTable {
+            rows: [0, 5, 6]
+                .map(|id| (id, ("t".to_owned(), cells.clone())))
+                .into(),
+            pairs: BTreeSet::from([(next.clone(), 0, 5), (next, 5, 6)]),
+        }
+    }
+
+    fn row(view: &mut RefTable, id: u32) -> &mut BTreeMap<String, RefValue> {
+        &mut view.rows.get_mut(&id).expect("a view row").1
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Stage {
+        None,
+        Predicate,
+        Transform,
+        Contraction,
+    }
+
+    impl Stage {
+        const ALL: [Self; 4] = [
+            Self::None,
+            Self::Predicate,
+            Self::Transform,
+            Self::Contraction,
+        ];
+
+        fn apply(self, view: &mut RefTable) {
+            match self {
+                Self::None => {}
+                Self::Predicate => {
+                    row(view, 0).insert("keep".to_owned(), RefValue::Int(1));
+                }
+                Self::Transform => {
+                    row(view, 0).remove("n");
+                }
+                Self::Contraction => {
+                    row(view, 5).insert("keep".to_owned(), RefValue::Bool(false));
+                }
+            }
+        }
+
+        const fn refusal(self) -> Option<&'static str> {
+            match self {
+                Self::None => None,
+                Self::Predicate => Some("SurvivalPredicateRefused Row(0) NotBoolean int"),
+                Self::Transform | Self::Contraction => {
+                    Some("SurvivalPredicateRefused Row(0) EvaluationFailed")
+                }
+            }
+        }
+    }
+
+    /// The edited columns of one row, the derived ones first.
+    const EDITS: [&[&str]; 6] = [&[], &["f"], &["s"], &["w"], &["f", "s"], &["f", "s", "w"]];
+
+    fn edit(view: &mut RefTable, id: u32, columns: &[&str]) {
+        let cells = row(view, id);
+        for column in columns {
+            cells.insert((*column).to_owned(), RefValue::Int(7));
+        }
+    }
+
+    fn without_messages(outcome: TablePutOutcome) -> TablePutOutcome {
+        TablePutOutcome {
+            put: outcome.put.map_err(|reason| match reason {
+                Reason::PutDomain(text) => Reason::PutDomain(without_evaluator_message(&text)),
+                other => other,
+            }),
+            domain: outcome.domain.map_err(|reasons| {
+                reasons
+                    .iter()
+                    .map(|reason| without_evaluator_message(reason))
+                    .collect()
+            }),
+        }
+    }
+
+    fn view_of(pair: &TablePair, source: &RefTable) -> RefTable {
+        let production = production_table_get(pair, source).expect("get of the rows");
+        assert_eq!(Ok(&production), reference_table_get(pair, source).as_ref());
+        production.0
+    }
+
+    /// A refusal of the get of the restored source, at any stage the edit of
+    /// a view can reach, hides no edited cell of any row: the report has the
+    /// one refusal and every edited derived or rewritten cell.
+    pub fn every_edit_is_reported() {
+        let pair = pair();
+        let source = source();
+        let view = view_of(&pair, &source);
+        let mut cases = 0;
+        for stage in Stage::ALL {
+            for first in EDITS {
+                for second in EDITS {
+                    cases += 1;
+                    let mut edited = view.clone();
+                    edit(&mut edited, 0, first);
+                    edit(&mut edited, 6, second);
+                    stage.apply(&mut edited);
+                    let production =
+                        without_messages(production_table_put(&pair, &source, &edited));
+                    let reference = without_messages(reference_table_put(&pair, &source, &edited));
+                    assert_eq!(production, reference, "{stage:?} {first:?} {second:?}");
+                    // A row whose transform refuses its baseline and its
+                    // restored cells gives no cells to compare.
+                    let judged = |row: u32, column: &str| {
+                        (stage != Stage::Transform || row != 0).then(|| {
+                            let kind = if column == "w" {
+                                "TransformNotInvertible"
+                            } else {
+                                "DerivedCellEdited"
+                            };
+                            format!("{kind} Row({row}) {column}")
+                        })
+                    };
+                    let reports = |row: u32, columns: &[&str]| {
+                        columns
+                            .iter()
+                            .filter_map(|column| judged(row, column))
+                            .collect::<Vec<_>>()
+                    };
+                    let mut expected = reports(0, first);
+                    expected.extend(reports(6, second));
+                    let (derived, rewritten): (Vec<String>, Vec<String>) = expected
+                        .into_iter()
+                        .partition(|reason| reason.starts_with("Derived"));
+                    let mut expected = derived;
+                    expected.extend(rewritten);
+                    expected.extend(stage.refusal().map(str::to_owned));
+                    if expected.is_empty() {
+                        assert_eq!(production.domain, Ok(()));
+                        assert_eq!(production.put, Ok(source.clone()));
+                    } else {
+                        assert_eq!(
+                            production.put,
+                            Err(Reason::PutDomain(expected[0].clone())),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                        assert_eq!(
+                            production.domain,
+                            Err(expected),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 144);
+    }
+
+    /// Any edits of any cells of the rows give one report on both sides,
+    /// and an admitted view is the view of its restored source.
+    pub fn random_edits(edits: &[(u32, &str, Option<i64>)]) -> Result<(), TestCaseError> {
+        let pair = pair();
+        let source = source();
+        let mut view = view_of(&pair, &source);
+        for &(id, column, value) in edits {
+            let cells = &mut view.rows.get_mut(&id).unwrap().1;
+            let value = match column {
+                "keep" => Some(RefValue::Bool(value.is_some())),
+                _ => value.map(RefValue::Int),
+            };
+            match value {
+                Some(value) => cells.insert(column.to_owned(), value),
+                None => cells.remove(column),
+            };
+        }
+        let production = without_messages(production_table_put(&pair, &source, &view));
+        let reference = without_messages(reference_table_put(&pair, &source, &view));
+        prop_assert_eq!(&production, &reference);
+        prop_assert_eq!(production.put.is_ok(), production.domain.is_ok());
+        if let Ok(restored) = production.put {
+            prop_assert_eq!(view_of(&pair, &restored), view);
+        }
+        Ok(())
+    }
+}
+
+/// Trees with the program of the replay carrier, over the contracted chains
+/// `0: a -> 1: b -> 2: c` and `0: a -> 5: a -> 6: b -> 7: c`.
+mod replayed_trees {
+    use super::*;
+
+    /// A lens with no predicates and no transforms refuses a view whose
+    /// restored tree get refuses, as any other lens does. Here get refuses
+    /// at a contraction pair through node 5, which the view moved to `c`
+    /// while it holds the dropped arc `ab` from `a`, so the report is that
+    /// endpoint's clause (10) and not a refusal of get.
+    pub fn a_structural_lens_is_checked() {
+        let program = pair();
+        let mut migration = program.migration.clone();
+        migration.conditional.clear();
+        migration.transformed.clear();
+        migration.output_fields.clear();
+        let structural = Pair::new(program.src, program.tgt, migration);
+        let mut source = source();
+        for node in source.nodes.values_mut() {
+            node.fields.clear();
+        }
+        let mut view = view_of(&structural, &source);
+        let unedited = agreed(&structural, &source, &view);
+        assert_eq!(unedited.put, Ok(source.clone()));
+        Stage::Contraction.apply(&mut view);
+        assert_eq!(
+            agreed(&structural, &source, &view).domain,
+            Err(vec![MOVED.to_owned()])
+        );
+    }
+
+    /// Clause (10) at node 5 moved to `c`, which holds the dropped arc `ab`
+    /// from `a`.
+    const MOVED: &str = r#"ResidueEndpointMoved Node(5) a b rel Some("ab") c"#;
+
+    fn pair() -> Pair {
+        let carrier = replay_refusal_carrier();
+        let mut source = RefSchema::default();
+        for vertex in ["a", "b", "c", "cell"] {
+            source = source.vertex(vertex, "object");
+        }
+        for vertex in ["a", "c"] {
+            for field in ["f", "g", "s", "n", "keep"] {
+                source = source.edge(vertex, "cell", "prop", Some(field));
+            }
+        }
+        let source = source
+            .edge("a", "a", "rel", Some("aa"))
+            .edge("a", "c", "rel", Some("direct"));
+        let mut target = source.clone().edge("a", "c", "rel", Some("ac"));
+        target.vertices.remove("b");
+        let source = source
+            .edge("a", "b", "rel", Some("ab"))
+            .edge("b", "c", "rel", Some("bc"));
+        let migration = RefMigration {
+            surviving_verts: target.vertices.keys().cloned().collect(),
+            surviving_edges: target
+                .edges
+                .iter()
+                .filter(|edge| source.edges.contains(edge))
+                .cloned()
+                .collect(),
+            resolver: [(
+                ("a".to_owned(), "c".to_owned()),
+                RefSEdge::new("a", "c", "rel", Some("ac")),
+            )]
+            .into(),
+            conditional: ["a", "c"].map(str::to_owned).into(),
+            transformed: carrier.migration.transformed.clone(),
+            output_fields: carrier.migration.output_fields.clone(),
+            ..RefMigration::default()
+        };
+        replay_refusal_pair(&ReplayRefusalCarrier {
+            source,
+            target,
+            migration,
+            layer: carrier.layer,
+            graph: RefGraph::default(),
+        })
+    }
+
+    fn source() -> RefTree {
+        let mut tree = ref_tree_of(
+            &[(0, "a"), (1, "b"), (2, "c"), (5, "a"), (6, "b"), (7, "c")],
+            &[
+                (0, 1, RefSEdge::new("a", "b", "rel", Some("ab"))),
+                (1, 2, RefSEdge::new("b", "c", "rel", Some("bc"))),
+                (0, 5, RefSEdge::new("a", "a", "rel", Some("aa"))),
+                (5, 6, RefSEdge::new("a", "b", "rel", Some("ab"))),
+                (6, 7, RefSEdge::new("b", "c", "rel", Some("bc"))),
+            ],
+        );
+        for node in tree.nodes.values_mut().filter(|node| node.anchor != "b") {
+            node.fields.insert("keep".to_owned(), RefValue::Bool(true));
+            node.fields.insert("n".to_owned(), RefValue::Int(0));
+        }
+        tree
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Stage {
+        None,
+        RootHidden,
+        Predicate,
+        Transform,
+        Contraction,
+    }
+
+    impl Stage {
+        const ALL: [Self; 5] = [
+            Self::None,
+            Self::RootHidden,
+            Self::Predicate,
+            Self::Transform,
+            Self::Contraction,
+        ];
+
+        fn apply(self, view: &mut RefTree) {
+            match self {
+                Self::None => {}
+                Self::RootHidden => {
+                    view.nodes
+                        .get_mut(&0)
+                        .expect("the root")
+                        .fields
+                        .insert("keep".to_owned(), RefValue::Bool(false));
+                }
+                Self::Predicate => {
+                    view.nodes
+                        .get_mut(&2)
+                        .expect("node 2")
+                        .fields
+                        .insert("keep".to_owned(), RefValue::Int(1));
+                }
+                Self::Transform => {
+                    view.nodes.get_mut(&2).expect("node 2").fields.remove("n");
+                }
+                Self::Contraction => {
+                    "c".clone_into(&mut view.nodes.get_mut(&5).expect("node 5").anchor);
+                    for (parent, child, label) in &mut view.arcs {
+                        if (*parent, *child) == (0, 5) {
+                            *label = RefSEdge::new("a", "c", "rel", Some("direct"));
+                        }
+                    }
+                }
+            }
+        }
+
+        const fn fails(self) -> Option<&'static str> {
+            match self {
+                Self::RootHidden => Some("SurvivalPredicateFails Node(0)"),
+                _ => None,
+            }
+        }
+
+        const fn refusal(self) -> Option<&'static str> {
+            match self {
+                Self::None | Self::RootHidden => None,
+                Self::Predicate => Some("SurvivalPredicateRefused Node(2) NotBoolean int"),
+                Self::Transform => Some("SurvivalPredicateRefused Node(2) EvaluationFailed"),
+                // The pair get finds no edge for is clause (10)'s.
+                Self::Contraction => Some(MOVED),
+            }
+        }
+    }
+
+    fn without_messages(outcome: TreePutOutcome) -> TreePutOutcome {
+        TreePutOutcome {
+            put: outcome.put.map_err(|reason| match reason {
+                Reason::PutDomain(text) => Reason::PutDomain(without_evaluator_message(&text)),
+                other => other,
+            }),
+            domain: outcome.domain.map_err(|reasons| {
+                reasons
+                    .iter()
+                    .map(|reason| without_evaluator_message(reason))
+                    .collect()
+            }),
+        }
+    }
+
+    fn view_of(pair: &Pair, source: &RefTree) -> RefTree {
+        let (production, _) =
+            panproto_lens::get(&pair.production, &prod_tree(source)).expect("tree get");
+        let reference = pair.with_reference(|lens| {
+            let lens = lens.expect("the plan compiles");
+            RefTreeShape::get(lens, source, &())
+                .map(|(view, _)| view)
+                .expect("reference tree get")
+        });
+        assert_eq!(ref_tree(&production), reference);
+        reference
+    }
+
+    fn agreed(pair: &Pair, source: &RefTree, edited: &RefTree) -> TreePutOutcome {
+        let production =
+            without_messages(production_tree_put(pair, source, edited).expect("tree get"));
+        let reference =
+            without_messages(reference_tree_put(pair, source, edited).expect("tree get"));
+        assert_eq!(production, reference);
+        production
+    }
+
+    /// A refusal of the tree get of the restored source, and a root it does
+    /// not keep, hide no edited derived field of any node.
+    pub fn every_edit_is_reported() {
+        use panproto_reference::enumerate::lenses::ReplayFieldEdit;
+
+        let pair = pair();
+        let source = source();
+        let view = view_of(&pair, &source);
+        let mut cases = 0;
+        for stage in Stage::ALL {
+            for first in ReplayFieldEdit::ALL {
+                for second in ReplayFieldEdit::ALL {
+                    cases += 1;
+                    let mut edited = view.clone();
+                    for (id, edit) in [(0, first), (2, second)] {
+                        edit.apply(&mut edited.nodes.get_mut(&id).expect("a view node").fields);
+                    }
+                    stage.apply(&mut edited);
+                    let outcome = agreed(&pair, &source, &edited);
+                    let derived = |id: u32, edit: ReplayFieldEdit| {
+                        edit.refused()
+                            .iter()
+                            .map(move |field| format!("DerivedCellEdited Node({id}) {field}"))
+                    };
+                    let mut expected: Vec<String> =
+                        stage.fails().map(str::to_owned).into_iter().collect();
+                    expected.extend(derived(0, first));
+                    if stage != Stage::Transform {
+                        expected.extend(derived(2, second));
+                    }
+                    expected.extend(stage.refusal().map(str::to_owned));
+                    if expected.is_empty() {
+                        assert_eq!(outcome.domain, Ok(()));
+                        assert_eq!(outcome.put, Ok(source.clone()));
+                    } else {
+                        assert_eq!(
+                            outcome.put,
+                            Err(Reason::PutDomain(expected[0].clone())),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                        assert_eq!(
+                            outcome.domain,
+                            Err(expected),
+                            "{stage:?} {first:?} {second:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 245);
+    }
+
+    /// Any edits of the fields of the tree's nodes give one report on
+    /// both sides, and an admitted view is the view of its source.
+    pub fn random_edits(
+        edits: &[(u32, &str, Option<i64>)],
+        contraction: bool,
+    ) -> Result<(), TestCaseError> {
+        let pair = pair();
+        let source = source();
+        let mut view = view_of(&pair, &source);
+        for &(id, field, value) in edits {
+            let fields = &mut view.nodes.get_mut(&id).unwrap().fields;
+            let value = match field {
+                "keep" => Some(RefValue::Bool(value.is_some())),
+                _ => value.map(RefValue::Int),
+            };
+            match value {
+                Some(value) => fields.insert(field.to_owned(), value),
+                None => fields.remove(field),
+            };
+        }
+        if contraction {
+            Stage::Contraction.apply(&mut view);
+        }
+        let outcome = agreed(&pair, &source, &view);
+        prop_assert_eq!(outcome.put.is_ok(), outcome.domain.is_ok());
+        if let Ok(restored) = outcome.put {
+            prop_assert_eq!(view_of(&pair, &restored), view);
+        }
+        Ok(())
+    }
+}
+
+/// The table lens reports every edited cell of every row beside the one
+/// refusal of the next get.
+#[test]
+fn every_edited_cell_is_reported_beside_the_refusal_of_the_next_table_get() {
+    replayed_rows::every_edit_is_reported();
+}
+
+proptest! {
+    #[test]
+    fn randomized_row_replay_differential(
+        edits in proptest::collection::vec(
+            (
+                prop::sample::select(vec![0_u32, 5, 6]),
+                prop::sample::select(vec!["f", "s", "w", "n", "keep"]),
+                prop::option::of(0_i64..3),
+            ),
+            0..5,
+        ),
+
+    ) {
+        replayed_rows::random_edits(&edits)?;
+    }
+}
+
+/// The tree lens reports every edited derived field of every node beside
+/// the one refusal of the next get, and beside a root it does not keep.
+#[test]
+fn every_edited_derived_field_is_reported_beside_the_refusal_of_the_next_tree_get() {
+    replayed_trees::every_edit_is_reported();
+}
+
+proptest! {
+    #[test]
+    fn randomized_tree_replay_differential(
+        edits in proptest::collection::vec(
+            (
+                prop::sample::select(vec![0_u32, 2, 5, 7]),
+                prop::sample::select(vec!["f", "g", "s", "n", "keep", "other"]),
+                prop::option::of(0_i64..3),
+            ),
+            0..5,
+        ),
+        contraction in prop::bool::ANY,
+    ) {
+        replayed_trees::random_edits(&edits, contraction)?;
+    }
+}
+
+/// Clause 5 runs the next get of a tree whatever the lens states.
+#[test]
+fn a_structural_tree_put_refuses_a_view_whose_restored_tree_get_refuses() {
+    replayed_trees::a_structural_lens_is_checked();
+}
+
+// ---------------------------------------------------------------------------
+// Residue at a view node whose anchor the view changed
+// ---------------------------------------------------------------------------
+
+/// A lens that drops `b` with its edges, or every edge, from a schema whose
+/// edges start and end at `b`.
+fn reanchor_pairs() -> Vec<Pair> {
+    use panproto_reference::enumerate::lenses::bounded_lens_schema;
+    type Target<'t> = (&'t [&'t str], &'t [(&'t str, &'t str)]);
+    let source_edges: &[&[(&str, &str)]] = &[
+        &[("a", "b")],
+        &[("a", "b"), ("b", "c")],
+        &[("a", "b"), ("b", "c"), ("c", "b")],
+        &[("a", "b"), ("b", "c"), ("a", "c")],
+        &[("a", "a"), ("a", "b"), ("a", "c"), ("c", "b"), ("c", "c")],
+    ];
+    let targets: &[Target<'_>] = &[
+        (&["a", "c"], &[]),
+        (&["a", "c"], &[("a", "c")]),
+        (&["a", "c"], &[("a", "a"), ("a", "c"), ("c", "c")]),
+        (&["a", "b", "c"], &[]),
+        (&["a", "b", "c"], &[("a", "c")]),
+    ];
+    let mut out = Vec::new();
+    for edges in source_edges {
+        for (vertices, kept) in targets {
+            if !kept.iter().all(|edge| edges.contains(edge)) {
+                continue;
+            }
+            let src = bounded_lens_schema(&["a", "b", "c"], edges);
+            let tgt = bounded_lens_schema(vertices, kept);
+            let migration = reference_carrier_migration(&tgt);
+            out.push(Pair::new(src, tgt, migration));
+        }
+    }
+    out
+}
+
+/// Every graph over `schema` with at most three nodes and at most two edges,
+/// each edge between nodes of its endpoints.
+fn coherent_graphs(schema: &RefSchema) -> Vec<RefGraph> {
+    let anchors: Vec<&String> = schema.vertices.keys().collect();
+    let mut out = Vec::new();
+    for count in 1..=3_u32 {
+        for code in 0..anchors.len().pow(count) {
+            let nodes: BTreeMap<u32, RefNode> = (0..count)
+                .map(|id| {
+                    let anchor = anchors[code / anchors.len().pow(id) % anchors.len()];
+                    (id, RefNode::new(id, anchor))
+                })
+                .collect();
+            let mut candidates = Vec::new();
+            for label in &schema.edges {
+                for (src, from) in &nodes {
+                    for (tgt, to) in &nodes {
+                        if from.anchor == label.src && to.anchor == label.tgt {
+                            candidates.push(RefGEdge {
+                                src: *src,
+                                tgt: *tgt,
+                                label: label.clone(),
+                                position: None,
+                            });
+                        }
+                    }
+                }
+            }
+            for mask in 0_u32..1 << candidates.len() {
+                if mask.count_ones() > 2 {
+                    continue;
+                }
+                let edges = (0_u32..)
+                    .zip(
+                        candidates
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| mask >> i & 1 == 1)
+                            .map(|(_, edge)| edge.clone()),
+                    )
+                    .collect();
+                out.push(RefGraph {
+                    nodes: nodes.clone(),
+                    edges,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Every tree over `schema` with at most five nodes, the parent of each node of
+/// a smaller id, each arc between nodes of its endpoints.
+fn coherent_trees(schema: &RefSchema) -> Vec<RefTree> {
+    let mut out: Vec<RefTree> = schema
+        .vertices
+        .keys()
+        .map(|anchor| RefTree {
+            nodes: BTreeMap::from([(0, RefNode::new(0, anchor))]),
+            arcs: Vec::new(),
+            fans: Vec::new(),
+            root: 0,
+        })
+        .collect();
+    let mut smaller = out.clone();
+    for id in 1..5 {
+        let mut larger = Vec::new();
+        for tree in &smaller {
+            for (parent, from) in &tree.nodes {
+                for label in schema.edges.iter().filter(|e| e.src == from.anchor) {
+                    let mut tree = tree.clone();
+                    tree.nodes.insert(id, RefNode::new(id, &label.tgt));
+                    tree.arcs.push((*parent, id, label.clone()));
+                    larger.push(tree);
+                }
+            }
+        }
+        out.extend(larger.iter().cloned());
+        smaller = larger;
+    }
+    out
+}
+
+/// Every view that differs from `nodes` in the anchors of nodes alone.
+fn reanchored(nodes: &BTreeMap<u32, RefNode>, anchors: &[String]) -> Vec<BTreeMap<u32, RefNode>> {
+    let ids: Vec<u32> = nodes.keys().copied().collect();
+    (0..anchors.len().pow(u32::try_from(ids.len()).unwrap()))
+        .map(|mut code| {
+            let mut out = nodes.clone();
+            for id in &ids {
+                out.get_mut(id)
+                    .unwrap()
+                    .anchor
+                    .clone_from(&anchors[code % anchors.len()]);
+                code /= anchors.len();
+            }
+            out
+        })
+        .collect()
+}
+
+/// Whether every schema edge of `graph` joins nodes of its endpoints.
+fn coherent(schema: &RefSchema, graph: &RefGraph) -> bool {
+    graph.edges.values().all(|edge| {
+        !schema.edges.contains(&edge.label)
+            || (graph.nodes[&edge.src].anchor == edge.label.src
+                && graph.nodes[&edge.tgt].anchor == edge.label.tgt)
+    })
+}
+
+/// Put restores no dropped edge at a node of another anchor: over every small
+/// source and every assignment of anchors to the nodes of its view, production
+/// and the reference give the same report, the report names a moved endpoint
+/// exactly when restoring the dropped edges would give an incoherent graph,
+/// and every source put returns is coherent.
+#[test]
+fn graph_put_restores_no_dropped_edge_at_a_moved_endpoint() {
+    let (mut views, mut moved, mut accepted) = (0_u32, 0_u32, 0_u32);
+    for pair in reanchor_pairs() {
+        let anchors: Vec<String> = pair.tgt.vertices.keys().cloned().collect();
+        for source in coherent_graphs(&pair.src) {
+            let Ok((view, complement)) = reference_get(&pair, &source) else {
+                continue;
+            };
+            for nodes in reanchored(&view.nodes, &anchors) {
+                let mut edited = view.clone();
+                edited.nodes = nodes;
+                let reference = reference_strict_put(&pair, &source, &edited).unwrap();
+                let production = production_put(&pair, &source, &edited).unwrap();
+                assert_eq!(production, reference, "{source:?}\n{edited:?}");
+                views += 1;
+
+                // The nodes of the source with the anchors of the view, and
+                // the dropped edges between them.
+                let mut restored = RefGraph {
+                    nodes: complement.dropped_nodes.clone(),
+                    edges: complement.dropped_edges.clone(),
+                };
+                restored.nodes.extend(edited.nodes.clone());
+                let names_one = reference.domain.as_ref().is_err_and(|report| {
+                    report.iter().any(|r| r.starts_with("ResidueEndpointMoved"))
+                });
+                assert_eq!(
+                    names_one,
+                    !coherent(&pair.src, &restored),
+                    "{source:?}\n{edited:?}\n{:?}",
+                    reference.domain
+                );
+                if names_one {
+                    moved += 1;
+                }
+                if let Ok(put) = &reference.put {
+                    accepted += 1;
+                    assert!(coherent(&pair.src, put), "{source:?}\n{edited:?}\n{put:?}");
+                }
+            }
+        }
+    }
+    println!("{views} graph views, {moved} with a moved endpoint, {accepted} accepted");
+    assert!(moved > 1000 && accepted > 1000, "{moved} {accepted}");
+}
+
+/// [`graph_put_restores_no_dropped_edge_at_a_moved_endpoint`] for trees.
+#[test]
+fn tree_put_restores_no_dropped_arc_at_a_moved_endpoint() {
+    let (mut views, mut moved, mut accepted) = (0_u32, 0_u32, 0_u32);
+    for pair in reanchor_pairs() {
+        let anchors: Vec<String> = pair.tgt.vertices.keys().cloned().collect();
+        for source in coherent_trees(&pair.src) {
+            let Ok((view, _)) = panproto_lens::get(&pair.production, &prod_tree(&source)) else {
+                continue;
+            };
+            let view = ref_tree(&view);
+            for nodes in reanchored(&view.nodes, &anchors) {
+                let mut edited = view.clone();
+                edited.nodes = nodes;
+                let Some(production) = production_tree_put(&pair, &source, &edited) else {
+                    continue;
+                };
+                let Some(reference) = reference_tree_put(&pair, &source, &edited) else {
+                    continue;
+                };
+                assert_eq!(production, reference, "{source:?}\n{edited:?}");
+                views += 1;
+                if reference.domain.as_ref().is_err_and(|report| {
+                    report.iter().any(|r| r.starts_with("ResidueEndpointMoved"))
+                }) {
+                    moved += 1;
+                }
+                if let Ok(put) = &reference.put {
+                    accepted += 1;
+                    let graph = RefGraph {
+                        nodes: put.nodes.clone(),
+                        edges: (0_u32..)
+                            .zip(&put.arcs)
+                            .map(|(id, (src, tgt, label))| {
+                                (
+                                    id,
+                                    RefGEdge {
+                                        src: *src,
+                                        tgt: *tgt,
+                                        label: label.clone(),
+                                        position: None,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    };
+                    assert!(
+                        coherent(&pair.src, &graph),
+                        "{source:?}\n{edited:?}\n{put:?}"
+                    );
+                }
+            }
+        }
+    }
+    println!("{views} tree views, {moved} with a moved endpoint, {accepted} accepted");
+    assert!(moved > 100 && accepted > 100, "{moved} {accepted}");
+}
+
 /// Graph put agrees with the reference on every view of the identity lens
 /// on a hyper-edge schema, among them a view that re-anchors a member of a
 /// hyper-edge and keeps the labels of the edges into it, which name its old
@@ -17413,4 +21437,47 @@ fn graph_put_agrees_with_the_reference_where_a_hyper_edge_member_is_reanchored()
         disagreements.len()
     );
     assert_eq!(puts, 2657);
+}
+
+#[test]
+fn case_steps_agree_with_the_reference_exhaustively() {
+    let certificate = case_step_count_certificate();
+    assert_eq!(certificate.kinds, 5);
+    assert_eq!(certificate.schemas, 2);
+    assert_eq!(certificate.source_states, 182);
+    assert_eq!(certificate.get_cases, 910);
+    assert_eq!(certificate.inapplicable, 2);
+    assert_eq!(certificate.identifying, 0);
+    assert_eq!(certificate.instantiated, 8);
+    assert_eq!(certificate.get_refusals, 396);
+    assert_eq!(certificate.put_cases, 37_008);
+    let context = ValueStepContext::for_cases();
+    assert_eq!(
+        context.sources.len() * context.schemas.len(),
+        certificate.source_states
+    );
+    assert_eq!(
+        context
+            .applications
+            .values()
+            .filter(|application| application.is_ok())
+            .count(),
+        certificate.instantiated
+    );
+    let units = context.units();
+    assert_eq!(units.len(), certificate.get_cases);
+    let bound = format!("L-lenses-29 case steps: {certificate:?}");
+    let compared = assert_agree(agree_in_parallel(
+        &bound,
+        &units,
+        ValueStepContext::for_cases,
+        ValueStepContext::expand,
+        production_value_step_case,
+        reference_value_step_case,
+        |production, reference| production == reference,
+    ));
+    assert_eq!(
+        compared,
+        u64::try_from(certificate.get_cases + certificate.put_cases).unwrap()
+    );
 }

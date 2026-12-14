@@ -25,22 +25,10 @@
 -- unknown-field tolerance for forward compatibility, following the
 -- tolerant decoder idiom of "Panproto.Schema" and "Panproto.Instance".
 --
--- Two composition surfaces sit side by side. The /structural/ algebra
--- ('composeMigrationsPure' and the associative 'Semigroup' instance)
--- composes mappings purely, the way @panproto_mig::compose@ composes
--- vertex and edge maps without consulting an engine: a vertex in the
--- image of the left migration that the right migration does not map is
--- dropped (the right migration removed it). The /engine-validated/
--- 'composeMigrations' method on 'MigrationBackend' recomputes resolver
--- tables and checks well-formedness against the compiled schemas; it
--- is the method callers reach for when correctness matters.
---
--- Because that drop-on-miss composition has no schema-independent unit
--- (the identity is the per-schema self-map 'identityMigrationOn',
--- mirroring @Migration::identity@), 'Migration' is a 'Semigroup' but
--- /not/ a 'Monoid': there is no single value @u@ with @u '<>' m == m@
--- for every @m@. 'emptyMigration' is the empty mapping (the builder's
--- zero), which under this composition is an annihilator, not a unit.
+-- Specifications are not composed here: the composite of two migrations
+-- depends on their three schemas, and some pairs have none.
+-- 'composeMigrations' on 'MigrationBackend' composes two compiled
+-- migrations, or refuses.
 module Panproto.Migration
     ( -- * Migration spec
       Migration (..)
@@ -63,7 +51,6 @@ module Panproto.Migration
     , edgeMapSize
 
       -- * Structural composition
-    , composeMigrationsPure
 
       -- * Builder
     , MigrationBuilderM
@@ -82,6 +69,7 @@ import Codec.CBOR.Encoding qualified as Enc
 import Codec.CBOR.Read qualified as CBOR
 import Codec.CBOR.Write qualified as CBOR
 import Control.DeepSeq (NFData)
+import Control.Monad (replicateM)
 import Control.Monad.Trans.State.Strict (State, execState, modify')
 import Data.Aeson (FromJSON, ToJSON)
 import Data.ByteString.Lazy qualified as LBS
@@ -149,6 +137,10 @@ data Migration = Migration
     -- @panproto_expr::Expr@ values; this module captures them as the
     -- JSON 'Value' they serialize to. @serde(default)@: absent decodes
     -- to empty.
+    , severed :: ![Edge]
+    -- ^ The severed source edges: @get@ removes what lies below an arc of
+    -- one, and contracts along none. Absent decodes to empty, and an
+    -- empty list is not encoded.
     }
     deriving stock (Eq, Show, Generic)
     deriving anyclass (NFData, ToJSON, FromJSON)
@@ -156,13 +148,6 @@ data Migration = Migration
 -- | The empty migration (no mappings of any kind). It is the zero a
 -- 'buildMigration' accumulates into and a convenient source of empty
 -- sub-maps.
---
--- It is /not/ an identity for 'composeMigrationsPure'. Composition is
--- drop-on-miss (a vertex the other side does not map is removed), and
--- the empty migration maps nothing, so @'emptyMigration' '<>' m@ and
--- @m '<>' 'emptyMigration'@ both reduce to the empty migration: under
--- this composition it is an annihilator, not a unit. The real identity
--- is per-schema; see 'identityMigrationOn'.
 emptyMigration :: Migration
 emptyMigration =
     Migration
@@ -173,18 +158,11 @@ emptyMigration =
         , resolver = HM.empty
         , hyperResolver = HM.empty
         , exprResolvers = HM.empty
+        , severed = []
         }
 
 -- | The identity migration over a concrete schema's carriers: every
 -- vertex and edge maps to itself. Mirrors @Migration::identity@.
---
--- This /is/ a two-sided identity of 'composeMigrationsPure' for any
--- migration whose endpoints lie within the given vertices and edges:
--- @'identityMigrationOn' vs es '<>' m == m@ and
--- @m '<>' 'identityMigrationOn' vs es == m@ when @vs@ and @es@ cover
--- @m@'s source (resp. target). Because the carriers must be supplied,
--- there is no schema-independent unit, which is why 'Migration' is a
--- 'Semigroup' but not a 'Monoid'.
 identityMigrationOn :: [Text] -> [Edge] -> Migration
 identityMigrationOn vertices edges =
     emptyMigration
@@ -211,149 +189,6 @@ vertexMapSize m = HM.size m.vertexMap
 -- | Number of edge mappings.
 edgeMapSize :: Migration -> Int
 edgeMapSize m = HM.size m.edgeMap
-
--- ---------------------------------------------------------------------------
--- Structural composition
-
--- | Compose two migrations structurally: @composeMigrationsPure m1 m2@
--- takes @m1 : G1 -> G2@ and @m2 : G2 -> G3@ to @m12 : G1 -> G3@. Data
--- flows left to right, the way function application reads: a vertex of
--- @G1@ travels through @m1@ to @G2@, then through @m2@ to @G3@.
--- Mirrors @panproto_mig::compose@.
---
--- The composition follows the partial-map semantics of the Rust
--- engine: a mapping whose @m1@-image lies outside @m2@'s domain is
--- silently dropped (the element was removed by @m2@ and should not
--- survive into the composite). The same holds for edges and
--- hyper-edges.
---
--- This is the /structural/ composition: it composes the maps without
--- consulting an engine or validating against compiled schemas. The
--- engine-validated counterpart, which recomputes resolver tables and
--- checks well-formedness, is 'composeMigrations' on 'MigrationBackend'.
--- Resolver tables, whose keys live in the target vertex space, are
--- composed here on a best-effort basis: @m1@'s resolver keys (in @G2@
--- space) are remapped to @G3@ through @m2@'s vertex and edge maps, and
--- @m2@'s entries (already in @G3@ space) fill any gaps.
-composeMigrationsPure :: Migration -> Migration -> Migration
-composeMigrationsPure m1 m2 =
-    Migration
-        { vertexMap = composedVertexMap
-        , edgeMap = composedEdgeMap
-        , hyperEdgeMap = composedHyperEdgeMap
-        , labelMap = composedLabelMap
-        , resolver = composedResolver
-        , hyperResolver = composedHyperResolver
-        , exprResolvers = composedExprResolvers
-        }
-  where
-    -- Vertex maps: composed[v1] = m2[m1[v1]], dropping any v1 whose
-    -- image is outside m2's domain.
-    composedVertexMap =
-        HM.fromList
-            [ (v1, v3)
-            | (v1, v2) <- HM.toList m1.vertexMap
-            , Just v3 <- [HM.lookup v2 m2.vertexMap]
-            ]
-
-    -- Edge maps: same chase as vertices.
-    composedEdgeMap =
-        HM.fromList
-            [ (e1, e3)
-            | (e1, e2) <- HM.toList m1.edgeMap
-            , Just e3 <- [HM.lookup e2 m2.edgeMap]
-            ]
-
-    -- Hyper-edge maps: same chase.
-    composedHyperEdgeMap =
-        HM.fromList
-            [ (he1, he3)
-            | (he1, he2) <- HM.toList m1.hyperEdgeMap
-            , Just he3 <- [HM.lookup he2 m2.hyperEdgeMap]
-            ]
-
-    -- Label maps: follow each m1 label through m2's label map under the
-    -- mapped hyper-edge id when applicable, else keep m1's target label.
-    composedLabelMap =
-        HM.fromList
-            [ ((he1, l1), label3)
-            | ((he1, l1), l2) <- HM.toList m1.labelMap
-            , let label3 = case HM.lookup he1 m1.hyperEdgeMap of
-                    Just he2 ->
-                        HM.lookupDefault l2 (he2, l2) m2.labelMap
-                    Nothing -> l2
-            ]
-
-    -- Resolvers: m1's keys are in G2 space; remap key vertices to G3
-    -- via m2.vertexMap and the edge via m2.edgeMap, dropping entries
-    -- whose vertices or edge were removed by m2. m2's entries are
-    -- already in G3 space and fill remaining gaps.
-    composedResolver =
-        HM.union
-            ( HM.fromList
-                [ ((src3, tgt3), edge3)
-                | ((src, tgt), edge) <- HM.toList m1.resolver
-                , Just src3 <- [HM.lookup src m2.vertexMap]
-                , Just tgt3 <- [HM.lookup tgt m2.vertexMap]
-                , Just edge3 <- [HM.lookup edge m2.edgeMap]
-                ]
-            )
-            m2.resolver
-
-    -- Expr resolvers: same key convention as the binary resolver.
-    composedExprResolvers =
-        HM.union
-            ( HM.fromList
-                [ ((src3, tgt3), expr)
-                | ((src, tgt), expr) <- HM.toList m1.exprResolvers
-                , Just src3 <- [HM.lookup src m2.vertexMap]
-                , Just tgt3 <- [HM.lookup tgt m2.vertexMap]
-                ]
-            )
-            m2.exprResolvers
-
-    -- Hyper resolvers: chase the resolved hyper-edge through m2's
-    -- hyper-edge map and remap each label through m2's vertex map.
-    -- m2's own entries fill gaps under inverse-remapped keys, matching
-    -- the engine's best-effort recomputation.
-    composedHyperResolver =
-        HM.union composedFromM1 remappedFromM2
-
-    composedFromM1 =
-        HM.fromList
-            [ ((he1, labels1), HyperResolution he3Tgt remap3)
-            | ((he1, labels1), res1) <- HM.toList m1.hyperResolver
-            , Just he3Tgt <- [HM.lookup res1.targetHyperEdge m2.hyperEdgeMap]
-            , let remap3 =
-                    HM.map (\l -> HM.lookupDefault l l m2.vertexMap) res1.labelRemap
-            ]
-
-    heInverse = HM.fromList [(v, k) | (k, v) <- HM.toList m1.hyperEdgeMap]
-    vertexInverse = HM.fromList [(v, k) | (k, v) <- HM.toList m1.vertexMap]
-
-    remappedFromM2 =
-        HM.fromList
-            [ ((srcHeId, remappedLabels), res2)
-            | ((heId, labels), res2) <- HM.toList m2.hyperResolver
-            , let srcHeId = HM.lookupDefault heId heId heInverse
-            , let remappedLabels =
-                    map (\l -> HM.lookupDefault l l vertexInverse) labels
-            ]
-
--- | The structural composition: @m1 <> m2@ is @composeMigrationsPure
--- m1 m2@. The data-flow order is left to right: the source of @m1@
--- travels through @m1@ and then @m2@, so @(<>)@ reads in the same
--- direction as a migration pipeline written top to bottom (the
--- opposite hand from ordinary function composition @(.)@, where the
--- right argument runs first).
---
--- This is associative (the pure counterpart of the associative
--- engine @panproto_mig::compose@), so 'Migration' is a lawful
--- 'Semigroup'. It is deliberately /not/ a 'Monoid': composition is
--- drop-on-miss and the unit would have to be the per-schema identity
--- 'identityMigrationOn', which has no schema-independent value.
-instance Semigroup Migration where
-    (<>) = composeMigrationsPure
 
 -- ---------------------------------------------------------------------------
 -- Builder
@@ -447,11 +282,11 @@ class (SchemaBackend back, InstanceBackend back) => MigrationBackend back where
     -- restriction. Wraps @pp_mig_lift_record@.
     liftRecord :: CompiledRep back -> InstanceRep back -> IO (InstanceRep back)
 
-    -- | Compose two compiled migrations, engine-validated: recomputes
-    -- resolver tables and checks well-formedness against the compiled
-    -- schemas. The pure, structural counterpart is
-    -- 'composeMigrationsPure'. Wraps @pp_mig_compose@
-    -- (@helpers::compose_compiled@).
+    -- | Compose two compiled migrations, the target schema of the first
+    -- being the source schema of the second: @get@ along the result is
+    -- @get@ along the first and then the second, up to the ids of the
+    -- edges it contracts to. Fails when the two in sequence are not one
+    -- migration. Wraps @pp_mig_compose@ (@mig::compose_compiled@).
     composeMigrations :: CompiledRep back -> CompiledRep back -> IO (CompiledRep back)
 
     -- | Invert a migration spec against its source and target schemas
@@ -497,7 +332,7 @@ encodeMigration = CBOR.toLazyByteString . migrationEncoding
 -- inside a larger term. A span carries its two legs this way.
 migrationEncoding :: Migration -> Encoding
 migrationEncoding m =
-        Enc.encodeMapLen 7
+        Enc.encodeMapLen (if null m.severed then 7 else 8)
             <> kv "vertex_map" (encodeTextMap Enc.encodeString m.vertexMap)
             <> kv "edge_map" (encodeEdgeKeyMap encodeEdge m.edgeMap)
             <> kv "hyper_edge_map" (encodeTextMap Enc.encodeString m.hyperEdgeMap)
@@ -505,6 +340,15 @@ migrationEncoding m =
             <> kv "resolver" (encodeTextPairMap encodeEdge m.resolver)
             <> kv "hyper_resolver" (encodeHyperResolver m.hyperResolver)
             <> kv "expr_resolvers" (encodeTextPairMap encodeValue m.exprResolvers)
+            <> ( if null m.severed
+                    then mempty
+                    else
+                        kv
+                            "severed"
+                            ( Enc.encodeListLen (fromIntegral (length m.severed))
+                                <> foldMap encodeEdge m.severed
+                            )
+               )
   where
     kv k v = Enc.encodeString k <> v
 
@@ -617,8 +461,18 @@ readEntry acc = do
         "resolver" -> (\v -> acc {resolver = v}) <$> decodeTextPairMap decodeEdge
         "hyper_resolver" -> (\v -> acc {hyperResolver = v}) <$> decodeHyperResolver
         "expr_resolvers" -> (\v -> acc {exprResolvers = v}) <$> decodeTextPairMap valueDecoder
+        "severed" -> (\v -> acc {severed = v}) <$> decodeEdges
         -- Unknown field: skip the value to stay synced.
         _ -> skipTerm >> pure acc
+  where
+    decodeEdges = do
+        len <- Dec.decodeListLenOrIndef
+        case len of
+            Just n -> replicateM n decodeEdge
+            Nothing -> indefinite
+    indefinite = do
+        stop <- Dec.decodeBreakOr
+        if stop then pure [] else (:) <$> decodeEdge <*> indefinite
 
 -- | Decode a @panproto_schema::Edge@ from the @ciborium@ struct shape.
 -- Builds positionally rather than via record update to sidestep

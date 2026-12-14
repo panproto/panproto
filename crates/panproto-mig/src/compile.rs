@@ -22,11 +22,15 @@ use crate::migration::Migration;
 /// 2. The surviving edge set (image of `edge_map`)
 /// 3. Vertex and edge remap tables
 /// 4. Resolver copies
+/// 5. The severed edges, checked against the source schema
 ///
 /// # Errors
 ///
 /// Returns `ExistenceError::WellFormedness` if the migration references
-/// vertices or edges not present in either schema.
+/// vertices or edges not present in either schema, and
+/// [`ExistenceError::UndeclaredSeveredEdge`] or
+/// [`ExistenceError::SeveredEdgeHasImage`] for the least severed edge that is
+/// no source edge or has an entry in `edge_map`.
 pub fn compile(
     src: &Schema,
     tgt: &Schema,
@@ -41,6 +45,10 @@ pub fn compile(
             detail: e.to_string(),
         }
     })?;
+
+    if let Some(error) = crate::existence::severed_edge_errors(src, migration).next() {
+        return Err(error);
+    }
 
     // Step 1: Compute surviving vertices (target vertices in the image of vertex_map).
     let mut surviving_verts = HashSet::new();
@@ -152,6 +160,7 @@ pub fn compile(
         conditional_survival: HashMap::new(),
         op_term_assignments,
         expansion_path: HashMap::new(),
+        severed: migration.severed.clone(),
     })
 }
 
@@ -196,7 +205,7 @@ fn label_arrow(
 /// `l` is no label of `H'` and `label_map` does not rename it, the label is
 /// removed: the target must hold no edge of the arrow's kind named `l`
 /// between the images of its endpoints, so the arrow has no image. A label
-/// without an arrow in the source is not lowered.
+/// without an arrow in the source, or whose arrow is severed, is not lowered.
 ///
 /// So when the lowering refuses nothing and every lowered label's target
 /// arrow is the source arrow's direct image or its `edge_map` image, it
@@ -250,6 +259,10 @@ fn lower_label_renames(
             let Some(arrow) = label_arrow(src, source, label).map_err(|()| mismatch())? else {
                 continue;
             };
+            // A severed arrow has no image to lower the label to.
+            if migration.severed.contains(&arrow) {
+                continue;
+            }
             if target.signature.contains_key(target_label) {
                 let image = label_arrow(tgt, target, target_label)
                     .map_err(|()| mismatch())?
@@ -416,6 +429,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let compiled = compile(&src, &tgt, &mig);
@@ -517,6 +531,7 @@ mod tests {
             coercions: HashMap::new(),
             domain: None,
             codomain: None,
+            severed: std::collections::BTreeSet::new(),
         };
 
         let compiled = compile(&src, &tgt, &mig);

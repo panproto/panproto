@@ -68,8 +68,18 @@ class TestProtocolRegistry:
 
     def test_list_builtin_protocols_includes_semantic(self) -> None:
         names = panproto.list_builtin_protocols()
-        assert len(names) >= 57
-        assert {"csv", "toml", "yaml"}.issubset(names)
+        assert len(names) >= 63
+        assert {
+            "csv",
+            "edgelist-csv",
+            "edgelist-tsv",
+            "jsonld",
+            "ntriples",
+            "toml",
+            "tsv",
+            "turtle",
+            "yaml",
+        }.issubset(names)
         for canonical in (
             "edi-x12",
             "iso-space",
@@ -815,9 +825,8 @@ class TestProtolensChain:
     def _assert_rename_then_compute(cls, chain: panproto.ProtolensChain) -> None:
         """The rename is one stage and the compute, which reads the renamed
         field, is the next, so the compute is never moved ahead of the
-        rename. The two stages are two normal-form groups, which one
-        ``Lens`` cannot hold: ``instantiate`` refuses the path rather than
-        fusing it."""
+        rename. No one migration composes the two, so the lens has two
+        stages."""
         stages = [obj(stage) for stage in arr(obj(json.loads(chain.to_json()))["stages"])]
         layout = [
             (
@@ -827,11 +836,21 @@ class TestProtolensChain:
             for stage in stages
         ]
         assert layout == [(["rename_edge_count_amount"], []), ([], ["r:body"])]
-        proto, schema, _instance = cls._value_transform_context()
-        with pytest.raises(
-            panproto.LensError, match="lens path has 2 normal-form groups; one is required"
-        ):
-            chain.instantiate(schema, proto)
+        proto, schema, instance = cls._value_transform_context()
+        lens = chain.instantiate(schema, proto)
+        assert lens.stage_count == 2
+        view, complement = lens.get(instance)
+        shown = obj(json.loads(view.to_json()))
+        assert (shown["amount"], shown["derived"]) == (5, 6)
+        assert len(arr(complement.to_dict()["stages"])) == 2
+        assert lens.put(view, complement).to_json() == instance.to_json()
+        restored = json.loads(lens.put_json(view.to_json(), complement))
+        assert restored == json.loads(instance.to_json())
+        lens.check_laws(instance)
+        renamed = cls._rename_then_compute_sources()[0]
+        other = panproto.ProtolensChain.from_dsl_json(renamed, "r:body").instantiate(schema, proto)
+        with pytest.raises(panproto.LensError, match="path complement has 2 entries"):
+            other.put(view, complement)
 
     def test_mixed_dsl_preserves_transform_order(self) -> None:
         _rename, _compute, mixed = self._rename_then_compute_sources()
@@ -907,17 +926,180 @@ class TestMigration:
         assert compiled is not None
 
     def test_compose_migrations(self) -> None:
-        mb1 = panproto.MigrationBuilder()
-        mb1.map_vertex("a", "b")
-        m1 = mb1.build()
+        proto = panproto.get_builtin_protocol("atproto")
 
-        mb2 = panproto.MigrationBuilder()
-        mb2.map_vertex("b", "c")
-        m2 = mb2.build()
+        def single(vertex: str) -> panproto.Schema:
+            builder = proto.schema()
+            builder.vertex(vertex, "object")
+            return builder.build()
 
-        composed = panproto.compose_migrations(m1, m2)
-        d = composed.to_dict()
-        assert obj(d["vertex_map"]).get("a") == "c"
+        def to(src: str, tgt: str) -> panproto.Migration:
+            builder = panproto.MigrationBuilder()
+            builder.map_vertex(src, tgt)
+            return builder.build()
+
+        composed = panproto.compose_migrations(
+            to("a", "b"), to("b", "c"), single("a"), single("b"), single("c")
+        )
+        assert obj(composed.to_dict()["vertex_map"]).get("a") == "c"
+
+        # The first migration drops a vertex that has the name the second
+        # gives to a vertex that stays: no one migration does both.
+        two = proto.schema()
+        two.vertex("a", "object")
+        two.vertex("c", "object")
+        with pytest.raises(panproto.MigrationError, match="not one migration"):
+            panproto.compose_migrations(
+                to("a", "b"), to("b", "c"), two.build(), single("b"), single("c")
+            )
+
+
+class TestChains:
+    """Chains of several steps, whose get is that of their steps in sequence."""
+
+    ROOT = "com.example.note:body"
+
+    def lexicon(self) -> panproto.Schema:
+        fields: dict[str, JsonValue] = {name: {"type": "string"} for name in ("a", "b", "c")}
+        record: dict[str, JsonValue] = {"type": "object", "properties": fields}
+        main: dict[str, JsonValue] = {"type": "record", "key": "any", "record": record}
+        return panproto.parse_schema_bundle(
+            "atproto", [{"lexicon": 1, "id": "com.example.note", "defs": {"main": main}}]
+        )
+
+    def view(self, chain: panproto.ProtolensChain) -> object:
+        schema, proto = self.lexicon(), panproto.get_builtin_protocol("atproto")
+        lens = chain.instantiate(schema, proto)
+        record = {"a": "A", "b": "B", "c": "C"}
+        source = panproto.Instance.from_json(schema, self.ROOT, json.dumps(record))
+        view, complement = lens.get(source)
+        assert json.loads(lens.put(view, complement).to_json()) == record
+        lens.check_laws(source)
+        return json.loads(view.to_json())
+
+    def test_two_removals(self) -> None:
+        chain = panproto.pipeline(
+            [panproto.remove_field(f"{self.ROOT}.a"), panproto.remove_field(f"{self.ROOT}.b")]
+        )
+        assert self.view(chain) == {"c": "C"}
+
+    def test_a_rename_and_a_removal(self) -> None:
+        chain = panproto.pipeline(
+            [
+                panproto.rename_field(self.ROOT, f"{self.ROOT}.a", "a", "z"),
+                panproto.remove_field(f"{self.ROOT}.b"),
+            ]
+        )
+        assert self.view(chain) == {"z": "A", "c": "C"}
+
+    def test_a_document_with_two_steps(self) -> None:
+        document = {
+            "id": "x",
+            "description": "x",
+            "source": "a",
+            "target": "b",
+            "steps": [{"rename_field": {"old": "a", "new": "z"}}, {"remove_field": "b"}],
+        }
+        chain = panproto.ProtolensChain.from_dsl_json(json.dumps(document), self.ROOT)
+        assert self.view(chain) == {"z": "A", "c": "C"}
+
+    def test_a_removed_value_does_not_appear_in_an_added_field(self) -> None:
+        chain = panproto.pipeline(
+            [
+                panproto.remove_field(f"{self.ROOT}.a"),
+                panproto.add_field(self.ROOT, "fresh", "string"),
+            ]
+        )
+        view = self.view(chain)
+        assert isinstance(view, dict)
+        assert "A" not in view.values()
+
+
+class TestSeveredEdges:
+    """A field whose subtree reaches a vertex that another field also uses."""
+
+    BODY = "com.example.note:body"
+
+    def lexicon(self, tags: bool) -> panproto.Schema:
+        props: dict[str, JsonValue] = {
+            "text": {"type": "string"},
+            "author": {"type": "ref", "ref": "#label"},
+        }
+        if tags:
+            props["tags"] = {"type": "array", "items": {"type": "ref", "ref": "#label"}}
+        label: dict[str, JsonValue] = {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string"}},
+        }
+        record: dict[str, JsonValue] = {
+            "type": "object",
+            "required": ["text"],
+            "properties": props,
+        }
+        document: dict[str, JsonValue] = {
+            "lexicon": 1,
+            "id": "com.example.note",
+            "defs": {
+                "main": {"type": "record", "key": "any", "record": record},
+                "label": label,
+            },
+        }
+        return panproto.parse_schema_bundle("atproto", [document])
+
+    def migration(self, sever: bool) -> panproto.CompiledMigration:
+        new, old = self.lexicon(True), self.lexicon(False)
+
+        def key(edge: panproto.Edge) -> dict[str, JsonValue]:
+            return {"src": edge.src, "tgt": edge.tgt, "kind": edge.kind, "name": edge.name}
+
+        kept = {vertex.id for vertex in old.vertices}
+        old_edges = [key(edge) for edge in old.edges]
+        document: dict[str, JsonValue] = {
+            "vertex_map": {v.id: v.id for v in new.vertices if v.id in kept},
+            "edge_map": [[key(edge), key(edge)] for edge in new.edges if key(edge) in old_edges],
+            "hyper_edge_map": {},
+            "label_map": [],
+            "resolver": [],
+            "hyper_resolver": [],
+            "expr_resolvers": [],
+            "domain": None,
+            "codomain": None,
+        }
+        if sever:
+            document["severed"] = [
+                key(edge)
+                for edge in new.edges
+                if (edge.src, edge.tgt) == (self.BODY, f"{self.BODY}.tags")
+            ]
+        return panproto.compile_migration(panproto.Migration.from_dict(document), new, old)
+
+    RECORDS = (
+        {"text": "hi", "author": {"name": "a"}, "tags": []},
+        {"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}]},
+        {"text": "hi", "author": {"name": "a"}, "tags": [{"name": "t"}, {"name": "u"}]},
+        {"text": "hi", "tags": [{"name": "t"}]},
+    )
+
+    def test_both_routes_project_and_restore_a_populated_field(self) -> None:
+        new = self.lexicon(True)
+        proto = panproto.get_builtin_protocol("atproto")
+        removal = panproto.remove_field(f"{self.BODY}.tags").instantiate(new, proto)
+        for lens in (self.migration(sever=True), removal):
+            for record in self.RECORDS:
+                source = panproto.Instance.from_json(new, self.BODY, json.dumps(record))
+                view, complement = lens.get(source)
+                expected = {k: v for k, v in record.items() if k != "tags"}
+                assert json.loads(view.to_json()) == expected
+                restored = lens.put(view, complement)
+                assert json.loads(restored.to_json()) == record
+
+    def test_an_omitted_vertex_contracts_and_the_refusal_names_severing(self) -> None:
+        new = self.lexicon(True)
+        record = json.dumps(self.RECORDS[1])
+        source = panproto.Instance.from_json(new, self.BODY, record)
+        with pytest.raises(panproto.PanprotoError, match="sever"):
+            self.migration(sever=False).get(source)
 
 
 # ---------------------------------------------------------------------------
@@ -1264,8 +1446,10 @@ class TestIoRegistry:
     """Tests for the I/O protocol registry."""
 
     def test_create_registry(self) -> None:
+        # The wheel's default `format-preserving` feature registers the
+        # tree-sitter codecs, including the text, RDF and edge-list ones.
         io = panproto.IoRegistry()
-        assert len(io) == 50
+        assert len(io) == 60
 
     def test_list_protocols(self) -> None:
         io = panproto.IoRegistry()
@@ -1274,7 +1458,7 @@ class TestIoRegistry:
 
     def test_repr(self) -> None:
         io = panproto.IoRegistry()
-        assert "50" in repr(io)
+        assert "60" in repr(io)
 
 
 class TestAstParserRegistryOverride:

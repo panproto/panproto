@@ -125,6 +125,16 @@ pub mod implementation {
 
     fn parse_string(route: Route, text: &str) -> Result<String, ValueIoError> {
         if route == Route::Xml {
+            // XML 1.0 Sec 2.2: a well-formed document holds only `Char`.
+            let char_production = |character: char| {
+                matches!(
+                    u32::from(character),
+                    0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x0001_0000..=0x0010_ffff
+                )
+            };
+            if !text.chars().all(char_production) {
+                return Err(ValueIoError::Malformed);
+            }
             if text.contains('<') || text.contains("]]>") {
                 return Err(ValueIoError::Malformed);
             }
@@ -382,60 +392,845 @@ pub mod implementation {
         {
             return Err(ValueIoError::Malformed);
         }
-        let text = if matches!(route, Route::Xml | Route::Csv | Route::Tsv) {
-            raw
-        } else {
-            raw.trim_matches([' ', '\t', '\r', '\n'])
-        };
-        // This reference models one-line scalars, not YAML's multiline folding.
-        if route == Route::Yaml && text.contains(['\r', '\n']) {
-            return Err(ValueIoError::Malformed);
+        match route {
+            Route::Toml => return toml::value(raw),
+            Route::Yaml => return yaml::value(raw),
+            Route::Json | Route::Xml | Route::Csv | Route::Tsv => {}
         }
-        if text.is_empty() && matches!(route, Route::Json | Route::Toml) {
+        let text = if route == Route::Json {
+            raw.trim_matches([' ', '\t', '\r', '\n'])
+        } else {
+            raw
+        };
+        if text.is_empty() && route == Route::Json {
             return Err(ValueIoError::Malformed);
         }
         match (route, text) {
-            (Route::Json, "null") | (Route::Yaml, "null" | "Null" | "NULL" | "~") => {
-                Ok(Value::Null)
-            }
-            (Route::Yaml, "") => Ok(Value::Null),
-            (Route::Json | Route::Toml | Route::Yaml, "true") => Ok(Value::Bool(true)),
-            (Route::Json | Route::Toml | Route::Yaml, "false") => Ok(Value::Bool(false)),
+            (Route::Json, "null") => Ok(Value::Null),
+            (Route::Json, "true") => Ok(Value::Bool(true)),
+            (Route::Json, "false") => Ok(Value::Bool(false)),
             (Route::Xml | Route::Csv | Route::Tsv, _) => parse_string(route, text).map(Value::Str),
-            (_, value)
-                if value.starts_with('"')
-                    || (matches!(route, Route::Toml | Route::Yaml) && value.starts_with('\'')) =>
+            (_, value) if value.starts_with('"') => parse_string(route, value).map(Value::Str),
+            (_, value) if json_number_token(value) => parse_number(route, value),
+            _ => Err(ValueIoError::Malformed),
+        }
+    }
+
+    /// TOML 1.0: the value of the key-value pair `value = X`, the line
+    /// ended by a line feed.
+    ///
+    /// The value lies on the pair's line after whitespace (Sec "Keys" and
+    /// "Key/Value Pair"), followed only by whitespace and a comment; later
+    /// lines may be blank or comments. A newline is LF or CRLF, and no
+    /// control character but tab, nor DEL, appears anywhere, comments and
+    /// strings included. The value is one of the scalar forms: a boolean,
+    /// a basic, literal or one-line multi-line string, an offset, local
+    /// date-time, date or time (as [`temporal`] admits on TOML), or a
+    /// token of TOML's integer or float grammar, which exact coercion
+    /// reads. An array or inline table is not a scalar. A document that
+    /// goes on to further keys or tables is outside this model.
+    mod toml {
+        use super::{Route, Value, ValueIoError, parse_number, parse_string, temporal};
+
+        pub(super) fn value(raw: &str) -> Result<Value, ValueIoError> {
+            let document = format!("{raw}\n");
+            if document.contains('\u{7f}') {
+                return Err(ValueIoError::Malformed);
+            }
+            let mut lines = Vec::new();
+            for line in document.split('\n') {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if line.contains('\r') {
+                    return Err(ValueIoError::Malformed);
+                }
+                lines.push(line);
+            }
+            // The segment after the final line feed is not a line.
+            lines.pop();
+            let first = lines
+                .first()
+                .ok_or(ValueIoError::Malformed)?
+                .trim_start_matches([' ', '\t']);
+            let (token, rest) = token(first)?;
+            if !blank_or_comment(rest) {
+                return Err(ValueIoError::Malformed);
+            }
+            if !lines[1..].iter().all(|line| blank_or_comment(line)) {
+                return Err(ValueIoError::Malformed);
+            }
+            scalar(token)
+        }
+
+        /// Whitespace, then nothing or a comment, whose characters the
+        /// caller has already bounded.
+        fn blank_or_comment(text: &str) -> bool {
+            let text = text.trim_start_matches([' ', '\t']);
+            text.is_empty() || text.starts_with('#')
+        }
+
+        /// The value token at the start of `text` and the text after it.
+        fn token(text: &str) -> Result<(&str, &str), ValueIoError> {
+            for delimiter in ["\"\"\"", "'''"] {
+                if let Some(body) = text.strip_prefix(delimiter) {
+                    let close = body.find(delimiter).ok_or(ValueIoError::Malformed)?;
+                    // Up to two quotes before the closing delimiter belong
+                    // to the body.
+                    let quote = delimiter.as_bytes()[0];
+                    let mut end = close + 3;
+                    let mut extra = 0;
+                    while extra < 2 && body.as_bytes().get(end) == Some(&quote) {
+                        end += 1;
+                        extra += 1;
+                    }
+                    let length = 3 + end;
+                    return Ok((&text[..length], &text[length..]));
+                }
+            }
+            if let Some(body) = text.strip_prefix('"') {
+                let mut escaped = false;
+                for (index, character) in body.char_indices() {
+                    if escaped {
+                        escaped = false;
+                    } else if character == '\\' {
+                        escaped = true;
+                    } else if character == '"' {
+                        let length = 1 + index + 1;
+                        return Ok((&text[..length], &text[length..]));
+                    }
+                }
+                return Err(ValueIoError::Malformed);
+            }
+            if let Some(body) = text.strip_prefix('\'') {
+                let close = body.find('\'').ok_or(ValueIoError::Malformed)?;
+                let length = close + 2;
+                return Ok((&text[..length], &text[length..]));
+            }
+            let end = text.find('#').unwrap_or(text.len());
+            let token = text[..end].trim_end_matches([' ', '\t']);
+            if token.is_empty() {
+                return Err(ValueIoError::Malformed);
+            }
+            Ok((token, &text[token.len()..]))
+        }
+
+        fn scalar(token: &str) -> Result<Value, ValueIoError> {
+            match token {
+                "true" => return Ok(Value::Bool(true)),
+                "false" => return Ok(Value::Bool(false)),
+                _ => {}
+            }
+            if let Some(body) = token
+                .strip_prefix("\"\"\"")
+                .and_then(|body| body.strip_suffix("\"\"\""))
             {
-                parse_string(route, value).map(Value::Str)
+                // A one-line multi-line basic string: a basic string whose
+                // body may also hold unescaped quotes.
+                let mut basic = String::from('"');
+                let mut characters = body.chars();
+                while let Some(character) = characters.next() {
+                    match character {
+                        '\\' => {
+                            basic.push('\\');
+                            basic.push(characters.next().ok_or(ValueIoError::Malformed)?);
+                        }
+                        '"' => basic.push_str("\\\""),
+                        other => basic.push(other),
+                    }
+                }
+                basic.push('"');
+                return parse_string(Route::Toml, &basic).map(Value::Str);
             }
-            (Route::Json, value)
-                if (value.starts_with('[') && value.ends_with(']'))
-                    || (value.starts_with('{') && value.ends_with('}')) =>
+            if let Some(body) = token
+                .strip_prefix("'''")
+                .and_then(|body| body.strip_suffix("'''"))
             {
-                Err(ValueIoError::Malformed)
+                let literal = |character: char| {
+                    character == '\t' || (character >= ' ' && character != '\u{7f}')
+                };
+                return body
+                    .chars()
+                    .all(literal)
+                    .then(|| Value::Str(body.to_owned()))
+                    .ok_or(ValueIoError::Malformed);
             }
-            (Route::Toml, value)
-                if crate::temporal::parse_union(value)
-                    .is_ok_and(|parsed| temporal(Route::Toml, &parsed)) =>
+            if token.starts_with(['"', '\'']) {
+                return parse_string(Route::Toml, token).map(Value::Str);
+            }
+            if let Ok(parsed) = crate::temporal::parse_union(token)
+                && temporal(Route::Toml, &parsed)
             {
-                crate::temporal::parse_union(value)
-                    .map_err(|_| ValueIoError::Malformed)
-                    .map(Value::Temporal)
+                return Ok(Value::Temporal(parsed));
             }
-            (Route::Yaml, value) => {
-                parse_number(route, value).or_else(|_| Ok(Value::Str(value.to_owned())))
+            if number_token(token) {
+                return parse_number(Route::Toml, token);
             }
-            (Route::Json, value) if json_number_token(value) => parse_number(route, value),
-            (Route::Toml, value)
-                if value.starts_with(['+', '-', '.'])
-                    || value.as_bytes().first().is_some_and(u8::is_ascii_digit) =>
-            {
-                parse_number(route, value)
+            Err(ValueIoError::Malformed)
+        }
+
+        /// `DIGIT *( DIGIT / "_" DIGIT )`, with a nonzero first digit when
+        /// `leading_zero` is false and the token is longer than one digit.
+        fn digits(text: &str, digit: impl Fn(u8) -> bool, leading_zero: bool) -> bool {
+            let bytes = text.as_bytes();
+            if bytes.first().is_none_or(|byte| !digit(*byte)) || bytes.last() == Some(&b'_') {
+                return false;
             }
-            (Route::Toml, value) if value.starts_with(['i', 'n']) => {
-                parse_number(route, value).map_err(|_| ValueIoError::Malformed)
+            if !leading_zero && bytes.len() > 1 && bytes[0] == b'0' {
+                return false;
             }
-            (Route::Json | Route::Toml, _) => Err(ValueIoError::Malformed),
+            bytes
+                .windows(2)
+                .all(|pair| digit(pair[1]) || (pair[1] == b'_' && pair[0] != b'_'))
+                && bytes.iter().all(|byte| digit(*byte) || *byte == b'_')
+        }
+
+        /// TOML 1.0's `integer` or `float`.
+        fn number_token(token: &str) -> bool {
+            let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
+            let signed = unsigned.len() != token.len();
+            if matches!(unsigned, "inf" | "nan") {
+                return true;
+            }
+            for (prefix, digit) in [
+                ("0x", u8::is_ascii_hexdigit as fn(&u8) -> bool),
+                ("0o", |byte: &u8| (b'0'..=b'7').contains(byte)),
+                ("0b", |byte: &u8| matches!(byte, b'0' | b'1')),
+            ] {
+                if let Some(rest) = unsigned.strip_prefix(prefix) {
+                    return !signed && digits(rest, |byte| digit(&byte), true);
+                }
+            }
+            let (mantissa, exponent) = unsigned.find(['e', 'E']).map_or((unsigned, None), |at| {
+                (&unsigned[..at], Some(&unsigned[at + 1..]))
+            });
+            let (integer, fraction) = match mantissa.split_once('.') {
+                Some((integer, fraction)) => (integer, Some(fraction)),
+                None => (mantissa, None),
+            };
+            let decimal = |byte: u8| byte.is_ascii_digit();
+            digits(integer, decimal, false)
+                && fraction.is_none_or(|fraction| digits(fraction, decimal, true))
+                && exponent.is_none_or(|exponent| {
+                    digits(
+                        exponent.strip_prefix(['+', '-']).unwrap_or(exponent),
+                        decimal,
+                        true,
+                    )
+                })
+        }
+    }
+
+    /// YAML 1.2.2: the node of key `value` in the block mapping `value: X`,
+    /// the line ended by a line feed, under the core schema (Sec 10.3).
+    ///
+    /// The node may begin on the key's line or on a later line indented by
+    /// at least one space, after blank and comment lines. It carries at most
+    /// one tag and one anchor, and its content is a plain scalar (folded
+    /// over indented continuation lines), a single- or double-quoted
+    /// scalar (folded likewise), a literal or folded block scalar, or
+    /// nothing, the empty node. A collection, an alias and a node whose
+    /// first character is an indicator that cannot begin a plain scalar
+    /// are not a scalar of this route. After the node come blank and
+    /// comment lines, the document end marker `...`, and lines at column
+    /// zero that open further entries with an empty key (`?` or `:` alone);
+    /// a document going on to other keys is outside this model.
+    ///
+    /// An untagged plain scalar resolves by the core schema: the null and
+    /// boolean spellings, then a numeral as exact coercion reads it, else
+    /// text. The empty node is null. A quoted or block scalar and a node
+    /// with the non-specific tag `!` are text. The tags `!!str`, `!!null`,
+    /// `!!bool`, `!!int` and `!!float` read their content as that type and
+    /// refuse content outside it; any other tag reads as an opaque value
+    /// of that tag whose `value` field holds the content.
+    mod yaml {
+        use std::collections::BTreeMap;
+
+        use super::{Route, Value, ValueIoError, parse_number};
+
+        /// `nb-char`: a printable character (Sec 5.1) other than a line
+        /// break and the byte-order mark.
+        fn nb_char(character: char) -> bool {
+            matches!(
+                u32::from(character),
+                0x09 | 0x20..=0x7e
+                    | 0x85
+                    | 0xa0..=0xd7ff
+                    | 0xe000..=0xfefe
+                    | 0xff00..=0xfffd
+                    | 0x0001_0000..=0x0010_ffff
+            )
+        }
+
+        /// `nb-json`: tab or any scalar from U+0020 (Sec 5.2).
+        const fn nb_json(character: char) -> bool {
+            character == '\t' || character >= ' '
+        }
+
+        const fn white(character: char) -> bool {
+            matches!(character, ' ' | '\t')
+        }
+
+        fn trim_white(text: &str) -> &str {
+            text.trim_start_matches([' ', '\t'])
+        }
+
+        /// A comment's text: `#` and `nb-char`s.
+        fn comment(text: &str) -> Result<(), ValueIoError> {
+            (text.starts_with('#') && text.chars().all(nb_char))
+                .then_some(())
+                .ok_or(ValueIoError::Malformed)
+        }
+
+        /// Whitespace, then nothing or a comment.
+        fn blank_or_comment(text: &str) -> Result<bool, ValueIoError> {
+            let text = trim_white(text);
+            if text.is_empty() {
+                return Ok(true);
+            }
+            if text.starts_with('#') {
+                comment(text)?;
+                return Ok(true);
+            }
+            Ok(false)
+        }
+
+        /// The lines of `X` and the wrapper's line feed, each without its
+        /// break: a line break is CRLF, CR or LF (Sec 5.4).
+        fn lines(document: &str) -> Vec<&str> {
+            let mut lines = Vec::new();
+            let mut start = 0;
+            let bytes = document.as_bytes();
+            let mut index = 0;
+            while index < bytes.len() {
+                match bytes[index] {
+                    b'\r' => {
+                        lines.push(&document[start..index]);
+                        index += if bytes.get(index + 1) == Some(&b'\n') {
+                            2
+                        } else {
+                            1
+                        };
+                        start = index;
+                    }
+                    b'\n' => {
+                        lines.push(&document[start..index]);
+                        index += 1;
+                        start = index;
+                    }
+                    _ => index += 1,
+                }
+            }
+            lines
+        }
+
+        /// What a node's content was written as.
+        enum Content {
+            Empty,
+            Plain(String),
+            Text(String),
+        }
+
+        pub(super) fn value(raw: &str) -> Result<Value, ValueIoError> {
+            let document = format!("{raw}\n");
+            let lines = lines(&document);
+            let mut line = 0;
+            // The key's line follows `value: `, so it opens separated.
+            let mut text = lines[0];
+            let mut tag: Option<&str> = None;
+            let mut anchored = false;
+            loop {
+                let trimmed = trim_white(text);
+                if blank_or_comment(trimmed)? {
+                    line += 1;
+                    let Some(next) = lines.get(line) else {
+                        return resolve(tag, Content::Empty);
+                    };
+                    if !blank_or_comment(next)? && !next.starts_with(' ') {
+                        after_node(&lines[line..])?;
+                        return resolve(tag, Content::Empty);
+                    }
+                    text = next;
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix('!')
+                    && tag.is_none()
+                {
+                    let (name, after) = tag_property(rest)?;
+                    tag = Some(name);
+                    text = after;
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix('&')
+                    && !anchored
+                {
+                    let end = rest
+                        .find(|character: char| white(character))
+                        .unwrap_or(rest.len());
+                    let name = &rest[..end];
+                    if name.is_empty()
+                        || !name
+                            .chars()
+                            .all(|character| nb_char(character) && !",[]{}".contains(character))
+                    {
+                        return Err(ValueIoError::Malformed);
+                    }
+                    anchored = true;
+                    text = &rest[end..];
+                    continue;
+                }
+                let (content, next) = content(trimmed, &lines, line)?;
+                after_node(&lines[next..])?;
+                return resolve(tag, content);
+            }
+        }
+
+        /// A tag after its `!`: the tag as written and the text after its
+        /// separating whitespace.
+        fn tag_property(rest: &str) -> Result<(&str, &str), ValueIoError> {
+            // `ns-uri-char` but `%`, which `uri_chars` checks begins an
+            // escape of two hexadecimal digits.
+            let tag_char = |character: char| {
+                character.is_ascii_alphanumeric() || "-#;/?:@&=+$_.~*'()%".contains(character)
+            };
+            let uri_chars = |text: &str| {
+                text.split('%').skip(1).all(|part| {
+                    part.len() >= 2 && part.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit)
+                })
+            };
+            let end = if let Some(uri) = rest.strip_prefix('<') {
+                let close = uri.find('>').ok_or(ValueIoError::Malformed)?;
+                if close == 0
+                    || !uri[..close]
+                        .chars()
+                        .all(|character| tag_char(character) || "!,[]".contains(character))
+                {
+                    return Err(ValueIoError::Malformed);
+                }
+                close + 2
+            } else {
+                let secondary = rest.starts_with('!');
+                let suffix = if secondary { &rest[1..] } else { rest };
+                let length = suffix
+                    .find(|character: char| !tag_char(character))
+                    .unwrap_or(suffix.len());
+                if secondary && length == 0 {
+                    return Err(ValueIoError::Malformed);
+                }
+                // A named handle `!name!` needs a `%TAG` directive.
+                if suffix[length..].starts_with('!') {
+                    return Err(ValueIoError::Malformed);
+                }
+                usize::from(secondary) + length
+            };
+            let after = &rest[end..];
+            if !uri_chars(&rest[..end]) || !(after.is_empty() || after.starts_with(white)) {
+                return Err(ValueIoError::Malformed);
+            }
+            // `rest` follows the `!` in the line, one byte further on.
+            Ok((&rest[..end], after))
+        }
+
+        /// The content beginning at `text` on line `line`, and the index of
+        /// the first line after the node.
+        fn content(
+            text: &str,
+            lines: &[&str],
+            line: usize,
+        ) -> Result<(Content, usize), ValueIoError> {
+            let first = text.chars().next().ok_or(ValueIoError::Malformed)?;
+            let second = text[first.len_utf8()..].chars().next();
+            match first {
+                '|' | '>' => block(first == '>', &text[1..], lines, line),
+                '"' | '\'' => quoted(first == '"', &text[1..], lines, line),
+                '-' | '?' | ':' if second.is_none_or(white) => Err(ValueIoError::Malformed),
+                ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '%' | '@' | '`' => {
+                    Err(ValueIoError::Malformed)
+                }
+                _ => plain(text, lines, line),
+            }
+        }
+
+        /// One line of a plain scalar: its text, and whether a comment
+        /// ended it.
+        fn plain_line(text: &str) -> Result<(&str, bool), ValueIoError> {
+            let mut previous: Option<char> = None;
+            for (index, character) in text.char_indices() {
+                if !nb_char(character) {
+                    return Err(ValueIoError::Malformed);
+                }
+                if character == '#' && previous.is_some_and(white) {
+                    comment(&text[index..])?;
+                    return Ok((text[..index].trim_end_matches([' ', '\t']), true));
+                }
+                if character == ':' && text[index + 1..].chars().next().is_none_or(white) {
+                    // A mapping cannot begin on the key's line, nor inside
+                    // a scalar's continuation.
+                    return Err(ValueIoError::Malformed);
+                }
+                previous = Some(character);
+            }
+            Ok((text.trim_end_matches([' ', '\t']), false))
+        }
+
+        fn plain(
+            text: &str,
+            lines: &[&str],
+            line: usize,
+        ) -> Result<(Content, usize), ValueIoError> {
+            let (head, mut ended) = plain_line(text)?;
+            let mut folded = head.to_owned();
+            let mut next = line + 1;
+            let mut empty = 0;
+            while !ended && let Some(candidate) = lines.get(next) {
+                let trimmed = trim_white(candidate);
+                if trimmed.is_empty() {
+                    empty += 1;
+                    next += 1;
+                    continue;
+                }
+                if !candidate.starts_with(' ') || trimmed.starts_with('#') {
+                    break;
+                }
+                let (part, comment_ended) = plain_line(trimmed)?;
+                if empty == 0 {
+                    folded.push(' ');
+                } else {
+                    folded.push_str(&"\n".repeat(empty));
+                }
+                folded.push_str(part);
+                ended = comment_ended;
+                empty = 0;
+                next += 1;
+            }
+            // Blank lines the scalar did not continue over follow the node.
+            Ok((Content::Plain(folded), next - empty))
+        }
+
+        /// A quoted scalar after its opening quote, folded over its lines.
+        fn quoted(
+            double: bool,
+            text: &str,
+            lines: &[&str],
+            line: usize,
+        ) -> Result<(Content, usize), ValueIoError> {
+            let quote = if double { '"' } else { '\'' };
+            let mut output = String::new();
+            // The length of `output` up to its last character that a fold
+            // keeps: whitespace written literally before a line break is
+            // dropped, whitespace written by an escape is not.
+            let mut kept = 0;
+            let mut current = text;
+            let mut index = line;
+            loop {
+                let mut characters = current.char_indices().peekable();
+                let mut closed_at = None;
+                let mut escaped_break = false;
+                while let Some((at, character)) = characters.next() {
+                    if !nb_json(character) {
+                        return Err(ValueIoError::Malformed);
+                    }
+                    if character == quote {
+                        if !double && characters.peek().is_some_and(|(_, next)| *next == '\'') {
+                            characters.next();
+                            output.push('\'');
+                            kept = output.len();
+                            continue;
+                        }
+                        closed_at = Some(at + 1);
+                        break;
+                    }
+                    if double && character == '\\' {
+                        let Some((_, escape)) = characters.next() else {
+                            escaped_break = true;
+                            break;
+                        };
+                        output.push(double_escape(escape, &mut characters)?);
+                        kept = output.len();
+                        continue;
+                    }
+                    output.push(character);
+                    if !white(character) {
+                        kept = output.len();
+                    }
+                }
+                if let Some(end) = closed_at {
+                    let rest = &current[end..];
+                    let rest_trimmed = trim_white(rest);
+                    if !rest_trimmed.is_empty()
+                        && (!rest_trimmed.starts_with('#') || !rest.starts_with(white))
+                    {
+                        return Err(ValueIoError::Malformed);
+                    }
+                    if !rest_trimmed.is_empty() {
+                        comment(rest_trimmed)?;
+                    }
+                    return Ok((Content::Text(output), index + 1));
+                }
+                // The scalar continues: fold the line break (Sec 6.5).
+                if !escaped_break {
+                    output.truncate(kept);
+                }
+                index += 1;
+                let mut empty = 0;
+                loop {
+                    let candidate = lines.get(index).ok_or(ValueIoError::Malformed)?;
+                    if trim_white(candidate).is_empty() {
+                        empty += 1;
+                        index += 1;
+                        continue;
+                    }
+                    if !candidate.starts_with(' ') {
+                        return Err(ValueIoError::Malformed);
+                    }
+                    current = trim_white(candidate);
+                    break;
+                }
+                if empty > 0 {
+                    output.push_str(&"\n".repeat(empty));
+                } else if !escaped_break {
+                    output.push(' ');
+                }
+            }
+        }
+
+        /// The character a double-quoted escape stands for (Sec 5.7).
+        fn double_escape(
+            escape: char,
+            characters: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+        ) -> Result<char, ValueIoError> {
+            let mut hex = |count: usize| -> Result<char, ValueIoError> {
+                let mut code = 0_u32;
+                for _ in 0..count {
+                    let (_, digit) = characters.next().ok_or(ValueIoError::Malformed)?;
+                    code = code * 16 + digit.to_digit(16).ok_or(ValueIoError::Malformed)?;
+                }
+                char::from_u32(code).ok_or(ValueIoError::Malformed)
+            };
+            Ok(match escape {
+                '0' => '\0',
+                'a' => '\u{7}',
+                'b' => '\u{8}',
+                't' | '\t' => '\t',
+                'n' => '\n',
+                'v' => '\u{b}',
+                'f' => '\u{c}',
+                'r' => '\r',
+                'e' => '\u{1b}',
+                ' ' => ' ',
+                '"' => '"',
+                '/' => '/',
+                '\\' => '\\',
+                'N' => '\u{85}',
+                '_' => '\u{a0}',
+                'L' => '\u{2028}',
+                'P' => '\u{2029}',
+                'x' => hex(2)?,
+                'u' => hex(4)?,
+                'U' => hex(8)?,
+                _ => return Err(ValueIoError::Malformed),
+            })
+        }
+
+        /// A block scalar after its indicator: the header, then the lines
+        /// indented by at least its content indentation (Sec 8.1).
+        fn block(
+            folded: bool,
+            header: &str,
+            lines: &[&str],
+            line: usize,
+        ) -> Result<(Content, usize), ValueIoError> {
+            let mut chomping = None;
+            let mut indentation = None;
+            let mut rest = header;
+            for _ in 0..2 {
+                match rest.chars().next() {
+                    Some(sign @ ('+' | '-')) if chomping.is_none() => {
+                        chomping = Some(sign);
+                        rest = &rest[1..];
+                    }
+                    Some(digit @ '1'..='9') if indentation.is_none() => {
+                        indentation = digit
+                            .to_digit(10)
+                            .and_then(|digit| usize::try_from(digit).ok());
+                        rest = &rest[1..];
+                    }
+                    _ => break,
+                }
+            }
+            if !(rest.is_empty() || rest.starts_with(white)) {
+                return Err(ValueIoError::Malformed);
+            }
+            let rest = trim_white(rest);
+            if !rest.is_empty() {
+                comment(rest)?;
+            }
+            let leading = |text: &str| text.len() - text.trim_start_matches(' ').len();
+            // Without an indicator, the first content line sets the
+            // indentation; one at column zero belongs to the enclosing
+            // mapping, and the scalar has no content lines.
+            let indentation = indentation.unwrap_or_else(|| {
+                lines[line + 1..]
+                    .iter()
+                    .find(|candidate| !trim_white(candidate).is_empty())
+                    .map(|candidate| leading(candidate))
+                    .filter(|count| *count > 0)
+                    .unwrap_or(usize::MAX)
+            });
+            // The content lines: empty lines, and lines indented at least
+            // `indentation`.
+            let mut region: Vec<&str> = Vec::new();
+            let mut next = line + 1;
+            while let Some(candidate) = lines.get(next) {
+                if candidate.trim_start_matches(' ').is_empty() {
+                    if indentation != usize::MAX && leading(candidate) > indentation {
+                        region.push(&candidate[indentation..]);
+                    } else {
+                        region.push("");
+                    }
+                } else if leading(candidate) >= indentation {
+                    let body = &candidate[indentation..];
+                    if !body.chars().all(nb_char) {
+                        return Err(ValueIoError::Malformed);
+                    }
+                    region.push(body);
+                } else {
+                    break;
+                }
+                next += 1;
+            }
+            let last = region.iter().rposition(|body| !body.is_empty());
+            let trailing = last.map_or(region.len(), |last| region.len() - last - 1);
+            let mut text = String::new();
+            if let Some(last) = last {
+                let body = &region[..=last];
+                if folded {
+                    let mut previous_spaced = None;
+                    let mut empty = 0;
+                    for part in body {
+                        if part.is_empty() {
+                            empty += 1;
+                            continue;
+                        }
+                        let spaced = part.starts_with(white);
+                        match previous_spaced {
+                            None => text.push_str(&"\n".repeat(empty)),
+                            Some(false) if !spaced => {
+                                if empty == 0 {
+                                    text.push(' ');
+                                } else {
+                                    text.push_str(&"\n".repeat(empty));
+                                }
+                            }
+                            Some(_) => text.push_str(&"\n".repeat(empty + 1)),
+                        }
+                        text.push_str(part);
+                        previous_spaced = Some(spaced);
+                        empty = 0;
+                    }
+                } else {
+                    text = body.join("\n");
+                }
+                if chomping != Some('-') {
+                    text.push('\n');
+                }
+            }
+            if chomping == Some('+') {
+                text.push_str(&"\n".repeat(trailing));
+            }
+            Ok((Content::Text(text), next))
+        }
+
+        /// The lines after the node: blank and comment lines, the document
+        /// end marker, and entries with an empty key at column zero.
+        fn after_node(rest: &[&str]) -> Result<(), ValueIoError> {
+            let mut empty_keys = 0;
+            let mut ended = false;
+            let mut explicit_open = false;
+            for line in rest {
+                if blank_or_comment(line)? {
+                    continue;
+                }
+                if ended {
+                    return Err(ValueIoError::Malformed);
+                }
+                if let Some(after) = line.strip_prefix("...")
+                    && (after.is_empty() || after.starts_with(white))
+                {
+                    if !blank_or_comment(after)? {
+                        return Err(ValueIoError::Malformed);
+                    }
+                    ended = true;
+                    continue;
+                }
+                let indicator = line.chars().next();
+                let after = line.get(1..).unwrap_or_default();
+                match indicator {
+                    Some(indicator @ ('?' | ':'))
+                        if (after.is_empty() || after.starts_with(white))
+                            && blank_or_comment(after)? =>
+                    {
+                        if indicator == ':' && explicit_open {
+                            explicit_open = false;
+                            continue;
+                        }
+                        empty_keys += 1;
+                        explicit_open = indicator == '?';
+                        if empty_keys > 1 {
+                            // Mapping keys are unique (Sec 3.2.1.1).
+                            return Err(ValueIoError::Malformed);
+                        }
+                    }
+                    _ => return Err(ValueIoError::Malformed),
+                }
+            }
+            Ok(())
+        }
+
+        fn null_spelling(text: &str) -> bool {
+            matches!(text, "" | "~" | "null" | "Null" | "NULL")
+        }
+
+        fn bool_spelling(text: &str) -> Option<bool> {
+            match text {
+                "true" | "True" | "TRUE" => Some(true),
+                "false" | "False" | "FALSE" => Some(false),
+                _ => None,
+            }
+        }
+
+        fn resolve(tag: Option<&str>, content: Content) -> Result<Value, ValueIoError> {
+            let (text, plain) = match content {
+                Content::Empty => (String::new(), None),
+                Content::Plain(text) => (text, Some(true)),
+                Content::Text(text) => (text, Some(false)),
+            };
+            match tag {
+                None => match plain {
+                    None => Ok(Value::Null),
+                    Some(false) => Ok(Value::Str(text)),
+                    Some(true) => {
+                        if null_spelling(&text) {
+                            return Ok(Value::Null);
+                        }
+                        if let Some(value) = bool_spelling(&text) {
+                            return Ok(Value::Bool(value));
+                        }
+                        parse_number(Route::Yaml, &text).or(Ok(Value::Str(text)))
+                    }
+                },
+                Some("" | "!str") => Ok(Value::Str(text)),
+                Some("!null") if null_spelling(&text) => Ok(Value::Null),
+                Some("!bool") => bool_spelling(&text)
+                    .map(Value::Bool)
+                    .ok_or(ValueIoError::Malformed),
+                Some("!int" | "!float") => {
+                    parse_number(Route::Yaml, &text).map_err(|_| ValueIoError::Malformed)
+                }
+                Some("!null") => Err(ValueIoError::Malformed),
+                Some(other) => Ok(Value::Opaque {
+                    type_: other.to_owned(),
+                    fields: BTreeMap::from([("value".to_owned(), Value::Str(text))]),
+                }),
+            }
         }
     }
 

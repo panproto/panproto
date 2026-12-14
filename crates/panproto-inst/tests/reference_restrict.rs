@@ -19,9 +19,12 @@ use panproto_inst::{
 use panproto_reference::enumerate::restrict_and_contraction::{
     ChildBindingSlot, ColumnState, ExpansionState, PairResolutionCase, PairState, TreeFloorCase,
     TreeRestrictCase, TreeRoute, child_binding_cases, column_fate_cases, pair_resolution_cases,
-    release_graphs, release_schemas, survival_classifications, tree_restrict_cases,
+    release_graphs, release_schemas, severed_migrations, survival_classifications,
+    tree_restrict_cases, trees,
 };
-use panproto_reference::lens::{GraphLens as RefGraphLens, tree_get as reference_tree_get};
+use panproto_reference::lens::{
+    GraphLens as RefGraphLens, tree_component_view, tree_get as reference_tree_get,
+};
 use panproto_reference::migration::Migration as RefMigration;
 use panproto_reference::model::{
     Fan as RefFan, GEdge as RefGEdge, Graph as RefGraph, Node as RefNode,
@@ -118,6 +121,7 @@ fn prod_migration(migration: &RefMigration) -> CompiledMigration {
                 )
             })
             .collect(),
+        severed: migration.severed.iter().map(prod_edge).collect(),
         ..CompiledMigration::default()
     };
     for vertex in &migration.conditional {
@@ -464,6 +468,309 @@ fn edge_images_and_contraction_regions_agree_on_the_complete_release_scope() {
     }
     assert_eq!(cases, 57 * 27);
     edge_image_branch_cases();
+}
+
+/// The plan of every severing migration of the release scope, by the
+/// optimized reference, by explicit walks and by production.
+#[test]
+fn severed_plans_agree_on_the_complete_release_scope() {
+    let mut cases = 0usize;
+    for source in release_schemas() {
+        let production_schema = prod_schema(&source);
+        for migration in severed_migrations(&source) {
+            let plan = RestrictPlan::compile(
+                &production_schema,
+                &production_schema,
+                &prod_migration(&migration),
+            )
+            .unwrap();
+            let fates = restrict::edge_image(&source, &source, &migration).unwrap();
+            assert_eq!(fates.len(), plan.edge_image.fates.len());
+            for (edge, expected) in &fates {
+                assert_eq!(
+                    prod_fate(plan.edge_image.fate(&prod_edge(edge)).unwrap()),
+                    ref_fate_without_hop(expected),
+                    "edge {edge:?} under {migration:?}"
+                );
+            }
+            let pairs = restrict::contraction_plan(&source, &source, &migration).unwrap();
+            assert_eq!(
+                pairs,
+                restrict::contraction_plan_by_walks(&source, &source, &migration),
+                "walk oracle under {migration:?}"
+            );
+            assert_eq!(pairs.len(), plan.contraction.pairs.len());
+            for (key, expected) in &pairs {
+                let actual = plan
+                    .contraction
+                    .pair(&key.0.as_str().into(), &key.1.as_str().into())
+                    .expect("same pair domain");
+                assert_eq!(
+                    actual.region.iter().map(ref_edge).collect::<BTreeSet<_>>(),
+                    expected.region
+                );
+                assert!(
+                    actual.region.iter().all(|edge| !plan.severs(edge)),
+                    "a region holds a severed edge"
+                );
+                assert_eq!(actual.bounded, expected.bounded);
+                assert_eq!(
+                    prod_resolution(&actual.resolution),
+                    ref_resolution(&expected.resolution)
+                );
+            }
+            assert!(!plan.preserves_tree_shape());
+            cases += 1;
+        }
+    }
+    println!("{cases} severed plans");
+    assert_eq!(cases, 27 * 416);
+}
+
+/// Graph get with severed edges is graph get of the graph without their
+/// elements, which the complement holds among its dropped edges; synthesized
+/// ids start above the whole source.
+#[test]
+fn severed_graph_get_agrees_on_the_complete_release_scope() {
+    let mut compared = 0usize;
+    let mut successful = 0usize;
+    for source in release_schemas() {
+        let production_schema = prod_schema(&source);
+        let graphs: Vec<RefGraph> = release_graphs(&source)
+            .iter()
+            .flat_map(|graph| [decorated(graph), graph.clone()])
+            .collect();
+        for migration in severed_migrations(&source) {
+            let plan = RestrictPlan::compile(
+                &production_schema,
+                &production_schema,
+                &prod_migration(&migration),
+            )
+            .unwrap();
+            // The migration on the schema without the severed edges, run on
+            // the graph without their elements.
+            let cut_schema = restrict::without_severed(&source, &migration);
+            let uncut = RefMigration {
+                severed: BTreeSet::new(),
+                ..migration.clone()
+            };
+            for graph in &graphs {
+                let reference = restrict::get(&source, &source, &migration, &NoValueLayer, graph);
+                let production = graph_restrict_with_plan(&prod_graph(graph), &plan);
+                let mut pruned = graph.clone();
+                pruned
+                    .edges
+                    .retain(|_, edge| !migration.severed.contains(&edge.label));
+                let by_pruning =
+                    restrict::get(&cut_schema, &source, &uncut, &NoValueLayer, &pruned);
+                match (reference, production, by_pruning) {
+                    (Ok((view, complement)), Ok(production), Ok(by_pruning)) => {
+                        assert_eq!(ref_graph(&production.0), view, "{graph:?} {migration:?}");
+                        assert_eq!(
+                            ref_complement(&production.1),
+                            complement,
+                            "{graph:?} {migration:?}"
+                        );
+                        // Equal modulo synthesis keys: the nodes, the kept
+                        // edges under their ids, and the synthesized edges by
+                        // key.
+                        let by_key = |view: &RefGraph, complement: &RefComplement| {
+                            let kept: BTreeMap<u32, RefGEdge> = view
+                                .edges
+                                .iter()
+                                .filter(|(id, _)| !complement.synthesized_edges.contains_key(id))
+                                .map(|(id, edge)| (*id, edge.clone()))
+                                .collect();
+                            let made: BTreeMap<RefSynthKey, RefGEdge> = complement
+                                .synthesized_edges
+                                .iter()
+                                .map(|(id, key)| (key.clone(), view.edges[id].clone()))
+                                .collect();
+                            (view.nodes.clone(), kept, made)
+                        };
+                        assert_eq!(
+                            by_key(&view, &complement),
+                            by_key(&by_pruning.0, &by_pruning.1)
+                        );
+                        let mut dropped = by_pruning.1.dropped_edges.clone();
+                        dropped.extend(
+                            graph
+                                .edges
+                                .iter()
+                                .filter(|(_, edge)| migration.severed.contains(&edge.label))
+                                .map(|(id, edge)| (*id, edge.clone())),
+                        );
+                        assert_eq!(complement.dropped_edges, dropped);
+                        assert_eq!(complement.dropped_nodes, by_pruning.1.dropped_nodes);
+                        successful += 1;
+                    }
+                    (Err(reference), Err(production), Err(by_pruning)) => {
+                        assert_eq!(production_error(&production), reference_error(&reference));
+                        assert_eq!(reference_error(&reference), reference_error(&by_pruning));
+                    }
+                    outcome => panic!("{graph:?} under {migration:?}: {outcome:?}"),
+                }
+                compared += 1;
+            }
+        }
+    }
+    println!("{compared} severed graph gets, {successful} successful");
+    assert!(successful > 0);
+}
+
+/// Tree get with severed edges agrees with the reference, and its view is the
+/// root component of the graph view.
+#[test]
+fn severed_tree_get_is_the_root_component_of_graph_get() {
+    let mut compared = 0usize;
+    let mut successful = 0usize;
+    for source in release_schemas() {
+        let production_schema = prod_schema(&source);
+        let all = trees(&source, 4);
+        for migration in severed_migrations(&source) {
+            let production_migration = prod_migration(&migration);
+            let plan = RestrictPlan::compile(
+                &production_schema,
+                &production_schema,
+                &production_migration,
+            )
+            .unwrap();
+            let reference_plan = restrict::compile(&source, &source, &migration).unwrap();
+            let lens = RefGraphLens::new(
+                &source,
+                &source,
+                &migration,
+                &reference_plan,
+                &BTreeMap::new(),
+                &NoValueLayer,
+            )
+            .unwrap();
+            for tree in &all {
+                let production = prod_tree(tree);
+                let view = wtype_restrict_with_plan(&production, &plan);
+                match (
+                    &view,
+                    tree_component_view(&lens, tree).expect("a fanless tree"),
+                ) {
+                    (Ok((view, _)), Ok(expected)) => {
+                        assert_eq!(ref_tree(view), expected, "{tree:?} under {migration:?}");
+                        let graph = GInstance::from_wtype(&production).unwrap();
+                        if let Ok((graph_view, _)) = graph_restrict_with_plan(&graph, &plan) {
+                            let component =
+                                root_component(&graph_view, &production_schema, tree.root);
+                            assert_eq!(ref_tree(view).nodes, component.nodes);
+                            assert_eq!(
+                                view.arcs
+                                    .iter()
+                                    .map(|(p, c, e)| (*p, *c, ref_edge(e)))
+                                    .collect::<BTreeSet<_>>(),
+                                component.arcs.iter().cloned().collect::<BTreeSet<_>>()
+                            );
+                        }
+                        successful += 1;
+                    }
+                    // The engines meet the refusals of a tree in different
+                    // orders, so only which of them refuse is compared.
+                    (Err(production), Err(reference)) => assert_eq!(
+                        matches!(production, RestrictError::RootPruned),
+                        matches!(reference, RefRestrictError::RootPruned { .. }),
+                        "{tree:?} under {migration:?}"
+                    ),
+                    (production, reference) => {
+                        panic!("{tree:?} under {migration:?}: {production:?} / {reference:?}")
+                    }
+                }
+                compared += 1;
+            }
+        }
+    }
+    println!("{compared} severed tree gets, {successful} successful");
+    assert!(successful > 0);
+}
+
+#[test]
+fn a_severed_edge_is_a_source_edge_without_an_explicit_image() {
+    let source = RefSchema::default()
+        .vertex("a", "record")
+        .vertex("b", "record")
+        .edge("a", "b", "prop", Some("x"));
+    let x = RefEdge::new("a", "b", "prop", Some("x"));
+    let identity = RefMigration {
+        surviving_verts: ["a", "b"].into_iter().map(str::to_owned).collect(),
+        ..RefMigration::default()
+    };
+    let mut mapped = identity.clone();
+    mapped.severed.insert(x.clone());
+    mapped.edge_remap.insert(x.clone(), x.clone());
+    assert!(matches!(
+        restrict::compile(&source, &source, &mapped),
+        Err(RefPlanError::SeveredEdgeHasImage { .. })
+    ));
+    let schema = prod_schema(&source);
+    assert!(matches!(
+        RestrictPlan::compile(&schema, &schema, &prod_migration(&mapped)),
+        Err(RestrictError::SeveredEdgeHasImage { edge, image })
+            if *edge == prod_edge(&x) && *image == prod_edge(&x)
+    ));
+    let mut undeclared = identity;
+    undeclared
+        .severed
+        .insert(RefEdge::new("a", "b", "prop", Some("y")));
+    assert!(matches!(
+        restrict::compile(&source, &source, &undeclared),
+        Err(RefPlanError::UndeclaredSeveredEdge { .. })
+    ));
+    assert!(matches!(
+        RestrictPlan::compile(&schema, &schema, &prod_migration(&undeclared)),
+        Err(RestrictError::UndeclaredSeveredEdge { .. })
+    ));
+}
+
+/// The resolver names the image of an edge with no parallel edge that is not
+/// severed: a severed parallel edge does not count.
+#[test]
+fn a_severed_parallel_edge_leaves_the_resolver_one_edge_to_name() {
+    let (x, y) = (
+        RefEdge::new("a", "b", "prop", Some("x")),
+        RefEdge::new("a", "b", "prop", Some("y")),
+    );
+    let source = RefSchema::default()
+        .vertex("a", "record")
+        .vertex("b", "record")
+        .edge("a", "b", "prop", Some("x"))
+        .edge("a", "b", "prop", Some("y"));
+    let target = RefSchema::default()
+        .vertex("a", "record")
+        .vertex("b", "record")
+        .edge("a", "b", "prop", Some("z"));
+    let z = RefEdge::new("a", "b", "prop", Some("z"));
+    let mut migration = RefMigration {
+        surviving_verts: ["a", "b"].into_iter().map(str::to_owned).collect(),
+        resolver: BTreeMap::from([(("a".to_owned(), "b".to_owned()), z.clone())]),
+        ..RefMigration::default()
+    };
+    for (severed, kept) in [(None, None), (Some(&y), Some(&x)), (Some(&x), Some(&y))] {
+        migration.severed = severed.into_iter().cloned().collect();
+        let plan = RestrictPlan::compile(
+            &prod_schema(&source),
+            &prod_schema(&target),
+            &prod_migration(&migration),
+        )
+        .unwrap();
+        let reference = restrict::edge_image(&target, &source, &migration).unwrap();
+        for edge in [&x, &y] {
+            let expected = if kept == Some(edge) {
+                format!("keep:{}", edge_text(&z))
+            } else {
+                "drop".to_owned()
+            };
+            assert_eq!(ref_fate(&reference[edge]), expected);
+            assert_eq!(
+                prod_fate(plan.edge_image.fate(&prod_edge(edge)).unwrap()),
+                expected
+            );
+        }
+    }
 }
 
 fn add_pair_state(
@@ -2425,7 +2732,7 @@ impl restrict::ValueLayer for VisibleFieldLayer {
         view: &RefNode,
         fields: Option<&BTreeMap<String, RefValue>>,
         value: Option<&Option<RefPresence>>,
-    ) -> Result<(BTreeMap<String, RefValue>, Option<RefPresence>), restrict::PutFieldRefusal> {
+    ) -> restrict::Restored {
         NoValueLayer.restore(view, fields, value)
     }
 }

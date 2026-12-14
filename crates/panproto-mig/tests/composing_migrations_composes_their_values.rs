@@ -173,7 +173,7 @@ fn lifting_a_composite_agrees_with_lifting_its_steps() {
     let stepwise =
         lift_wtype(&second_step, &g2, &g3, &step1, protocols).expect("the second step lifts");
 
-    let m12 = compose(&m1, &m2).expect("the two steps compose");
+    let m12 = compose(&m1, &m2, &g1, &g2, &g3).expect("the two steps compose");
     let whole = compile(&g1, &g3, &m12).expect("the composite compiles");
     let composite = lift_wtype(&whole, &g1, &g3, &start, protocols).expect("the composite lifts");
 
@@ -198,7 +198,7 @@ fn a_composite_carries_the_coercion_of_each_step() {
     let m1 = Migration::identity(&vertices, std::slice::from_ref(&edge)).with_coercions(&g1, &g2);
     let m2 = Migration::identity(&vertices, std::slice::from_ref(&edge)).with_coercions(&g2, &g3);
 
-    let m12 = compose(&m1, &m2).expect("the two steps compose");
+    let m12 = compose(&m1, &m2, &g1, &g2, &g3).expect("the two steps compose");
     assert!(
         m12.coercions.contains_key(&Name::from("a")),
         "the composite carries a value action at `a`",

@@ -1,44 +1,187 @@
 //! CDDL (RFC 8610) protocol definition.
 //!
 //! Uses Group A theory: constrained multigraph + W-type.
+//!
+//! A `cddl` schema is read from CDDL text by `panproto_io::data_schema::cddl`
+//! through the bundled tree-sitter CDDL grammar; this crate does not parse
+//! CDDL, and its schema dispatches refuse the protocol and name that reader.
+//! The constants here name what such a schema holds: each rule is a vertex
+//! named by the rule, every other type or group a vertex whose kind is one of
+//! [`KINDS`](crate::data_schema::cddl::KINDS) or a prelude type of
+//! [`PRELUDE`](crate::data_schema::cddl::PRELUDE), joined by the edges of
+//! [`EDGES`](crate::data_schema::cddl::EDGES) and annotated by the
+//! constraints of [`SORTS`](crate::data_schema::cddl::SORTS).
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use panproto_gat::Theory;
-use panproto_schema::{EdgeRule, Protocol, Schema, SchemaBuilder};
+use panproto_schema::{EdgeRule, Protocol};
 
-use crate::emit::{IndentWriter, children_by_edge, find_roots};
-use crate::error::ProtocolError;
 use crate::theories;
+
+/// The edition of CDDL a `cddl` schema is read under: RFC 8610 with the
+/// grammar as RFC 9682 updates it and the control operators RFC 9165 adds.
+pub const EDITION: &str = "RFC 8610, RFC 9165, RFC 9682";
+
+/// The types of the standard prelude (RFC 8610 Appendix D), each a vertex
+/// kind of its own.
+pub const PRELUDE: &[&str] = &[
+    "any",
+    "uint",
+    "nint",
+    "int",
+    "bstr",
+    "bytes",
+    "tstr",
+    "text",
+    "tdate",
+    "time",
+    "number",
+    "biguint",
+    "bignint",
+    "bigint",
+    "integer",
+    "unsigned",
+    "decfrac",
+    "bigfloat",
+    "eb64url",
+    "eb64legacy",
+    "eb16",
+    "encoded-cbor",
+    "uri",
+    "b64url",
+    "b64legacy",
+    "regexp",
+    "mime-message",
+    "cbor-any",
+    "float16",
+    "float32",
+    "float64",
+    "float16-32",
+    "float32-64",
+    "float",
+    "false",
+    "true",
+    "bool",
+    "nil",
+    "null",
+    "undefined",
+];
+
+/// The control operators of RFC 8610 (Section 3.8) and RFC 9165, as
+/// written, with their point.
+pub const CONTROL_OPERATORS: &[&str] = &[
+    ".size", ".bits", ".regexp", ".cbor", ".cborseq", ".within", ".and", ".lt", ".le", ".gt",
+    ".ge", ".eq", ".ne", ".default", ".plus", ".cat", ".det", ".abnf", ".abnfb", ".feature",
+];
+
+/// A map (`{ group }`).
+pub const MAP: &str = "map";
+/// An array (`[ group ]`).
+pub const ARRAY: &str = "array";
+/// A group: a group rule, a parenthesised group, or one alternative of a
+/// group choice.
+pub const GROUP: &str = "group";
+/// A type choice (`a / b`), or a rule that names another rule.
+pub const CHOICE: &str = "choice";
+/// A group entry: its occurrence, key and value.
+pub const ENTRY: &str = "entry";
+/// A literal value (a number, a text string or a byte string) used as a
+/// type.
+pub const VALUE: &str = "value";
+/// A range (`a..b`, `a...b`).
+pub const RANGE: &str = "range";
+/// A type with a control operator (`tstr .size 3`).
+pub const CONTROL: &str = "control";
+/// A tagged data item (`#6.32(tstr)`).
+pub const TAGGED: &str = "tagged";
+/// A major type, with its additional information or simple value (`#7.25`,
+/// `#1`), or any data item (`#`).
+pub const MAJOR: &str = "major";
+/// An unwrapped map, array or tag (`~name`).
+pub const UNWRAP: &str = "unwrap";
+/// A choice built from the values of a group (`&name`, `&(group)`).
+pub const CHOICE_FROM: &str = "choice-from";
+/// A generic rule given its arguments (`name<int, tstr>`).
+pub const GENERIC: &str = "generic";
+/// A generic parameter of a rule.
+pub const PARAMETER: &str = "parameter";
+
+/// Every vertex kind other than the prelude types.
+pub const KINDS: &[&str] = &[
+    MAP,
+    ARRAY,
+    GROUP,
+    CHOICE,
+    ENTRY,
+    VALUE,
+    RANGE,
+    CONTROL,
+    TAGGED,
+    MAJOR,
+    UNWRAP,
+    CHOICE_FROM,
+    GENERIC,
+    PARAMETER,
+];
+
+/// The edges, each with the vertex kinds it leaves; an edge leaving a rule
+/// may leave a vertex of any kind.
+pub const EDGES: &[(&str, &[&str])] = &[
+    ("variant", &[CHOICE]),
+    ("alternative", &[MAP, ARRAY, GROUP]),
+    ("entry", &[MAP, ARRAY, GROUP]),
+    ("key", &[ENTRY]),
+    ("value", &[ENTRY]),
+    ("min", &[RANGE]),
+    ("max", &[RANGE]),
+    ("target", &[CONTROL]),
+    ("controller", &[CONTROL]),
+    ("content", &[TAGGED, UNWRAP]),
+    ("number", &[TAGGED, MAJOR]),
+    ("group", &[CHOICE_FROM]),
+    ("generic", &[GENERIC]),
+    ("argument", &[GENERIC]),
+    ("parameter", &[]),
+];
+
+/// The constraint sorts.
+///
+/// They are a value's literal text (`value`), an entry's
+/// occurrence indicator, bareword or literal key and cut (`occurrence`,
+/// `key`, `cut`), a range's operator (`range`), a control operator
+/// (`operator`), and a major type and its number (`major`, `argument`).
+pub const SORTS: &[&str] = &[
+    "value",
+    "occurrence",
+    "key",
+    "cut",
+    "range",
+    "operator",
+    "major",
+    "argument",
+];
 
 /// Returns the CDDL protocol definition.
 #[must_use]
 pub fn protocol() -> Protocol {
+    let mut obj_kinds: Vec<String> = KINDS.iter().map(|k| (*k).to_owned()).collect();
+    obj_kinds.extend(PRELUDE.iter().map(|k| (*k).to_owned()));
     let mut protocol = Protocol {
         name: "cddl".into(),
         schema_theory: "ThCddlSchema".into(),
         instance_theory: "ThCddlInstance".into(),
-        edge_rules: edge_rules(),
-        obj_kinds: vec![
-            "rule".into(),
-            "group".into(),
-            "map".into(),
-            "array".into(),
-            "choice".into(),
-            "uint".into(),
-            "int".into(),
-            "float".into(),
-            "tstr".into(),
-            "bstr".into(),
-            "bool".into(),
-            "null".into(),
-            "any".into(),
-            "bytes".into(),
-            "text".into(),
-            "tagged".into(),
-        ],
-        constraint_sorts: vec!["size".into(), "range".into(), "default".into()],
+        edge_rules: EDGES
+            .iter()
+            .map(|(kind, sources)| EdgeRule {
+                edge_kind: (*kind).into(),
+                src_kinds: sources.iter().map(|k| (*k).to_owned()).collect(),
+                tgt_kinds: vec![],
+            })
+            .collect(),
+        obj_kinds,
+        constraint_sorts: SORTS.iter().map(|s| (*s).to_owned()).collect(),
         has_order: true,
         has_coproducts: true,
         has_recursion: true,
@@ -54,265 +197,7 @@ pub fn register_theories<S: BuildHasher>(registry: &mut HashMap<String, Theory, 
     theories::register_constrained_multigraph_wtype(registry, "ThCddlSchema", "ThCddlInstance");
 }
 
-/// Parse text-based CDDL rules into a [`Schema`].
-///
-/// Expects syntax like:
-/// ```text
-/// person = {
-///   name: tstr,
-///   age: uint,
-/// }
-/// ```
-///
-/// # Errors
-///
-/// Returns [`ProtocolError`] if parsing fails.
-pub fn parse_cddl(input: &str) -> Result<Schema, ProtocolError> {
-    let proto = protocol();
-    let mut builder = SchemaBuilder::new(&proto);
-
-    // Simplistic line-by-line parser for CDDL rules.
-    let lines: Vec<&str> = input.lines().collect();
-    let mut i = 0;
-
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if trimmed.is_empty() || trimmed.starts_with(';') {
-            i += 1;
-            continue;
-        }
-
-        // Look for rule definition: name = ...
-        if let Some(eq_idx) = trimmed.find(" = ") {
-            let rule_name = trimmed[..eq_idx].trim();
-            let rhs = trimmed[eq_idx + 3..].trim();
-
-            // Every top-level CDDL rule is an entry basepoint: the
-            // rule name is a usable root for instances of this schema.
-            let declared_rule = rule_name.to_owned();
-            if rhs.starts_with('{') {
-                // Map rule.
-                builder = builder.vertex(rule_name, "map", None)?;
-                let (b, new_i) = parse_cddl_members(builder, &lines, i, rule_name, "prop")?;
-                builder = b;
-                i = new_i;
-            } else if rhs.starts_with('[') {
-                // Array rule.
-                builder = builder.vertex(rule_name, "array", None)?;
-                let (b, new_i) = parse_cddl_members(builder, &lines, i, rule_name, "items")?;
-                builder = b;
-                i = new_i;
-            } else if rhs.contains('/') {
-                // Choice rule.
-                builder = builder.vertex(rule_name, "choice", None)?;
-                for (vi, variant) in rhs.split('/').enumerate() {
-                    let variant = variant.trim().trim_end_matches(',');
-                    if !variant.is_empty() {
-                        let variant_id = format!("{rule_name}:variant{vi}");
-                        let kind = cddl_type_to_kind(variant);
-                        builder = builder.vertex(&variant_id, kind, None)?;
-                        builder = builder.edge(rule_name, &variant_id, "variant", Some(variant))?;
-                    }
-                }
-                i += 1;
-            } else {
-                // Simple type alias.
-                let kind = cddl_type_to_kind(rhs.trim_end_matches(','));
-                builder = builder.vertex(rule_name, kind, None)?;
-                i += 1;
-            }
-            builder = builder.entry(&declared_rule);
-        } else {
-            i += 1;
-        }
-    }
-
-    let schema = builder.build()?;
-    Ok(schema)
-}
-
-/// Parse map/array members inside braces or brackets.
-fn parse_cddl_members(
-    mut builder: SchemaBuilder,
-    lines: &[&str],
-    start: usize,
-    parent_id: &str,
-    edge_kind: &str,
-) -> Result<(SchemaBuilder, usize), ProtocolError> {
-    let mut i = start;
-    // Skip the opening line and start looking for members.
-    let first_line = lines[i].trim();
-    let after_eq = first_line
-        .find(" = ")
-        .map_or(first_line, |idx| &first_line[idx + 3..])
-        .trim();
-    // If members are on the same line after '{', parse them.
-    let content_after_brace = after_eq.trim_start_matches('{').trim_start_matches('[');
-    if !content_after_brace.is_empty()
-        && !content_after_brace.starts_with('}')
-        && !content_after_brace.starts_with(']')
-    {
-        builder = parse_cddl_member_line(builder, content_after_brace, parent_id, edge_kind)?;
-    }
-
-    i += 1;
-    while i < lines.len() {
-        let line = lines[i].trim();
-        if line.starts_with('}') || line.starts_with(']') {
-            return Ok((builder, i + 1));
-        }
-        if !line.is_empty() && !line.starts_with(';') {
-            builder = parse_cddl_member_line(builder, line, parent_id, edge_kind)?;
-        }
-        i += 1;
-    }
-
-    Ok((builder, i))
-}
-
-/// Parse a single member line like `name: tstr,`.
-fn parse_cddl_member_line(
-    builder: SchemaBuilder,
-    line: &str,
-    parent_id: &str,
-    edge_kind: &str,
-) -> Result<SchemaBuilder, ProtocolError> {
-    let line = line
-        .trim()
-        .trim_end_matches(',')
-        .trim_end_matches('}')
-        .trim_end_matches(']')
-        .trim();
-    if line.is_empty() {
-        return Ok(builder);
-    }
-
-    // Handle "? key: type" for optional, "key: type" for required.
-    let line = line.trim_start_matches("? ").trim_start_matches('?');
-
-    if let Some(colon_idx) = line.find(':') {
-        let member_name = line[..colon_idx].trim().trim_matches('"');
-        let type_str = line[colon_idx + 1..].trim();
-        let member_id = format!("{parent_id}.{member_name}");
-        let kind = cddl_type_to_kind(type_str);
-        let b = builder.vertex(&member_id, kind, None)?;
-        let b = b.edge(parent_id, &member_id, edge_kind, Some(member_name))?;
-        return Ok(b);
-    }
-
-    Ok(builder)
-}
-
-/// Map CDDL type to vertex kind.
-fn cddl_type_to_kind(type_str: &str) -> &'static str {
-    match type_str.trim() {
-        "uint" => "uint",
-        "int" | "nint" => "int",
-        "float" | "float16" | "float32" | "float64" => "float",
-        "tstr" | "text" => "tstr",
-        "bstr" | "bytes" => "bstr",
-        "bool" => "bool",
-        "null" | "nil" => "null",
-        "any" => "any",
-        _ => "rule",
-    }
-}
-
-/// Map vertex kind to CDDL type.
-fn kind_to_cddl_type(kind: &str) -> &'static str {
-    match kind {
-        "uint" => "uint",
-        "int" => "int",
-        "float" => "float",
-        "tstr" | "text" => "tstr",
-        "bstr" | "bytes" => "bstr",
-        "bool" => "bool",
-        "null" => "null",
-        "any" => "any",
-        _ => "any",
-    }
-}
-
-/// Emit a [`Schema`] as CDDL text.
-///
-/// # Errors
-///
-/// Returns [`ProtocolError`] if emission fails.
-pub fn emit_cddl(schema: &Schema) -> Result<String, ProtocolError> {
-    let structural = &["prop", "items", "variant"];
-    let roots = find_roots(schema, structural);
-
-    let mut w = IndentWriter::new("  ");
-
-    for root in &roots {
-        match root.kind.as_str() {
-            "map" => {
-                w.line(&format!("{} = {{", root.id));
-                w.indent();
-                let props = children_by_edge(schema, &root.id, "prop");
-                for (edge, child) in &props {
-                    let name = edge.name.as_deref().unwrap_or(&child.id);
-                    let type_str = kind_to_cddl_type(&child.kind);
-                    w.line(&format!("{name}: {type_str},"));
-                }
-                w.dedent();
-                w.line("}");
-                w.blank();
-            }
-            "array" => {
-                w.line(&format!("{} = [", root.id));
-                w.indent();
-                let items = children_by_edge(schema, &root.id, "items");
-                for (_, child) in &items {
-                    let type_str = kind_to_cddl_type(&child.kind);
-                    w.line(&format!("{type_str},"));
-                }
-                w.dedent();
-                w.line("]");
-                w.blank();
-            }
-            "choice" => {
-                let variants = children_by_edge(schema, &root.id, "variant");
-                let variant_strs: Vec<&str> = variants
-                    .iter()
-                    .map(|(_, child)| kind_to_cddl_type(&child.kind))
-                    .collect();
-                w.line(&format!("{} = {}", root.id, variant_strs.join(" / ")));
-                w.blank();
-            }
-            _ => {
-                let type_str = kind_to_cddl_type(&root.kind);
-                w.line(&format!("{} = {type_str}", root.id));
-                w.blank();
-            }
-        }
-    }
-
-    Ok(w.finish())
-}
-
-fn edge_rules() -> Vec<EdgeRule> {
-    vec![
-        EdgeRule {
-            edge_kind: "prop".into(),
-            src_kinds: vec!["map".into(), "group".into(), "rule".into()],
-            tgt_kinds: vec![],
-        },
-        EdgeRule {
-            edge_kind: "items".into(),
-            src_kinds: vec!["array".into()],
-            tgt_kinds: vec![],
-        },
-        EdgeRule {
-            edge_kind: "variant".into(),
-            src_kinds: vec!["choice".into()],
-            tgt_kinds: vec![],
-        },
-    ]
-}
-
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -320,6 +205,8 @@ mod tests {
     fn protocol_def() {
         let p = protocol();
         assert_eq!(p.name, "cddl");
+        assert_eq!(p.obj_kinds.len(), KINDS.len() + PRELUDE.len());
+        assert_eq!(p.edge_rules.len(), EDGES.len());
     }
 
     #[test]
@@ -331,32 +218,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_simple() {
-        let input = r"
-person = {
-  name: tstr,
-  age: uint,
-}
-";
-        let schema = parse_cddl(input).expect("should parse");
-        assert!(schema.has_vertex("person"));
-        assert!(schema.has_vertex("person.name"));
-        assert!(schema.has_vertex("person.age"));
-    }
-
-    #[test]
-    fn parse_choice() {
-        let input = "value = tstr / uint / bool\n";
-        let schema = parse_cddl(input).expect("should parse");
-        assert!(schema.has_vertex("value"));
-    }
-
-    #[test]
-    fn roundtrip() {
-        let input = "mytype = tstr\n";
-        let s1 = parse_cddl(input).expect("parse");
-        let emitted = emit_cddl(&s1).expect("emit");
-        let s2 = parse_cddl(&emitted).expect("re-parse");
-        assert_eq!(s1.vertex_count(), s2.vertex_count());
+    fn the_prelude_has_the_forty_types_of_rfc_8610() {
+        assert_eq!(PRELUDE.len(), 40);
+        let mut names = PRELUDE.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 40);
+        assert!(names.iter().all(|n| !KINDS.contains(n)));
     }
 }

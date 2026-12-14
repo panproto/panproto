@@ -19,14 +19,14 @@ use panproto_reference::pages::representation::canonical::{
 };
 use panproto_reference::rel::{self, RelSchema};
 use panproto_reference::restrict::{
-    EngineError, ErrorKey, LayerRefusal, NoValueLayer, PlanError, PredicateRefusal,
-    PutFieldRefusal, RestrictError, ValueLayer, ValueLayerSemantics,
+    LayerRefusal, NoValueLayer, PlanError, PredicateRefusal, PutFieldRefusal, Restored,
+    RestrictError, ValueLayer, ValueLayerSemantics,
 };
 use panproto_reference::schema::{Key, KeyPart, KeyRole, KeyScope, Schema};
 use panproto_reference::table::{
     self, CellFate, DroppedRow, IdentityError, IdentityPolicy, IdentityStatus, RowIdsExhausted,
-    TableBoundaries, TableCheckError, TableComplement, TableLens, TableOperationalError, TablePlan,
-    TablePlanError, TablePutError,
+    TableBoundaries, TableCheckError, TableComplement, TableLens, TablePlan, TablePlanError,
+    TablePutError,
 };
 use panproto_reference::validation::Semantics;
 use panproto_reference::value::{Presence, Value};
@@ -498,15 +498,15 @@ impl ValueLayer for DescribedIdentity {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -541,8 +541,8 @@ impl ValueLayer for RefusingBaselineTransform {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((view.fields.clone(), view.value.clone()))
+    ) -> Restored {
+        Restored::admitted(view.fields.clone(), view.value.clone())
     }
 }
 
@@ -585,8 +585,8 @@ impl ValueLayer for RefusingEditedTransform {
         view: &Node,
         _: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((view.fields.clone(), view.value.clone()))
+    ) -> Restored {
+        Restored::admitted(view.fields.clone(), view.value.clone())
     }
 }
 
@@ -638,29 +638,36 @@ impl ValueLayer for StringIntCandidateLayer {
     fn restore(
         &self,
         view: &Node,
-        _: Option<&BTreeMap<String, Value>>,
+        original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
+    ) -> Restored {
         if view.anchor != "a" {
-            return Ok((view.fields.clone(), view.value.clone()));
+            return Restored::admitted(view.fields.clone(), view.value.clone());
         }
-        let Some(Value::Int(value)) = view.fields.get("key") else {
-            return Err(PutFieldRefusal::TransformNotInvertible {
+        let refused = || Restored {
+            refusals: vec![PutFieldRefusal::TransformNotInvertible {
                 field: "key".to_owned(),
-            });
+            }],
+            ..Restored::admitted(
+                original_fields
+                    .cloned()
+                    .unwrap_or_else(|| view.fields.clone()),
+                view.value.clone(),
+            )
+        };
+        let Some(Value::Int(value)) = view.fields.get("key") else {
+            return refused();
         };
         match self.0 {
-            CandidateRestore::String => Ok((
+            CandidateRestore::String => Restored::admitted(
                 BTreeMap::from([("key".to_owned(), Value::Str(value.to_string()))]),
                 view.value.clone(),
-            )),
-            CandidateRestore::Refuse => Err(PutFieldRefusal::TransformNotInvertible {
-                field: "key".to_owned(),
-            }),
-            CandidateRestore::NonString => Ok((
+            ),
+            CandidateRestore::Refuse => refused(),
+            CandidateRestore::NonString => Restored::admitted(
                 BTreeMap::from([("key".to_owned(), Value::Int(*value))]),
                 view.value.clone(),
-            )),
+            ),
         }
     }
 }
@@ -1261,6 +1268,8 @@ const fn domain_name(error: &PutDomainError) -> &'static str {
         PutDomainError::MalformedFan { .. } => "MalformedFan",
         PutDomainError::SurvivalPredicateRefused { .. } => "SurvivalPredicateRefused",
         PutDomainError::KeyRefused { .. } => "KeyRefused",
+        PutDomainError::ResidueEndpointMoved { .. } => "ResidueEndpointMoved",
+        PutDomainError::CaseBranchSwitched { .. } => "CaseBranchSwitched",
     }
 }
 
@@ -1275,7 +1284,7 @@ const fn refusal_name(refusal: &PredicateRefusal) -> &'static str {
 }
 
 #[test]
-fn put_domain_vocabulary_is_exactly_thirteen_variants() {
+fn put_domain_vocabulary_is_exactly_fourteen_variants() {
     let row = ViewRef::Row(1);
     let edge = ViewRef::Pair(Box::new(SEdge::new("a", "b", "fk", Some("b"))), 1, 2);
     let variants = vec![
@@ -1310,7 +1319,7 @@ fn put_domain_vocabulary_is_exactly_thirteen_variants() {
             reason: FanViolation::MissingParent,
         },
         PutDomainError::SurvivalPredicateRefused {
-            elem: row,
+            elem: row.clone(),
             refusal: PredicateRefusal::NotBoolean {
                 got: "integer".to_owned(),
             },
@@ -1320,8 +1329,18 @@ fn put_domain_vocabulary_is_exactly_thirteen_variants() {
             key: "id".to_owned(),
             reason: panproto_reference::keys::KeyingError::NoCanonicalBytes,
         },
+        PutDomainError::ResidueEndpointMoved {
+            elem: row.clone(),
+            edge: Box::new(SEdge::new("a", "b", "fk", Some("b"))),
+            found: "c".to_owned(),
+        },
+        PutDomainError::CaseBranchSwitched {
+            elem: row,
+            inverted: Some(0),
+            selected: None,
+        },
     ];
-    assert_eq!(variants.len(), 13);
+    assert_eq!(variants.len(), 15);
     assert_eq!(
         variants.iter().map(domain_name).collect::<Vec<_>>(),
         [
@@ -1338,6 +1357,8 @@ fn put_domain_vocabulary_is_exactly_thirteen_variants() {
             "MalformedFan",
             "SurvivalPredicateRefused",
             "KeyRefused",
+            "ResidueEndpointMoved",
+            "CaseBranchSwitched",
         ]
     );
     assert_eq!(
@@ -1345,7 +1366,7 @@ fn put_domain_vocabulary_is_exactly_thirteen_variants() {
             .iter()
             .map(|variant| variant.order_key().0)
             .collect::<Vec<_>>(),
-        (0..13).collect::<Vec<_>>()
+        (0..15).collect::<Vec<_>>()
     );
 }
 
@@ -1419,7 +1440,7 @@ fn domain_check_is_identity_free_while_checked_put_still_checks_identity_first()
 }
 
 #[test]
-fn baseline_transform_refusal_is_typed_operational_incompleteness() {
+fn a_row_whose_baseline_transform_refuses_is_outside_the_put_domain() {
     let schema = two_column_schema(&[("x", "sx")]);
     let migration = Migration {
         surviving_verts: schema.vertices.keys().cloned().collect(),
@@ -1447,29 +1468,32 @@ fn baseline_transform_refusal_is_typed_operational_incompleteness() {
     );
     let (mut view, complement) = must(lens.get(&source));
     // The edited source row is restored from a baseline that holds the
-    // edited cell, and transforming that baseline is refused.
+    // edited cell. Transforming that baseline is refused, so the row keeps
+    // it, and the get of the restored source refuses the row.
     if let Some((_, cells)) = view.rows.get_mut(&0) {
         cells.insert("x".to_owned(), Value::Int(EDITED_REFUSED));
     }
-    let expected = TableOperationalError::Transform {
+    let expected = PutDomainError::SurvivalPredicateRefused {
         elem: ViewRef::Row(0),
-        refusal: LayerRefusal {
-            kind: "test-refusal".to_owned(),
-            detail: "baseline".to_owned(),
+        refusal: PredicateRefusal::EvaluationFailed {
+            message: "baseline".to_owned(),
         },
     };
     assert_eq!(
         table::check_put_domain(&lens, &view, &complement),
-        Err(TableCheckError::Operational(expected.clone()))
+        Err(TableCheckError::Domain {
+            violations: vec![expected.clone()],
+            unresolved_collations: BTreeSet::new(),
+        })
     );
     assert_eq!(
         table::put(&lens, &view, &complement),
-        Err(TablePutError::Operational(expected))
+        Err(TablePutError::Domain(expected))
     );
 }
 
 #[test]
-fn an_inserted_row_refused_by_the_forward_get_is_typed_operational_incompleteness() {
+fn an_inserted_row_refused_by_the_next_get_is_outside_the_put_domain() {
     let schema = two_column_schema(&[("x", "sx")]);
     let migration = Migration {
         surviving_verts: schema.vertices.keys().cloned().collect(),
@@ -1498,29 +1522,27 @@ fn an_inserted_row_refused_by_the_forward_get_is_typed_operational_incompletenes
             BTreeMap::from([("x".to_owned(), Value::Int(1))]),
         ),
     );
-    let expected = TableOperationalError::ForwardGet(RestrictError::At {
-        key: ErrorKey {
-            stage: 0,
-            id: 1,
-            id2: 0,
+    let expected = PutDomainError::SurvivalPredicateRefused {
+        elem: ViewRef::Row(1),
+        refusal: PredicateRefusal::EvaluationFailed {
+            message: "baseline".to_owned(),
         },
-        error: EngineError::Layer(LayerRefusal {
-            kind: "test-refusal".to_owned(),
-            detail: "baseline".to_owned(),
-        }),
-    });
+    };
     assert_eq!(
         table::check_put_domain(&lens, &view, &complement),
-        Err(TableCheckError::Operational(expected.clone()))
+        Err(TableCheckError::Domain {
+            violations: vec![expected.clone()],
+            unresolved_collations: BTreeSet::new(),
+        })
     );
     assert_eq!(
         table::put(&lens, &view, &complement),
-        Err(TablePutError::Operational(expected))
+        Err(TablePutError::Domain(expected))
     );
 }
 
 #[test]
-fn identity_then_operational_then_domain_is_the_checked_put_priority_lattice() {
+fn identity_then_the_domain_report_is_the_checked_put_priority() {
     let source_schema = Schema::default()
         .vertex("t", "record")
         .vertex("hidden", "record");
@@ -1554,20 +1576,25 @@ fn identity_then_operational_then_domain_is_the_checked_put_priority_lattice() {
             .any(|row| complement.dropped_rows.contains_key(row)),
         "the fixture must contain a known IdCollision domain violation"
     );
-    let operational = TableOperationalError::Transform {
+    let collision = PutDomainError::IdCollision {
         elem: ViewRef::Row(1),
-        refusal: LayerRefusal {
-            kind: "test-refusal".to_owned(),
-            detail: "baseline".to_owned(),
+    };
+    let refused = PutDomainError::SurvivalPredicateRefused {
+        elem: ViewRef::Row(1),
+        refusal: PredicateRefusal::EvaluationFailed {
+            message: "baseline".to_owned(),
         },
     };
     assert_eq!(
         table::check_put_domain(&lens, &view, &complement),
-        Err(TableCheckError::Operational(operational.clone()))
+        Err(TableCheckError::Domain {
+            violations: vec![collision.clone(), refused],
+            unresolved_collations: BTreeSet::new(),
+        })
     );
     assert_eq!(
         table::put(&lens, &view, &complement),
-        Err(TablePutError::Operational(operational))
+        Err(TablePutError::Domain(collision))
     );
 
     let mut corrupt = complement;
@@ -2450,15 +2477,15 @@ impl ValueLayer for HiddenB {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -2659,15 +2686,15 @@ impl ValueLayer for KeepWhenOne {
         view: &Node,
         original_fields: Option<&BTreeMap<String, Value>>,
         original_value: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        Ok((
+    ) -> Restored {
+        Restored::admitted(
             original_fields
                 .cloned()
                 .unwrap_or_else(|| view.fields.clone()),
             original_value
                 .cloned()
                 .unwrap_or_else(|| view.value.clone()),
-        ))
+        )
     }
 }
 
@@ -2762,23 +2789,30 @@ impl ValueLayer for DoublingOnly {
     fn restore(
         &self,
         view: &Node,
-        _: Option<&BTreeMap<String, Value>>,
+        original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        let Some(Value::Int(value)) = view.fields.get("x") else {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
+    ) -> Restored {
+        let halved = match view.fields.get("x") {
+            Some(Value::Int(value)) if value % 2 == 0 => Some(value / 2),
+            _ => None,
         };
-        if value % 2 != 0 {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
-        }
-        Ok((
-            BTreeMap::from([("x".to_owned(), Value::Int(value / 2))]),
+        let Some(half) = halved else {
+            return Restored {
+                refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                    field: "x".to_owned(),
+                }],
+                ..Restored::admitted(
+                    original_fields
+                        .cloned()
+                        .unwrap_or_else(|| view.fields.clone()),
+                    view.value.clone(),
+                )
+            };
+        };
+        Restored::admitted(
+            BTreeMap::from([("x".to_owned(), Value::Int(half))]),
             view.value.clone(),
-        ))
+        )
     }
 }
 
@@ -2813,24 +2847,31 @@ impl ValueLayer for DerivedAndInvertible {
     fn restore(
         &self,
         view: &Node,
-        _: Option<&BTreeMap<String, Value>>,
+        original_fields: Option<&BTreeMap<String, Value>>,
         _: Option<&Option<Presence>>,
-    ) -> Result<(BTreeMap<String, Value>, Option<Presence>), PutFieldRefusal> {
-        let Some(Value::Int(value)) = view.fields.get("x") else {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
+    ) -> Restored {
+        let halved = match view.fields.get("x") {
+            Some(Value::Int(value)) if value % 2 == 0 => Some(value / 2),
+            _ => None,
         };
-        if value % 2 != 0 {
-            return Err(PutFieldRefusal::TransformNotInvertible {
-                field: "x".to_owned(),
-            });
-        }
-        let mut fields = BTreeMap::from([("x".to_owned(), Value::Int(value / 2))]);
+        let Some(half) = halved else {
+            return Restored {
+                refusals: vec![PutFieldRefusal::TransformNotInvertible {
+                    field: "x".to_owned(),
+                }],
+                ..Restored::admitted(
+                    original_fields
+                        .cloned()
+                        .unwrap_or_else(|| view.fields.clone()),
+                    view.value.clone(),
+                )
+            };
+        };
+        let mut fields = BTreeMap::from([("x".to_owned(), Value::Int(half))]);
         if view.fields.contains_key("derived") {
             fields.remove("derived");
         }
-        Ok((fields, view.value.clone()))
+        Restored::admitted(fields, view.value.clone())
     }
 }
 

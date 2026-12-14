@@ -1,0 +1,3 @@
+type Query { q: Int }
+"\u{110000}"
+scalar A
