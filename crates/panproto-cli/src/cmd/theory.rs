@@ -467,7 +467,8 @@ pub fn cmd_theory_repl(load: &[PathBuf]) -> Result<()> {
     let banner = [
         "panproto theory REPL",
         "Commands: :load <path> :theories :use <name> :sorts :ops :type <expr>",
-        "          :normalize <expr> :model :instance :q",
+        "          :normalize <expr> :model [depth]",
+        "          :instance <class> in <target> { <bindings> } :quit :q",
     ];
 
     // The prompt closure borrows `engine` so it can read `active` on
