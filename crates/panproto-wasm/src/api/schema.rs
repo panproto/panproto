@@ -906,21 +906,29 @@ fn find_root(
 
 /// Compose two compiled migrations into a single migration.
 ///
-/// Returns a handle to the composed compiled migration.
+/// The composed migration takes its source schema from `m1` and its target
+/// schema from `m2`, so boundary validation in `lift_json` and `get_json`
+/// checks records against the schemas the caller composed. The schema
+/// between them (the target of `m1` and the source of `m2`) is not checked.
+///
+/// Returns a handle to the composed migration, a `MigrationWithSchemas`.
 ///
 /// # Errors
 ///
 /// Returns `JsError` if either handle is invalid or composition fails.
 #[wasm_bindgen]
 pub fn compose_migrations(m1: u32, m2: u32) -> Result<u32, JsError> {
-    let (compiled1, compiled2) = slab::with_two_resources(m1, m2, |r1, r2| {
-        let c1 = slab::as_migration(r1)?;
-        let c2 = slab::as_migration(r2)?;
-        Ok((c1.clone(), c2.clone()))
-    })?;
+    let ((compiled1, src_schema, _), (compiled2, _, tgt_schema)) =
+        slab::with_two_resources(m1, m2, |r1, r2| {
+            Ok((extract_migration_owned(r1)?, extract_migration_owned(r2)?))
+        })?;
 
     let composed = compose_compiled(&compiled1, &compiled2);
-    Ok(slab::alloc(Resource::Migration(composed)))
+    Ok(slab::alloc(Resource::MigrationWithSchemas {
+        compiled: composed,
+        src_schema: std::sync::Arc::new(src_schema),
+        tgt_schema: std::sync::Arc::new(tgt_schema),
+    }))
 }
 
 /// Diff two schemas, returning a `MessagePack`-encoded diff report.
@@ -1290,6 +1298,29 @@ mod tests {
         }
     }
 
+    /// The protocol the nested record schemas are built under.
+    fn nested_protocol_handle() -> u32 {
+        let protocol = panproto_core::schema::Protocol {
+            name: "demo-nested-drop".into(),
+            schema_theory: "ThConstrainedGraph".into(),
+            instance_theory: "ThWType".into(),
+            edge_rules: ["record-schema", "prop"]
+                .into_iter()
+                .map(|kind| panproto_core::schema::EdgeRule {
+                    edge_kind: kind.into(),
+                    src_kinds: vec![],
+                    tgt_kinds: vec![],
+                })
+                .collect(),
+            obj_kinds: ["rec", "rec:body", "object", "string"]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            ..Default::default()
+        };
+        define_protocol(&rmp_serde::to_vec_named(&protocol).unwrap()).unwrap()
+    }
+
     /// `rec:body { text, obj { k, d } }`, or without `obj.d`, built under
     /// `protocol` with the edges out of `rec:body` in the order given.
     fn nested_schema(protocol: u32, with_d: bool, body_edges: [&str; 2]) -> u32 {
@@ -1323,26 +1354,7 @@ mod tests {
     /// restores `d`.
     #[test]
     fn json_round_trip_restores_a_nested_dropped_field() {
-        let protocol = panproto_core::schema::Protocol {
-            name: "demo-nested-drop".into(),
-            schema_theory: "ThConstrainedGraph".into(),
-            instance_theory: "ThWType".into(),
-            edge_rules: ["record-schema", "prop"]
-                .into_iter()
-                .map(|kind| panproto_core::schema::EdgeRule {
-                    edge_kind: kind.into(),
-                    src_kinds: vec![],
-                    tgt_kinds: vec![],
-                })
-                .collect(),
-            obj_kinds: ["rec", "rec:body", "object", "string"]
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            ..Default::default()
-        };
-        let protocol_handle =
-            define_protocol(&rmp_serde::to_vec_named(&protocol).unwrap()).unwrap();
+        let protocol_handle = nested_protocol_handle();
         let src_handle = nested_schema(protocol_handle, true, ["text", "obj"]);
         let tgt_handle = nested_schema(protocol_handle, false, ["obj", "text"]);
         let (src_schema, tgt_schema) = slab::try_get_two(src_handle, tgt_handle, |r1, r2| {
@@ -1393,6 +1405,47 @@ mod tests {
         }
 
         for handle in [migration, tgt_handle, src_handle, protocol_handle] {
+            slab::free(handle);
+        }
+    }
+
+    /// `compose_migrations` gives the composed migration the source schema
+    /// of its first argument and the target schema of its second, so
+    /// `lift_json` and `get_json` validate records against those schemas.
+    /// Composing two identities must therefore accept a record and return
+    /// it unchanged, where a composed migration with no schemas refused it.
+    #[test]
+    fn compose_migrations_keeps_boundary_schemas() {
+        let protocol_handle = nested_protocol_handle();
+        let src_handle = nested_schema(protocol_handle, true, ["text", "obj"]);
+        let tgt_handle = nested_schema(protocol_handle, true, ["text", "obj"]);
+        let identity = |schema: u32| {
+            let schema = slab::try_get(schema, |r| Ok(slab::as_schema(r)?.clone())).unwrap();
+            let compiled = panproto_core::inst::CompiledMigration {
+                surviving_verts: schema.vertices.keys().cloned().collect(),
+                surviving_edges: schema.edges.keys().cloned().collect(),
+                ..Default::default()
+            };
+            slab::alloc(Resource::MigrationWithSchemas {
+                compiled,
+                src_schema: std::sync::Arc::new(schema.clone()),
+                tgt_schema: std::sync::Arc::new(schema),
+            })
+        };
+        let m1 = identity(src_handle);
+        let m2 = identity(tgt_handle);
+        let composed = compose_migrations(m1, m2).unwrap();
+
+        let source = serde_json::json!({ "text": "hello", "obj": { "k": "1", "d": "2" } });
+        let lifted = lift_json(composed, source.to_string().as_bytes(), "rec:body").unwrap();
+        let lifted: serde_json::Value = serde_json::from_slice(&lifted).unwrap();
+        assert_eq!(lifted, source, "lift_json through the composed migration");
+
+        let got = get_json_engine(composed, source.to_string().as_bytes(), "rec:body").unwrap();
+        let got: serde_json::Value = rmp_serde::from_slice(&got).unwrap();
+        assert_eq!(got["view"], source, "get_json through the composed migration");
+
+        for handle in [composed, m1, m2, src_handle, tgt_handle, protocol_handle] {
             slab::free(handle);
         }
     }

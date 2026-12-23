@@ -65,7 +65,7 @@ const source = first.putJson(middle, one.complement, 'user');
 
 `source` is `{ name: 'Alicia' }`.
 
-The SDK also has composing calls, with limits in 0.79.0. `p.composeLenses(l1, l2)` requires the target schema of `l1` to equal the source schema of `l2`. A migration returned by `p.compose` refuses `liftJson` and `getJson` on records, so apply the two migrations in turn. `chainA.compose(chainB)` composes [protolens chains](./protolenses.md), but instantiating the result fails when it needs more than one stage.
+The SDK also has composing calls, with limits in 0.79.0. `p.composeLenses(l1, l2)` requires the target schema of `l1` to equal the source schema of `l2`. A migration returned by `p.compose` keeps the source schema of the first migration and the target schema of the second, so `liftJson` and `getJson` check records against those two schemas. The schema between them, the target of the first migration and the source of the second, is not checked. `chainA.compose(chainB)` composes [protolens chains](./protolenses.md), but instantiating the result fails when it needs more than one stage.
 
 ## Check the round-trip laws
 

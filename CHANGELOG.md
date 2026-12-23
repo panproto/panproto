@@ -11,6 +11,10 @@ All notable changes to panproto will be documented in this file.
 - **READMEs follow one structure.** Each crate README gives a one-sentence description, a compiled example, feature flags and related crates. Install instructions say that crates published to crates.io contain no tree-sitter grammars.
 - **The resolution law for preserving registries is removed from the correctness manifest**, since no production function implements it. The manifest registers 206 laws, and 68 tests that no law cited are now registered with the laws they check.
 
+### Fixed
+
+- **A composed migration accepts records** (`panproto-wasm`): `compose_migrations` keeps the source schema of its first migration and the target schema of its second, so `liftJson` and `getJson` on the result validate records against them instead of refusing every record with `input of the restrict did not validate`. The schema between the two migrations is still not checked. ([#461](https://github.com/panproto/panproto/issues/461))
+
 ### Security
 
 - **`git2` 0.22** (`panproto-git`, `panproto-git-remote`, `panproto-cli`, `panproto-c`, `panproto-py`): resolves RUSTSEC-2026-0706. The vendored libgit2 is now 2.0.
