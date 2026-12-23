@@ -60,14 +60,14 @@ Most decisions depend on the schemas and the migration alone. [`RestrictPlan`](h
 - Otherwise, if the migration gives an expansion path from $m(a)$ to $m(b)$, $e$ is resolved as a pair, by the [precedence](#L-restrict-and-contraction-3) below. It is kept under a label, replaced by the path, or recorded as unresolved. An unresolved edge makes a restriction fail when the record contains it between two kept nodes.
 - Otherwise $e$ is dropped.
 
-A kept label joins $m(a)$ to $m(b)$ in $T$, and so does an expansion path. The compiler refuses a migration whose images do not join up, and an expansion of more than 65,536 edges. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-1).
+A kept label joins $m(a)$ to $m(b)$ in $T$, and so does an expansion path. The compiler refuses a migration whose images do not join up, and an expansion of more than 65,536 edges. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-1).
 
 A vertex can be passed through when it does not survive, or when it survives under a predicate that may drop its nodes. Call such a vertex *passable*. For a surviving vertex $a$, let $F_a$ be the set of passable vertices that $a$ reaches along walks whose intermediate vertices are all passable. Let $B_b$ be the set of passable vertices that reach $b$ in the same way. In the example, $F_{\text{person}}$ and $B_{\text{city}}$ both contain just `address`.
 
 <a id="L-restrict-and-contraction-2"></a>
 **Required pairs.** The plan contains the pair $(a,b)$ of surviving vertices exactly when $F_a$ and $B_b$ share a vertex. The source edges recorded for the pair are those on a walk from $a$ to $b$ through one or more passable vertices.
 
-The plan thus has an entry for every pair of vertices that a deletion could disconnect, and for no other pair. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-2).
+The plan thus has an entry for every pair of vertices that a deletion could disconnect, and for no other pair. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-2).
 
 ## Choosing the new edge
 
@@ -78,7 +78,7 @@ The plan thus has an entry for every pair of vertices that a deletion could disc
 2. the edge of $T$ from $a'$ to $b'$, when there is exactly one;
 3. the expansion path that the migration gives for $(a',b')$. Each step of the path is chosen by rules 1 and 2 alone.
 
-If none exists, the pair is recorded as unresolved, and the plan says whether there was no edge or several. The example used rule 2. A second edge from `person` to `city`, such as `birthplace`, would have made the pair ambiguous, and the migration would have to name one. An unresolved pair does not fail the compilation. It fails a restriction whose record needs it. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-3).
+If none exists, the pair is recorded as unresolved, and the plan says whether there was no edge or several. The example used rule 2. A second edge from `person` to `city`, such as `birthplace`, would have made the pair ambiguous, and the migration would have to name one. An unresolved pair does not fail the compilation. It fails a restriction whose record needs it. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-3).
 
 The two choices differ at one point. A pair joined by contraction may take the unique edge of $T$ whatever its name. A direct edge of $S$ does so only if the migration also gives an expansion path for its pair, because otherwise rule 2 is not among the steps for a direct edge. If `person` had an edge `home` to `city` in $S$ and the only such edge in $T$ were `city`, `home` would be dropped unless the migration mapped it or gave an expansion path for the pair.
 
@@ -96,12 +96,12 @@ A walk $x \to z_1 \to \cdots \to z_k \to y$ in the graph realizes the pair $(x,y
 
 $$\operatorname{Realized} = \{(x,y) : x,y \text{ kept, and } x \mathrel{E} z_1 \mathrel{E} \cdots \mathrel{E} z_k \mathrel{E} y \text{ for some } k \ge 1,\ z_i \in D\}.$$
 
-A failure in any step is a typed error that identifies the element. If several steps would fail, the error is that of the first. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-4).
+A failure in any step is a typed error that identifies the element. If several steps would fail, the error is that of the first. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-4).
 
 <a id="L-restrict-and-contraction-13"></a>
 **What is preserved.** Leave the edges of fans aside. After a successful restriction, two surviving nodes are joined by contraction, with one new edge or one expansion path, exactly when the source has a walk from the first to the second that passes through at least one node, and only through dropped nodes that are not fan nodes. The vertices of the two nodes are then a required pair.
 
-Contraction thus keeps every connection that ran through deleted nodes and adds no other. Several such walks between the same two nodes give one edge. A node can be joined to itself when a walk through dropped nodes returns to it. A source edge between two survivors is governed by its fate and is not covered by this law, even when that fate replaces it by an expansion path. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-13).
+Contraction thus keeps every connection that ran through deleted nodes and adds no other. Several such walks between the same two nodes give one edge. A node can be joined to itself when a walk through dropped nodes returns to it. A source edge between two survivors is governed by its fate and is not covered by this law, even when that fate replaces it by an expansion path. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-13).
 
 ## Trees
 
@@ -118,7 +118,7 @@ A tree is restricted by its own engine, which walks down from the root and reads
 
 Then restricting the tree gives the same result as encoding it as a graph, restricting the graph, and reading the graph back as a tree from the root. The synthesized nodes and edges get the same ids, and the complements correspond. The children of a node are its kept children in source order, followed by its synthesized children in the order of their new ids.
 
-The first two conditions make sure that the walk from the root reaches every survivor. Each surviving node below a deleted one is attached to its nearest surviving ancestor, which is the only node that a walk through deleted nodes can start from in a tree. The two engines number new ids from the same starting point, one above the largest id of the encoded graph, with fan nodes counted. Proofs: [agreement](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-5), [ids](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-8), [order of children](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-12).
+The first two conditions make sure that the walk from the root reaches every survivor. Each surviving node below a deleted one is attached to its nearest surviving ancestor, which is the only node that a walk through deleted nodes can start from in a tree. The two engines number new ids from the same starting point, one above the largest id of the encoded graph, with fan nodes counted. Proofs: [agreement](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-5), [ids](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-8), [order of children](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-12).
 
 A synthesized child does not take the place of the child it replaces. If a node's children are $1$, which is expanded, and then $2$, which is kept, the view lists $2$ first.
 
@@ -127,14 +127,14 @@ A synthesized child does not take the place of the child it replaces. If a node'
 <a id="L-restrict-and-contraction-6"></a>
 **Columns follow the schema.** Suppose that the source and target schemas can be read as tables. Then a cell of a surviving row is removed, renamed or kept according to the fate of the schema edge for its column. All renames happen at once, so two columns can exchange names. A column that a field transform writes takes the transform's output, even when a rename also targets it.
 
-Graph and table restriction use one compiled list of column fates. A tree holds the same attributes as child nodes, and there the fate acts on the child. No engine decides a column's fate by looking at the data. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-6).
+Graph and table restriction use one compiled list of column fates. A tree holds the same attributes as child nodes, and there the fate acts on the child. No engine decides a column's fate by looking at the data. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-6).
 
 Transforms and predicates are expressions, and an expression can read a child by its field name.
 
 <a id="L-restrict-and-contraction-7"></a>
 **Repeated names.** If a node has several children under one field name and no field of its own with that name, the name is bound to the list of the children's values, in order and with duplicates. An expression that reads the name directly is refused with `AmbiguousChildField`. If the node has its own field with that name, the name means that field.
 
-When a tree transform rewrites a value that it read from a single child, the new value is stored in the child, so the view does not hold a second copy. In a table the children are rows, which have no value of their own, so the list may be empty. [Proof](../proofs/restrict-and-contraction.md#P-restrict-and-contraction-7).
+When a tree transform rewrites a value that it read from a single child, the new value is stored in the child, so the view does not hold a second copy. In a table the children are rows, which have no value of their own, so the list may be empty. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/restrict-and-contraction.md#P-restrict-and-contraction-7).
 
 ## How this is checked
 

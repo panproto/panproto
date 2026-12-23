@@ -1,7 +1,7 @@
 # Canonical bytes: proofs
 
-These are the proofs for [What a value keeps](../correctness/values.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [What a value keeps](https://panproto.dev/book/correctness/values.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 The value layer preserves both mathematical content and source representation. A decimal retains its scale and special-value payload, a temporal retains its written form, and a binary value distinguishes exact from nearest reading. We call this boundary the **representation-fidelity boundary** (RFB). The RFB separates chronological or numeric comparison from representation equality and makes each loss of source information explicit.
 
@@ -11,9 +11,11 @@ One term is a definition rather than a law. Under a column's nearest-keeping-lex
 
 Every operational claim below uses the **resource-success premise** (Premise A): each requested collection length is representable on the target, and each allocation succeeds. A capacity overflow, stack exhaustion or allocator termination is a process failure, not a `Result` or `Option` outcome of the value operation. Thus a claim that an operation returns is a claim about executions satisfying Premise A; the finite executable counterparts establish this premise through their explicit bounds.
 
-## Representation equality is canonical-byte equality {#P-values-1}
+<a id="P-values-1"></a>
 
-Used at [Representation equality is canonical-byte equality](../correctness/values.md#L-values-1).
+## Representation equality is canonical-byte equality
+
+Used at [Representation equality is canonical-byte equality](https://panproto.dev/book/correctness/values.html#L-values-1).
 
 ### Statement
 
@@ -53,9 +55,11 @@ A pair in which some value lies outside $D$ has no reference result: `representa
 - Differential test: `randomized_values_differential` in `panproto-expr::reference_values`
 - Differential test: `randomized_coercion_differential` in `panproto-inst::reference_coercion`
 
-## Canonical value bytes are injective {#P-values-13}
+<a id="P-values-13"></a>
 
-Used at [Canonical value bytes are injective](../correctness/values.md#L-values-13).
+## Canonical value bytes are injective
+
+Used at [Canonical value bytes are injective](https://panproto.dev/book/correctness/values.html#L-values-13).
 
 ### Statement
 
@@ -89,11 +93,11 @@ A target that violates Assumption W's pointer-width condition, or a held value t
 1. Primitive codes are prefix-determining. A code of fixed length $k$ that is injective (`tag` on bytes, `u8::from` on booleans, `u32`, `u64`, `i64`) is prefix-determining: the first $k$ bytes of $E(x) \cdot s = E(x') \cdot s'$ give $E(x) = E(x')$, hence $x = x'$, and the remaining bytes give $s = s'$. `raw` is prefix-determining on byte strings: the first 8 bytes give $|b| = |b'| = n$, the next $n$ bytes give $b = b'$, and the rest gives $s = s'$. `str` is then prefix-determining because a `String` is determined by its bytes, and `write_digits` because, by N1 and N2, two `Nat`s with the same numeral denote the same number and are equal.
 2. Sequencing. If $E_1$ is prefix-determining on $S_1$ and, for each $x \in S_1$, $E_2^{x}$ is prefix-determining on $S_2(x)$, then $(x, y) \mapsto E_1(x) \cdot E_2^{x}(y)$ is prefix-determining: from $E_1(x) \cdot (E_2^{x}(y) \cdot s) = E_1(x') \cdot (E_2^{x'}(y') \cdot s')$ we get $x = x'$ and $E_2^{x}(y) \cdot s = E_2^{x}(y') \cdot s'$, hence $y = y'$ and $s = s'$. By induction on the number of fields, a writer that emits a finite sequence of prefix-determining fields, where which fields follow may depend on fields already written, is prefix-determining on any set on which the written fields determine the value. A leading tag byte whose value selects the remaining fields is the special case of a first field.
 3. Property 1. Every arm of `write_value` returns `Some` except through `?` on `write_map`, on a list item, or on `write_temporal`. `write_temporal(t)` returns `None` when $t$ is not well formed. When $t$ is well formed it returns `Some`: the complete-layout branch fails only at the `FixedSeconds` arm, which `complete_layout` excludes; the infinity branch fails only for the form `Time`, which `well_formed` excludes for an infinity; and `t.form()` is not `None` for a well-formed finite $t$, since `well_formed` returns `false` in that case. Induction over components gives property 1, and every component of a value of $\mathcal{D}$ lies in $\mathcal{D}$.
-4. Decimal payloads. `write_decimal` is prefix-determining on all of `Decimal`. Its first byte is `u8::from(negative)` $\in \{0, 1\}$ for a finite value, $2$ for an infinity and $3$ for a NaN, so equal first bytes give the same variant and, for a finite value, the same sign flag. A finite value then writes `write_digits(digits)`, the exponent's sign byte and `write_digits` of its magnitude; by N3 an `Int` is the pair of those two fields, and a `DecimalValue` is the triple of flag, digits and exponent. An infinity writes its sign byte; a NaN writes its sign and signalling bytes and `write_digits(payload)`. Steps 1 and 2 conclude.
+4. Decimal payloads. `write_decimal` is prefix-determining on all of `Decimal`. Its first byte is `u8::from(negative)` $`\in \{0, 1\}`$ for a finite value, $2$ for an infinity and $3$ for a NaN, so equal first bytes give the same variant and, for a finite value, the same sign flag. A finite value then writes `write_digits(digits)`, the exponent's sign byte and `write_digits` of its magnitude; by N3 an `Int` is the pair of those two fields, and a `DecimalValue` is the triple of flag, digits and exponent. An infinity writes its sign byte; a NaN writes its sign and signalling bytes and `write_digits(payload)`. Steps 1 and 2 conclude.
 5. Big-integer payloads. `write_bigint` writes the sign byte, `write_digits(significand)` and `write_digits(zeros)`, and a `BigIntValue` is the triple of those fields, so it is prefix-determining on every `BigIntValue`, canonical or not, by steps 1 and 2.
 6. Temporals in the complete layout. Let $t$ be well formed with `complete_layout(t)`. Its first byte is $0$, $1$ or $2$ as $t$ has a date only, a time only, or both (`is_complete` excludes neither), and its `infinity` is `None`. If a date is present, it writes the year value as `i64` and month and day bytes; `complete_layout` makes year, month and day present, the year's `negative_zero` false and its width the canonical width of its value, so the three written numbers determine the date. A separator byte (`T`, `t` or space, three distinct bytes) is written exactly when the separator is present, which by `well_formed` is exactly when both parts are, a fact fixed by the first byte. If a time is present, it writes hour, minute and second bytes, which `is_complete` makes present, and `str(fraction)`. With a time present, the offset is written as $0$ for `Local`, $1$ then `Z` or `z` for `Zulu(Upper)` or `Zulu(Lower)`, $2$ then `i64::from(m)` for `Fixed(m, _)`, and $3$ for `NegZero(_)`; `complete_layout` admits no other offset and fixes the form of `Fixed` and `NegZero` as `Extended`, and `i64::from` is injective on `i16`. Without a time (first byte $0$), `complete_layout` makes the offset `Local`. Thus the written fields determine $t$, and by steps 1 and 2 the writer is prefix-determining on this layout.
 7. Temporals in the extended layout. Let $t$ be well formed with `complete_layout(t)` false. If $t$ is infinite, it writes $6$ for the form `Date` or $7$ for `DateTime` (`well_formed` excludes `Time`), a sign byte ($0$ negative, $1$ positive), and `write_offset_form`: a variant byte $0$ to $4$, then the Zulu case byte $0$, $1$ or $2$, or `i64::from(minutes)` and the injective `offset_form_tag` of the five forms, or that tag alone for `NegZero`, or `i64::from(seconds)` from `i32`. `well_formed` makes date, time and separator `None`, so form, sign and offset determine $t$. If $t$ is finite, its first byte $3$, $4$ or $5$ is `t.form()`, which for a finite value fixes which of date and time are present; then `write_date_form` writes a presence byte for the year and, if present, its value as `i64`, its `negative_zero` byte and its width as `u64` (injective on `usize` under Assumption W), followed by presence bytes and values for month and day; the separator byte follows exactly when the form is `DateTime` (`well_formed`); `write_time_form` writes presence bytes and values for hour, minute and second and `str(fraction)`; and `write_offset_form` the offset. Every field of $t$ is written or fixed by an earlier field, so by steps 1 and 2 the writer is prefix-determining on this layout.
-8. The first bytes of the two layouts lie in $\{0, 1, 2\}$ and $\{3, \ldots, 7\}$ respectively, so by step 2 (a leading byte selecting the layout), `write_temporal` is prefix-determining on all well-formed temporals.
+8. The first bytes of the two layouts lie in $`\{0, 1, 2\}`$ and $`\{3, \ldots, 7\}`$ respectively, so by step 2 (a leading byte selecting the layout), `write_temporal` is prefix-determining on all well-formed temporals.
 9. We prove by structural induction on $v \in \mathcal{D}$ that for every $w \in \mathcal{D}$ and byte strings $s, s'$, $E(v) \cdot s = E(w) \cdot s'$ implies $v = w$ and $s = s'$. The first byte is the variant tag, one per variant, so $w$ has the variant of $v$. The cases: `Bool` (one byte, `u8::from`), `Int` (`i64`), `Float` (`u64` of the bits), `LabeledNull` (`u64`), `Str`, `CidLink` and `Token` (`str`), `Bytes` (`raw`), `Blob` (`str`, `str`, `u64`), `Null` (no payload), `Decimal` (step 4), `BigInt` (step 5) and `Temporal` (step 8, both temporals well formed by property 1); each is prefix-determining by steps 1 and 2. `List`: equal counts give one length $n$, and applying the induction hypothesis to the $n$ items in order (each a component of $v$, hence in $\mathcal{D}$) gives equal items and equal suffixes. `Unknown`, and `Opaque` after its `str(type_)`: equal counts, then for each entry in order `str(key)` by step 1 and the value by the induction hypothesis, so the two maps have the same ascending sequence of entries; a `BTreeMap` is determined by that sequence, so the maps are equal.
 10. Property 2 is step 9 with $s = s' = \epsilon$.
 11. Readers invert the primitive writers. On input $E(x) \cdot s$, each reader returns $x$ and leaves the cursor at $s$: `tag` returns the byte; `u32`, `u64`, `i64` apply `from_le_bytes`, the inverse of `to_le_bytes`; `count` returns the `u64` as `usize`, which succeeds for a length that came from a `usize` (Assumption W); `raw` reads the count and takes that many bytes; `str` applies `String::from_utf8` to the bytes of a `String`, which succeeds with that string; `read_bool` maps $0$ and $1$ back. `read_digits` on `write_digits(n)` reads `n.to_string()`, which has no leading zero unless it is `"0"` (N2), so its check passes, and `Nat::parse` splits the numeral into nine-digit chunks from the right, exactly the limbs `Display` wrote (the top one unpadded), and normalizes, so it returns $n$ (N1).
@@ -106,9 +110,11 @@ A target that violates Assumption W's pointer-width condition, or a held value t
 - Differential test: `canonical_bytes_agree_with_the_reference` in `panproto-inst::reference_coercion`
 - Differential test: `randomized_coercion_differential` in `panproto-inst::reference_coercion`
 
-## Extended temporal forms have distinct canonical bytes {#P-values-21}
+<a id="P-values-21"></a>
 
-Used at [Extended temporal forms have distinct canonical bytes](../correctness/values.md#L-values-21).
+## Extended temporal forms have distinct canonical bytes
+
+Used at [Extended temporal forms have distinct canonical bytes](https://panproto.dev/book/correctness/values.html#L-values-21).
 
 ### Statement
 
@@ -145,9 +151,11 @@ Thus canonical bytes are injective on the whole carrier: on reduced, truncated, 
 - Differential test: `sql_temporal_forms` in `panproto-expr::reduced_temporals`
 - Differential test: `randomized_values_differential` in `panproto-expr::reference_values`
 
-## Special decimals have injective canonical bytes {#P-values-38}
+<a id="P-values-38"></a>
 
-Used at [Special decimals have injective canonical bytes](../correctness/values.md#L-values-38).
+## Special decimals have injective canonical bytes
+
+Used at [Special decimals have injective canonical bytes](https://panproto.dev/book/correctness/values.html#L-values-38).
 
 ### Statement
 

@@ -1,12 +1,12 @@
 # About the proofs
 
-This part holds the proofs of the laws stated in the [Correctness](../correctness/index.md) part. You need it to check an argument or to find the test for a law. To use panproto, the Correctness pages are enough.
+This directory holds the proofs of the laws stated in the [Correctness](https://panproto.dev/book/correctness/index.html) part of the book. You need it to check an argument or to find the test for a law. To use panproto, the Correctness pages are enough.
 
 ## What is proved
 
 The proofs concern the functions of the reference model, [`panproto-reference`](https://github.com/panproto/panproto/tree/main/crates/panproto-reference). They are written by hand and have not been checked by a proof assistant. Production is compared with the model by the tests at the end of each proof. Where an argument depends on a condition that is tested and not proved, the proof states the condition.
 
-A law has one number in both parts. The law at `L-values-1` on a Correctness page is proved at `P-values-1` here. Each entry has the same parts: the statement, the inputs outside its domain, the definitions it uses, the proof, and the tests.
+A law has one number in both places. The law at `L-values-1` on a Correctness page is proved at `P-values-1` here. Each entry has the same parts: the statement, the inputs outside its domain, the definitions it uses, the proof, and the tests.
 
 ## Assumptions
 
@@ -28,7 +28,7 @@ Code font marks a function or type of the model, and mathematical symbols name w
 
 | Notation | Meaning |
 |---|---|
-| $\operatorname{get}_\ell$, $\operatorname{put}_\ell$ | the two directions of the lens $\ell$ |
+| $`\mathrm{get}_\ell`$, $`\mathrm{put}_\ell`$ | the two directions of the lens $\ell$ |
 | $p \mathbin{;} q$ | the path $p$ followed by the path $q$ |
 | $\Delta_F$, $\Sigma_F$, $\Pi_F$ | the three operations that move data along a schema map $F$ |
 | $\Sigma \dashv \Delta$ | $\Sigma$ is left adjoint to $\Delta$ |

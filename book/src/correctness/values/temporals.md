@@ -53,7 +53,7 @@ The laws concern *well-formed* values. These are the values that parsing can ret
 1. If `parse_as` reads the text $t$ under the descriptor $F$ and returns $v$, then $v$ displays as $t$ and has the descriptor $F$.
 2. If $v$ is well formed, then its text, read under its own descriptor, gives $v$.
 
-A value stores each field with the details that a number would lose, for instance the separator, the case of `Z`, the width of the offset and every digit of the fraction. Display writes these details in the order in which parsing reads them. Proofs: [parsing](../../proofs/temporals.md#P-values-15), [display](../../proofs/temporals.md#P-values-16).
+A value stores each field with the details that a number would lose, for instance the separator, the case of `Z`, the width of the offset and every digit of the fraction. Display writes these details in the order in which parsing reads them. Proofs: [parsing](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-15), [display](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-16).
 
 The descriptor matters because some texts have more than one reading. `Temporal::parse` chooses a date when a date is possible. `Temporal::parse_union` refuses such a text with the error `AmbiguousTemporal`.
 
@@ -67,7 +67,7 @@ One detail has no text of its own. A YAML timestamp without an offset means UTC,
 3. If $v$ is finite, it displays without an offset, as the local value does. An infinity displays as `infinity` or `-infinity` under every offset.
 4. Reading the text of $v$ under the descriptor of $v$ gives $v$. `parse` and `parse_union` never return the unwritten offset, and `parse_as` returns it only for a descriptor that contains it.
 
-The offset is a separate case of the data type, so equality and encoding see it, while the comparison reads only its zero displacement from UTC. [Proof](../../proofs/temporals.md#P-values-39).
+The offset is a separate case of the data type, so equality and encoding see it, while the comparison reads only its zero displacement from UTC. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-39).
 
 Thus the text of such a value does not identify it. Code that stores one must store its descriptor or its canonical bytes too.
 
@@ -103,7 +103,7 @@ The key of a truncated value is the tuple of its written fields, from the larges
 3. If both are complete, that is, every field of the date, the time or both is present, then they are comparable exactly when they have the same form and are both zoned or both local.
 4. Suppose that $a$ is not truncated and has second $60$. Then $a$ comes after the value that differs from it only in having second $59$, and before every comparable value in the first second of the next minute, whatever the fractions are.
 
-The first part of the key is twice the number of whole seconds since a fixed moment, plus one for a leap second. It is thus equal for two values exactly when they lie in the same second, and then the fractions decide. Appending zeros to a fraction does not change it, so `.5` and `.50` are equal. Item 4 follows because the key of a leap second is odd and lies between two consecutive even numbers. Proofs: [order](../../proofs/temporals.md#P-values-12), [complete values](../../proofs/temporals.md#P-values-20).
+The first part of the key is twice the number of whole seconds since a fixed moment, plus one for a leap second. It is thus equal for two values exactly when they lie in the same second, and then the fractions decide. Appending zeros to a fraction does not change it, so `.5` and `.50` are equal. Item 4 follows because the key of a leap second is odd and lies between two consecutive even numbers. Proofs: [order](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-12), [complete values](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-20).
 
 The offset of a time without a date can move it before or after its day, and the result is not wrapped around midnight. For instance, `23:00-05:00` has the key of 28 hours, so it comes after `01:00Z`.
 
@@ -115,14 +115,14 @@ The offset of a time without a date can move it before or after its day, and the
 2. on every comparability class, the relation "less or equal" is reflexive and transitive, and it holds in at least one direction for every pair;
 3. every comparable pair lies in some comparability class.
 
-A *comparability class* consists of all finite values with the same present fields, the same choice between zoned and local and, if they are truncated, the same offset minutes, together with the infinities that are comparable with them. Within a class all pairs are comparable, and comparison of keys is reflexive and transitive. Proofs: [reversal](../../proofs/temporals.md#P-values-17), [classes](../../proofs/temporals.md#P-values-18).
+A *comparability class* consists of all finite values with the same present fields, the same choice between zoned and local and, if they are truncated, the same offset minutes, together with the infinities that are comparable with them. Within a class all pairs are comparable, and comparison of keys is reflexive and transitive. Proofs: [reversal](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-17), [classes](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-18).
 
 The classes are needed because comparability is not transitive. The truncated dates `--04-12+02:00` and `--04-12Z` are not comparable with each other, and yet both are comparable with a zoned date infinity. A program that sorts should thus sort one class at a time.
 
 <a id="L-values-19"></a>
 **The comparison ignores the written form.** Let $a$ and $b$ be well-formed values that differ at most in the separator, the case of `Z`, the written form of an offset with the same number of seconds, the sign written on the year zero, and zeros at the end of the fraction. Then $a$ and $b$ are chronologically equal, and they compare in the same way with every well-formed value.
 
-None of these details enters the key or the test for comparability. The converse does not hold, since the two texts at the start of this page have different fields and are chronologically equal. [Proof](../../proofs/temporals.md#P-values-19).
+None of these details enters the key or the test for comparability. The converse does not hold, since the two texts at the start of this page have different fields and are chronologically equal. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-19).
 
 ## Counts since 1970
 
@@ -136,7 +136,7 @@ Many columns store a timestamp as an integer count of seconds, milliseconds, mic
 2. If it succeeds, the result is well formed, and `to_epoch_count` returns the original count.
 3. If `to_epoch_count` returns a count for a well-formed value, then `from_epoch_count` returns that value for the count.
 
-The count is divided by the number of units in a second and by the number of seconds in a day, each time rounding down, so a negative count gives a day before 1970 and a nonnegative time of day. Every day number belongs to exactly one date. Each step can thus be undone. Proofs: [from a count](../../proofs/temporals.md#P-values-28), [from a value](../../proofs/temporals.md#P-values-29).
+The count is divided by the number of units in a second and by the number of seconds in a day, each time rounding down, so a negative count gives a day before 1970 and a nonnegative time of day. Every day number belongs to exactly one date. Each step can thus be undone. Proofs: [from a count](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-28), [from a value](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/temporals.md#P-values-29).
 
 The function `to_epoch_count` returns `None` for a value that `from_epoch_count` could not have produced. Such a value has a missing field, a separator other than `T`, a different offset, second $60$, the year `-0000`, or a different number of fraction digits.
 

@@ -86,7 +86,7 @@ The shortest numeral of a zero is the zero of the same sign. The following theor
 
 Item 3 follows from the way the values of a format are spaced. Between two consecutive powers of two they form an evenly spaced grid. The implementation scales $q$ so that the grid becomes the integers, divides, and compares twice the remainder with the divisor. That comparison decides which neighbour is nearer or finds that $q$ is halfway between them. Consecutive values have patterns of opposite parity, so exactly one of the two neighbours is even.
 
-For item 5, consider the numbers that round to $x$. They form an interval around $x$, bounded by the points halfway to the neighbours of $x$. The printer looks for a decimal in the interval with one digit, then with two, and so on, so the first one it finds has the fewest digits. The interval always contains a decimal with at most 17 digits. Proofs: [rounding](../../proofs/floats.md#P-values-43), [shortest printing](../../proofs/floats.md#P-values-9), [binary16](../../proofs/floats.md#P-values-30), [reading back](../../proofs/floats.md#P-values-33).
+For item 5, consider the numbers that round to $x$. They form an interval around $x$, bounded by the points halfway to the neighbours of $x$. The printer looks for a decimal in the interval with one digit, then with two, and so on, so the first one it finds has the fewest digits. The interval always contains a decimal with at most 17 digits. Proofs: [rounding](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/floats.md#P-values-43), [shortest printing](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/floats.md#P-values-9), [binary16](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/floats.md#P-values-30), [reading back](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/floats.md#P-values-33).
 
 The following cases show each part of the rule.
 
@@ -115,7 +115,7 @@ panproto fixes the pattern of a computed NaN. The *canonical NaN* of a format is
 - a NaN that is written in an expression, bound to a variable or returned without a computation keeps its bits;
 - if `str_to_float` reads a text as a NaN, the result is `0xfff8000000000000` when the text begins with `-`, and `0x7ff8000000000000` otherwise.
 
-Each of the nine operations passes its result through one function, which replaces a NaN by the canonical pattern and leaves every other float unchanged. Evaluating a literal or a variable does not call that function. The law assumes that Rust's `f64::is_nan` returns true for the NaN patterns and for no others. [Proof](../../proofs/floats.md#P-values-7).
+Each of the nine operations passes its result through one function, which replaces a NaN by the canonical pattern and leaves every other float unchanged. Evaluating a literal or a variable does not call that function. The law assumes that Rust's `f64::is_nan` returns true for the NaN patterns and for no others. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/floats.md#P-values-7).
 
 Thus $\infty - \infty$ gives the canonical NaN on every platform, and so does the sum of $1$ and a NaN with a payload.
 
@@ -128,7 +128,7 @@ Moving a NaN between formats is different, because no computation takes place. A
 2. A binary64 NaN can be narrowed to $F$ exactly when its last $k$ fraction bits are $0$. If it is narrowed and widened again, the result has the original pattern.
 3. An infinity of $F$ widens to the binary64 infinity of the same sign, which narrows back to it.
 
-A shift to the left by $k$ bits can be undone, and its results are the fractions whose last $k$ bits are $0$. The sign bit is copied, and the quiet flag is the first fraction bit before and after the shift. [Proof](../../proofs/floats.md#P-values-8).
+A shift to the left by $k$ bits can be undone, and its results are the fractions whose last $k$ bits are $0$. The sign bit is copied, and the quiet flag is the first fraction bit before and after the shift. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/floats.md#P-values-8).
 
 For instance, the binary32 NaN `0x7fc00001` widens to `0x7ff8000020000000`. If the last bit of that pattern is set as well, the NaN has no binary32 form, and narrowing refuses it. The functions are [`binary16_widen`](https://docs.rs/panproto-expr/latest/panproto_expr/exact/fn.binary16_widen.html), [`binary16_bits`](https://docs.rs/panproto-expr/latest/panproto_expr/exact/fn.binary16_bits.html) and [`binary32_bits`](https://docs.rs/panproto-expr/latest/panproto_expr/exact/fn.binary32_bits.html).
 
@@ -173,7 +173,7 @@ The numeric key of a decimal is its rank, followed by its number if it is finite
 2. the order is reflexive and transitive, any two decimals are comparable, and exchanging the arguments reverses the result;
 3. infinities and NaNs have the places given by the table of ranks, and two NaNs are equal exactly when their signs and flags are equal.
 
-The implementation does not build the powers of ten that the exponents describe, since `1e1000000000` would need a billion digits. It compares the signs, then the positions of the leading digits, and then the digits from left to right, with zeros added to the shorter text. For numbers with one leading position, that is the numeric order. The order laws in item 2 then hold because comparison of keys has them. Proofs: [finite decimals](../../proofs/decimals.md#P-values-10), [order laws](../../proofs/decimals.md#P-values-35), [special values](../../proofs/decimals.md#P-values-36).
+The implementation does not build the powers of ten that the exponents describe, since `1e1000000000` would need a billion digits. It compares the signs, then the positions of the leading digits, and then the digits from left to right, with zeros added to the shorter text. For numbers with one leading position, that is the numeric order. The order laws in item 2 then hold because comparison of keys has them. Proofs: [finite decimals](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/decimals.md#P-values-10), [order laws](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/decimals.md#P-values-35), [special values](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/decimals.md#P-values-36).
 
 <a id="L-values-11"></a>
 <a id="L-values-37"></a>
@@ -183,7 +183,7 @@ The implementation does not build the powers of ten that the exponents describe,
 2. it finds two decimals equal exactly when they have the same representation, that is, the same sign, digits and exponent, or the same infinity, or the same sign, flag and payload;
 3. it refines the numeric order: if $a$ is numerically less than $b$, then $a$ is less than $b$ in the total order.
 
-Two different finite decimals with the same sign and the same number must have different exponents, so the fourth part of the key separates them. This gives item 2. For item 3, a decimal with a negative sign is never numerically greater than one with a positive sign, so putting the sign first does not contradict the numeric order. Within one sign, both keys continue with the rank and the number. Proofs: [total order](../../proofs/decimals.md#P-values-11), [refinement](../../proofs/decimals.md#P-values-37).
+Two different finite decimals with the same sign and the same number must have different exponents, so the fourth part of the key separates them. This gives item 2. For item 3, a decimal with a negative sign is never numerically greater than one with a positive sign, so putting the sign first does not contradict the numeric order. Within one sign, both keys continue with the rank and the number. Proofs: [total order](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/decimals.md#P-values-11), [refinement](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/decimals.md#P-values-37).
 
 At a given number, the larger exponent comes later among positive decimals. Thus `1.50` is less than `1.5`, whose exponent $-1$ is larger than $-2$. Sorting by the numeric order alone would leave the order of these two open.
 

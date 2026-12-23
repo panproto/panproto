@@ -1,11 +1,11 @@
 # Kan extensions: proofs
 
-These are the proofs for [Moving data along a schema map](../correctness/kan-extensions.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Moving data along a schema map](https://panproto.dev/book/correctness/kan-extensions.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 This page proves the laws of panproto's three Kan extensions along a migration on tables, graphs, and trees. Delta pulls an instance back, Sigma pushes it forward by a quotient, and Pi pushes it forward by a limit. The page also proves the two adjunctions $\Sigma \dashv \Delta \dashv \Pi$ with their hom-set bijections, the squares that make the graph and tree forms conjugates of the table form, and the two constructions that all of these use first: the classification of a schema into tables, relations and columns, and the entity functor a migration states between two classified schemas.
 
-[Migrations and moving data](../explanation/migrations-as-morphisms.md#lift-directions) explains the three operations. The following objects are used throughout.
+[Migrations and moving data](https://panproto.dev/book/explanation/migrations-as-morphisms.html#lift-directions) explains the three operations. The following objects are used throughout.
 
 #### The objects of this page
 
@@ -21,15 +21,17 @@ The **graph form** of an instance has a node per row, one value subtree per cell
 
 #### The finite scopes
 
-Every law below has an exhaustive differential test over a stated scope and a property differential test. The **bounded family** has ten migrations: (i) two tables merged with disjoint columns; (ii) two tables merged with a shared column; (iii) a column rename; (iv) a target column outside the image; (v) a target table outside the image; (vi) a relation carried to a loop across a merge of tables; (vii) a partial self relation; (viii) two columns of one table sent to one column over the alphabet $\{0, 1, n_0, n_1\}$ of two integers and two labelled nulls; (ix) that column merge over the four float bit patterns $+0$, $-0$ and the two quiet NaNs; and (x) an identity carrying a relation. Its objects are every labelled instance of every source and target with at most three rows per table and six in all, every subset of the possible pairs of each relation, every cell drawn from the case's alphabet: 248,552 labelled objects, whose per-case counts are recomputed by a separate product formula. Pi is run at the product bounds 4 and 81.
+Every law below has an exhaustive differential test over a stated scope and a property differential test. The **bounded family** has ten migrations: (i) two tables merged with disjoint columns; (ii) two tables merged with a shared column; (iii) a column rename; (iv) a target column outside the image; (v) a target table outside the image; (vi) a relation carried to a loop across a merge of tables; (vii) a partial self relation; (viii) two columns of one table sent to one column over the alphabet $`\{0, 1, n_0, n_1\}`$ of two integers and two labelled nulls; (ix) that column merge over the four float bit patterns $+0$, $-0$ and the two quiet NaNs; and (x) an identity carrying a relation. Its objects are every labelled instance of every source and target with at most three rows per table and six in all, every subset of the possible pairs of each relation, every cell drawn from the case's alphabet: 248,552 labelled objects, whose per-case counts are recomputed by a separate product formula. Pi is run at the product bounds 4 and 81.
 
 The 3,918,714,467 ordered source-target pairs of the bounded family are covered through a quotient. Two labelled objects of one case and side are in one **hom profile** when one is carried onto the other by a permutation of the rows within each table together with a permutation of the case's labelled-null alphabet. Each profile is represented by the image of least canonical bytes under these permutations, and its size is counted independently as the index of the representative's stabilizer in the permutation group. The bounded family has 18,811 profiles and 19,120,495 ordered representative pairs, whose class sizes multiply out to exactly the 3,918,714,467 labelled pairs. The two blocks on the hom-set bijections prove that the quotient is exact for every observable they check.
 
 The **graph scope** is the encoding spec (a table with one structured column, a table without columns and one relation, every cell one of seven forms: a constant, both null forms, a record subtree, a list subtree, a leaf holding the list the subtree folds to, and a labelled null) with every graph of at most four table nodes in four presentations, the eighteen single-site mutations of every presentation with at most two table nodes at eight sites each, five hom families, and ten graph migrations: four merges, three column cases and three relation merges. The **generated cases** are functors and instances drawn from a seed: up to four tables per side with up to three columns each, up to four relations, tables merged or dropped, columns merged, dropped or missed, at most three rows per table and six in all, and integer, float and labelled-null cells.
 
-## Delta is precomposition {#P-kan-extensions-1}
+<a id="P-kan-extensions-1"></a>
 
-Used at [Delta is precomposition](../correctness/kan-extensions.md#L-kan-extensions-1).
+## Delta is precomposition
+
+Used at [Delta is precomposition](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-1).
 
 ### Statement
 
@@ -59,9 +61,11 @@ Classified schema, instance, conformance, functor, kept part and homomorphism, a
 - Differential test: `not_a_natural_map_names_the_least_row_with_its_pairs` in `panproto-inst::reference_kan`
 - Differential test: `randomized_kan_functoriality_differential` in `panproto-inst::reference_kan`
 
-## Sigma is the quotient of the disjoint union {#P-kan-extensions-2}
+<a id="P-kan-extensions-2"></a>
 
-Used at [Sigma is the quotient of the disjoint union](../correctness/kan-extensions.md#L-kan-extensions-2).
+## Sigma is the quotient of the disjoint union
+
+Used at [Sigma is the quotient of the disjoint union](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-2).
 
 ### Statement
 
@@ -108,13 +112,15 @@ Instance, conformance, functor, kept part, entity category and homomorphism, as 
 - Differential test: `g_sigma_is_the_separated_reflection_of_the_reference_presheaf_sigma` in `panproto-inst::reference_kan`
 - Differential test: `an_extend_agrees_with_the_reference_sigma_and_its_presheaf` in `panproto-inst::reference_kan`
 
-## Pi is the limit of compatible families {#P-kan-extensions-3}
+<a id="P-kan-extensions-3"></a>
 
-Used at [Pi is the limit of compatible families](../correctness/kan-extensions.md#L-kan-extensions-3).
+## Pi is the limit of compatible families
+
+Used at [Pi is the limit of compatible families](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-3).
 
 ### Statement
 
-For every functor $F : S' \to T$ surjective on attributes, every instance $I$ of $S$ and every bound $b$, $\Pi_F I$ is computed from the restriction $I'$ of $I$ to the kept part: at each table $d$ of $T$ with fibre $s_1 < \dots < s_k$, one row per tuple $(r_1, \dots, r_k)$ of rows of $I'$ at $s_1, \dots, s_k$ whose cells at the preimages of each column $\beta$ of $d$ are all equal, that common value being its cell at $\beta$ (a table outside the image has the one empty tuple); at each relation $\rho$ of $T$, the pair $(u, v)$ of rows over $\mathrm{src}(\rho)$ and $\mathrm{tgt}(\rho)$ whenever, for every kept relation $x$ with $F(x) = \rho$, the components of $u$ at $\mathrm{src}(x)$ and of $v$ at $\mathrm{tgt}(x)$ form a pair of $I'$ at $x$ (every pair when no relation is carried to $\rho$). A row of a table whose fibre is one table keeps the id of the row it projects to; every other row takes the next id above every id of $I$, the image tables first by the least table of their fibre, tuples ascending, then the tables outside the image by name. The provenance records each row with its table and tuple. On a homomorphism $h : I \to I'$ with both $\Pi_F I$ and $\Pi_F I'$ within $b$, $\Pi_F h$ sends the row of a tuple to the row of the tuple of its images. Pi creates no labelled null.
+For every functor $F : S' \to T$ surjective on attributes, every instance $I$ of $S$ and every bound $b$, $\Pi_F I$ is computed from the restriction $I'$ of $I$ to the kept part: at each table $d$ of $T$ with fibre $s_1 \lt \dots \lt s_k$, one row per tuple $(r_1, \dots, r_k)$ of rows of $I'$ at $s_1, \dots, s_k$ whose cells at the preimages of each column $\beta$ of $d$ are all equal, that common value being its cell at $\beta$ (a table outside the image has the one empty tuple); at each relation $\rho$ of $T$, the pair $(u, v)$ of rows over $\mathrm{src}(\rho)$ and $\mathrm{tgt}(\rho)$ whenever, for every kept relation $x$ with $F(x) = \rho$, the components of $u$ at $\mathrm{src}(x)$ and of $v$ at $\mathrm{tgt}(x)$ form a pair of $I'$ at $x$ (every pair when no relation is carried to $\rho$). A row of a table whose fibre is one table keeps the id of the row it projects to; every other row takes the next id above every id of $I$, the image tables first by the least table of their fibre, tuples ascending, then the tables outside the image by name. The provenance records each row with its table and tuple. On a homomorphism $h : I \to I'$ with both $\Pi_F I$ and $\Pi_F I'$ within $b$, $\Pi_F h$ sends the row of a tuple to the row of the tuple of its images. Pi creates no labelled null.
 
 ### Outside the domain
 
@@ -127,7 +133,7 @@ Instance, conformance, functor, surjective on attributes, fibre and homomorphism
 ### Proof
 
 1. At a table $d$ the comma category $(d \downarrow F)$ of $\mathcal{E}$ has as objects the pairs $(c, f : d \to F(c))$. The only arrow of $\mathcal{E}(T)$ leaving a table is its identity, so $f = \mathrm{id}_d$ and $F(c) = d$, which makes $c$ a kept table of the fibre (a relation's image is a relation, never $d$). The objects are thus one $(s, \mathrm{id}_d)$ per fibre table $s$, and an arrow $(s, \mathrm{id}_d) \to (s', \mathrm{id}_d)$ is an arrow $u : s \to s'$ of $\mathcal{E}(S')$ with $F(u) = \mathrm{id}_d$, which only the identities are, so there is no arrow between two of them. A compatible family is then one row at each fibre table with no condition linking them; on the entity part it is a tuple of fibre rows. The attribute part adds that the value $\Pi$ assigns to a column $\beta$ of $d$ is the value of every preimage column, so a tuple is admitted exactly when those values agree, and that value is the cell. A table outside the image has an empty fibre, whose one family is the empty tuple; it has no columns because $F$ is surjective on attributes and every column of $d$ is an image only if some fibre table exists.
-2. At a relation $\rho$ the objects of $(\rho \downarrow F)$ are $(x, \mathrm{id}_\rho)$ for each kept relation $x$ with $F(x) = \rho$, $(s, \mathrm{src}_\rho)$ for each table $s$ of the fibre of $\mathrm{src}(\rho)$ and $(s', \mathrm{tgt}_\rho)$ for each table $s'$ of the fibre of $\mathrm{tgt}(\rho)$, the last two kinds distinct even when $\rho$ is a loop; the only arrows besides identities are the legs of each $x$, from $(x, \mathrm{id}_\rho)$ to $(\mathrm{src}(x), \mathrm{src}_\rho)$ and to $(\mathrm{tgt}(x), \mathrm{tgt}_\rho)$. A family is thus a tuple $u$ over the source fibre, a tuple $v$ over the target fibre and, at each $x$, a pair of $I'$ whose legs are $u$ at $\mathrm{src}(x)$ and $v$ at $\mathrm{tgt}(x)$; this is the stated condition, and with nothing carried every pair of tuples is a family.
+2. At a relation $\rho$ the objects of $(\rho \downarrow F)$ are $`(x, \mathrm{id}_\rho)`$ for each kept relation $`x`$ with $`F(x) = \rho`$, $`(s, \mathrm{src}_\rho)`$ for each table $s$ of the fibre of $\mathrm{src}(\rho)$ and $`(s', \mathrm{tgt}_\rho)`$ for each table $`s'`$ of the fibre of $`\mathrm{tgt}(\rho)`$, the last two kinds distinct even when $`\rho`$ is a loop; the only arrows besides identities are the legs of each $`x`$, from $`(x, \mathrm{id}_\rho)`$ to $`(\mathrm{src}(x), \mathrm{src}_\rho)`$ and to $`(\mathrm{tgt}(x), \mathrm{tgt}_\rho)`$. A family is thus a tuple $u$ over the source fibre, a tuple $v$ over the target fibre and, at each $x$, a pair of $I'$ whose legs are $u$ at $\mathrm{src}(x)$ and $v$ at $\mathrm{tgt}(x)$; this is the stated condition, and with nothing carried every pair of tuples is a family.
 3. The result conforms to $T$: each row holds exactly the columns of its table (step 1 assigns each column one value), and each pair joins rows at the endpoints of $\rho$. Its cells are cells of $I'$, which conform, so no labelled null is nested and none is created.
 4. Every product is checked against $b$ before any row is numbered, in the fixed order of the statement (a relation's product reads the numbers of rows Pi admits at its endpoint tables, which are counted first), so a refusal leaves no partial output, `ProductSizeExceeded` comes before any `RowIdsExhausted`, and below the bound the enumeration is complete. The ids are distinct by the argument of [Delta is precomposition](#P-kan-extensions-1), step 2.
 5. For a homomorphism $h : I \to I'$ with both limits within $b$, the images of the components of an admitted tuple agree at every column under the null map of $h$, so they form an admitted tuple of $\Pi_F I'$, and image pairs satisfy the compatibility with carried relations because $h$ preserves pairs. The map keeps tables and is identity- and composite-preserving because it acts componentwise. $\Pi_F h$ is formed from $\Pi_F I$ and $\Pi_F I'$ before $h$ is checked, which is the stated refusal order on maps.
@@ -141,13 +147,15 @@ Instance, conformance, functor, surjective on attributes, fibre and homomorphism
 - Differential test: `not_a_natural_map_names_the_least_row_with_its_pairs` in `panproto-inst::reference_kan`
 - Differential test: `randomized_kan_functoriality_differential` in `panproto-inst::reference_kan`
 
-## Sigma is left adjoint to Delta {#P-kan-extensions-4}
+<a id="P-kan-extensions-4"></a>
 
-Used at [Sigma is left adjoint to Delta](../correctness/kan-extensions.md#L-kan-extensions-4).
+## Sigma is left adjoint to Delta
+
+Used at [Sigma is left adjoint to Delta](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-4).
 
 ### Statement
 
-For every functor $F : S' \to T$, every instance $I$ of $S'$ that Sigma accepts and every instance $J$ of $T$, the unit $\eta_I : I \to \Delta_F \Sigma_F I$ sends each row $r$ at $s$ to its copy $r_s$, with each labelled null of $I$ sent to the representative of its class; the counit $\varepsilon_J : \Sigma_F \Delta_F J \to J$ sends each copy $r_s$ to $r$, with each fresh null of a cell $(r_s, \beta)$ sent to $J(r)(\beta)$. Both are homomorphisms, and the triangle identities $\Delta_F \varepsilon_J \circ \eta_{\Delta_F J} = \mathrm{id}_{\Delta_F J}$ and $\varepsilon_{\Sigma_F I} \circ \Sigma_F \eta_I = \mathrm{id}_{\Sigma_F I}$ hold, compared as homomorphisms. When Sigma clashes on $I$, $\mathrm{Hom}(I, \Delta_F J)$ is empty for every $J$.
+For every functor $F : S' \to T$, every instance $I$ of $S'$ that Sigma accepts and every instance $J$ of $T$, the unit $\eta_I : I \to \Delta_F \Sigma_F I$ sends each row $r$ at $s$ to its copy $r_s$, with each labelled null of $I$ sent to the representative of its class; the counit $\varepsilon_J : \Sigma_F \Delta_F J \to J$ sends each copy $r_s$ to $r$, with each fresh null of a cell $(r_s, \beta)$ sent to $J(r)(\beta)$. Both are homomorphisms, and the triangle identities $`\Delta_F \varepsilon_J \circ \eta_{\Delta_F J} = \mathrm{id}_{\Delta_F J}`$ and $`\varepsilon_{\Sigma_F I} \circ \Sigma_F \eta_I = \mathrm{id}_{\Sigma_F I}`$ hold, compared as homomorphisms. When Sigma clashes on $I$, $\mathrm{Hom}(I, \Delta_F J)$ is empty for every $J$.
 
 ### Outside the domain
 
@@ -172,13 +180,15 @@ Instance, homomorphism and functor, as defined at the top of this page; $\Sigma_
 - Differential test: `maps_and_their_refusals_agree_with_the_reference` in `panproto-inst::reference_kan`
 - Differential test: `sigma_reports_a_clash_whatever_null_ids_remain` in `panproto-inst::reference_kan`
 
-## Delta is left adjoint to Pi {#P-kan-extensions-5}
+<a id="P-kan-extensions-5"></a>
 
-Used at [Delta is left adjoint to Pi](../correctness/kan-extensions.md#L-kan-extensions-5).
+## Delta is left adjoint to Pi
+
+Used at [Delta is left adjoint to Pi](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-5).
 
 ### Statement
 
-For every functor $F : S' \to T$ surjective on attributes, every bound $b$, every instance $J$ of $T$ and every instance $I$ of $S'$, the unit $\mu_J : J \to \Pi_F \Delta_F J$ sends each row $r$ at $d$ to the row whose tuple holds the copy $r_s$ at each table $s$ of the fibre of $d$ (the one row when $d$ is outside the image), and the counit $\kappa_I : \Delta_F \Pi_F I \to I$ sends the copy at $s$ of a row with tuple $t$ to the component of $t$ at $s$; both have the identity null map and are homomorphisms, and the triangle identities $\kappa_{\Delta_F J} \circ \Delta_F \mu_J = \mathrm{id}_{\Delta_F J}$ and $\Pi_F \kappa_I \circ \mu_{\Pi_F I} = \mathrm{id}_{\Pi_F I}$ hold wherever every Pi they read is within $b$.
+For every functor $F : S' \to T$ surjective on attributes, every bound $b$, every instance $J$ of $T$ and every instance $I$ of $S'$, the unit $\mu_J : J \to \Pi_F \Delta_F J$ sends each row $r$ at $d$ to the row whose tuple holds the copy $r_s$ at each table $s$ of the fibre of $d$ (the one row when $d$ is outside the image), and the counit $\kappa_I : \Delta_F \Pi_F I \to I$ sends the copy at $s$ of a row with tuple $t$ to the component of $t$ at $s$; both have the identity null map and are homomorphisms, and the triangle identities $`\kappa_{\Delta_F J} \circ \Delta_F \mu_J = \mathrm{id}_{\Delta_F J}`$ and $`\Pi_F \kappa_I \circ \mu_{\Pi_F I} = \mathrm{id}_{\Pi_F I}`$ hold wherever every Pi they read is within $b$.
 
 ### Outside the domain
 
@@ -202,13 +212,15 @@ Instance, homomorphism, functor, surjective on attributes and fibre, as defined 
 - Differential test: `maps_and_their_refusals_agree_with_the_reference` in `panproto-inst::reference_kan`
 - Differential test: `transposes_and_the_pi_unit_refuse_in_the_stated_order` in `panproto-inst::reference_kan`
 
-## The Sigma and Delta hom-sets are in bijection {#P-kan-extensions-6}
+<a id="P-kan-extensions-6"></a>
 
-Used at [The Sigma and Delta hom-sets are in bijection](../correctness/kan-extensions.md#L-kan-extensions-6).
+## The Sigma and Delta hom-sets are in bijection
+
+Used at [The Sigma and Delta hom-sets are in bijection](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-6).
 
 ### Statement
 
-For every functor $F : S' \to T$, every instance $I$ of $S'$ that Sigma accepts and every instance $J$ of $T$, the forward transpose $\Phi(h) = \Delta_F h \circ \eta_I$, which sends a row $r$ at $s$ to the copy $h(r)_s$, and the inverse transpose $\Phi^{-1}(k) = \varepsilon_J \circ \Sigma_F k$, which sends a row $r$ of $\Sigma_F I$ to the row of $J$ that the copy $k(r)$ copies, are mutually inverse bijections $\mathrm{Hom}(\Sigma_F I, J) \cong \mathrm{Hom}(I, \Delta_F J)$, natural in $I$ and $J$: for homomorphisms $a : I' \to I$, with Sigma accepting $I'$ too, and $c : J \to J'$, $\Phi(c \circ h \circ \Sigma_F a) = \Delta_F c \circ \Phi(h) \circ a$ and $\Phi^{-1}(\Delta_F c \circ k \circ a) = c \circ \Phi^{-1}(k) \circ \Sigma_F a$. The unit and counit are natural: $\Delta_F \Sigma_F a \circ \eta_{I'} = \eta_I \circ a$ and $c \circ \varepsilon_J = \varepsilon_{J'} \circ \Sigma_F \Delta_F c$.
+For every functor $F : S' \to T$, every instance $I$ of $S'$ that Sigma accepts and every instance $J$ of $T$, the forward transpose $\Phi(h) = \Delta_F h \circ \eta_I$, which sends a row $r$ at $s$ to the copy $`h(r)_s`$, and the inverse transpose $`\Phi^{-1}(k) = \varepsilon_J \circ \Sigma_F k`$, which sends a row $`r`$ of $`\Sigma_F I`$ to the row of $`J`$ that the copy $`k(r)`$ copies, are mutually inverse bijections $`\mathrm{Hom}(\Sigma_F I, J) \cong \mathrm{Hom}(I, \Delta_F J)`$, natural in $`I`$ and $`J`$: for homomorphisms $`a : I' \to I`$, with Sigma accepting $`I'`$ too, and $`c : J \to J'`$, $`\Phi(c \circ h \circ \Sigma_F a) = \Delta_F c \circ \Phi(h) \circ a`$ and $`\Phi^{-1}(\Delta_F c \circ k \circ a) = c \circ \Phi^{-1}(k) \circ \Sigma_F a`$. The unit and counit are natural: $`\Delta_F \Sigma_F a \circ \eta_{I'} = \eta_I \circ a`$ and $c \circ \varepsilon_J = \varepsilon_{J'} \circ \Sigma_F \Delta_F c$.
 
 ### Outside the domain
 
@@ -254,7 +266,7 @@ Instance, homomorphism (with the fact that a homomorphism is determined by its r
 
    (v) Production computes the reference's transposes on every labelled member, not only on the representatives. The test `every_labelled_object_has_the_reference_units_and_counits` runs production's units and counits of both adjunctions (Pi at both bounds), with the Sigma, Delta and Pi results and provenance they are built from, on all 248,552 labelled objects and requires the reference's results exactly, each refusal by its typed reason; the transposes, their composites and naturality are executed on the representative pairs only. A transpose of a member pair is fixed by that object-level data and the supplied map. Production computes $\Phi(h)$ as the unit followed by $\Delta_F h$, whose row map sends $r_s$ to the copy of $h(r)$ at $s$ that the Delta provenance names and whose null map is $h$'s on the nulls of $\Delta_F \Sigma_F I$; it computes $\Phi^{-1}(k)$ as $\Sigma_F k$ followed by the counit, where $\Sigma_F k$ sends each row to $k$ of it, each fresh null to the cell its provenance names, and each other null to the representative of $k$'s image of it. Each formula reads rows and nulls only through the object-level provenance and the supplied map, so it commutes with renaming rows within tables and labelled nulls. On a member, production's transposes therefore equal the reference's, whose transports onto the representative pair are the executed transposes by (ii) and (iii).
 
-   The comparison between two members of one profile excludes literal equality for exactly two first-witness payloads, which the algorithms stage in numeric traversal order, and compares complete structural feature sets instead. Let $\tau$ be the bijection the row transport induces on semantic keys: $\mathrm{Row}(r)$ to $\mathrm{Row}(\alpha(r))$, $\mathrm{Cell}(r, c)$ to $\mathrm{Cell}(\alpha(r), c)$, $\mathrm{Attribute}(r, c)$ to $\mathrm{Attribute}(\alpha(r), c)$ and $\mathrm{Relation}(e, r, r')$ to $\mathrm{Relation}(e, \alpha(r), \alpha(r'))$; numeric row, node and edge ids are no semantic keys. First, for `SigmaConstantClash`, each member independently builds the incidence graph whose vertices are the output slots $(\mathrm{Row}(r), \beta)$, the used labelled nulls and the canonical bytes of the constants, with an edge from a slot to each source-cell value mapped into it; its clash-feature set holds $(\mathrm{Row}(r), \beta, \{c, c'\})$ for every slot and every unordered pair of distinct constants in that slot's component. Transporting the complete set of one member through $\tau$ must give the complete set of the other; each returned `SigmaConstantClash` with its constant pair taken unordered must be a member of its own side's set; and both must return exactly the `SigmaConstantClash` variant. Second, for the input graph-to-tree conversion of the bounded leaf graphs, each member independently computes the complete set of semantic node keys with at least two distinct parents and, when there is one root and no such node, the complete set of semantic node keys with no parent chain reaching that root; $\tau$ must carry each complete set to the other member's; a returned `SecondParent` or `Unreached` must be of the same family on both members, with the semantic key of its node in its own side's set; every `RootCount` count must be equal; and the nine other input `NotATree` families (`MissingRoot`, `DanglingEdge`, `PositionedEdge`, `ReservedArc`, `ArcIntoFan`, `RootHasParent`, `FanLabel`, `FanData` and `Fan`) must not occur. Every other payload is compared exactly between members, and on every labelled object the reference and production payloads, these two included, are compared exactly. The member comparisons are executed by the test `exhaustive_kan_every_labelled_member_has_checked_operation_transports` of the reference crate.
+   The comparison between two members of one profile excludes literal equality for exactly two first-witness payloads, which the algorithms stage in numeric traversal order, and compares complete structural feature sets instead. Let $\tau$ be the bijection the row transport induces on semantic keys: $\mathrm{Row}(r)$ to $\mathrm{Row}(\alpha(r))$, $\mathrm{Cell}(r, c)$ to $\mathrm{Cell}(\alpha(r), c)$, $\mathrm{Attribute}(r, c)$ to $\mathrm{Attribute}(\alpha(r), c)$ and $\mathrm{Relation}(e, r, r')$ to $\mathrm{Relation}(e, \alpha(r), \alpha(r'))$; numeric row, node and edge ids are no semantic keys. First, for `SigmaConstantClash`, each member independently builds the incidence graph whose vertices are the output slots $(\mathrm{Row}(r), \beta)$, the used labelled nulls and the canonical bytes of the constants, with an edge from a slot to each source-cell value mapped into it; its clash-feature set holds $`(\mathrm{Row}(r), \beta, \{c, c'\})`$ for every slot and every unordered pair of distinct constants in that slot's component. Transporting the complete set of one member through $\tau$ must give the complete set of the other; each returned `SigmaConstantClash` with its constant pair taken unordered must be a member of its own side's set; and both must return exactly the `SigmaConstantClash` variant. Second, for the input graph-to-tree conversion of the bounded leaf graphs, each member independently computes the complete set of semantic node keys with at least two distinct parents and, when there is one root and no such node, the complete set of semantic node keys with no parent chain reaching that root; $\tau$ must carry each complete set to the other member's; a returned `SecondParent` or `Unreached` must be of the same family on both members, with the semantic key of its node in its own side's set; every `RootCount` count must be equal; and the nine other input `NotATree` families (`MissingRoot`, `DanglingEdge`, `PositionedEdge`, `ReservedArc`, `ArcIntoFan`, `RootHasParent`, `FanLabel`, `FanData` and `Fan`) must not occur. Every other payload is compared exactly between members, and on every labelled object the reference and production payloads, these two included, are compared exactly. The member comparisons are executed by the test `exhaustive_kan_every_labelled_member_has_checked_operation_transports` of the reference crate.
 
    Executing every representative pair and weighting it by the product of its two class sizes thus checks every one of the 3,918,714,467 labelled pairs.
 
@@ -266,9 +278,11 @@ Instance, homomorphism (with the fact that a homomorphism is determined by its r
 - Differential test: `transposes_and_the_pi_unit_refuse_in_the_stated_order` in `panproto-inst::reference_kan`
 - Differential test: `sigma_reports_a_clash_whatever_null_ids_remain` in `panproto-inst::reference_kan`
 
-## The Delta and Pi hom-sets are in bijection {#P-kan-extensions-7}
+<a id="P-kan-extensions-7"></a>
 
-Used at [The Delta and Pi hom-sets are in bijection](../correctness/kan-extensions.md#L-kan-extensions-7).
+## The Delta and Pi hom-sets are in bijection
+
+Used at [The Delta and Pi hom-sets are in bijection](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-7).
 
 ### Statement
 
@@ -289,7 +303,7 @@ Instance, homomorphism (with the fact that a homomorphism is determined by its r
 3. The component formula. When the unit exists, $\Pi_F g \circ \mu_J$ sends $r$ to the row of the tuple $(g(r_s))_s$, which is $\Psi(g)(r)$.
 4. Naturality, from the tuple formula alone, so that only the limits named in the statement are needed. Each side of each equation is a homomorphism, so it suffices that the row maps agree. For $a : J' \to J$, $\Psi(g \circ \Delta_F a)$ sends a row $r$ of $J'$ at $d$ to the row of the tuple $(g((\Delta_F a)(r_s)))_s = (g(a(r)_s))_s$, which is $\Psi(g)(a(r))$, as $a(r)$ lies at $d$. For $c : I \to I'$, $\Psi(c \circ g)$ sends $r$ to the row of the tuple $(c(g(r_s)))_s$, and $\Pi_F c$ sends the row of the tuple $(g(r_s))_s$, which is $\Psi(g)(r)$, to the row of the tuple of its components' images, the same row.
 5. The refusal order is the order in which the transposes form their constituents: the forward transpose forms $\Delta_F J$ and checks the supplied map against it and $I$ before it forms $\Pi_F I$, and the inverse transpose forms $\Pi_F I$, $\Delta_F J$ and the counit's $\Delta_F \Pi_F I$ before it checks the supplied map. The tests `pi_transpose_checks_the_map_before_the_product_bound`, `transposes_and_the_pi_unit_refuse_in_the_stated_order` and `maps_and_their_refusals_agree_with_the_reference` execute this order.
-6. The hom-profile quotient is exact by the argument of [The Sigma and Delta hom-sets are in bijection](#P-kan-extensions-6), step 8, clauses (i) to (v), with the transports of $\Delta_F$ (a copy $(s, r)$ to $(s, \alpha(r))$) and of $\Pi_F$ (a tuple to the tuple of its transported components) in place of Sigma's, and step 4 in place of that block's step 6. In clause (v), production computes $\Psi(g)$ by the tuple formula of the statement, reading the copies from the Delta provenance and the rows from the Pi provenance, with $g$'s null map on the nulls of $J$, and $\Psi^{-1}(k)$ as $\Delta_F k$ followed by the counit; both read rows and nulls only through the object-level provenance and the supplied map. Delta and Pi have no first-witness refusal on the bounded family, so every transported payload is compared exactly.
+6. The hom-profile quotient is exact by the argument of [The Sigma and Delta hom-sets are in bijection](#P-kan-extensions-6), step 8, clauses (i) to (v), with the transports of $\Delta_F$ (a copy $(s, r)$ to $`(s, \alpha(r))`$) and of $\Pi_F$ (a tuple to the tuple of its transported components) in place of Sigma's, and step 4 in place of that block's step 6. In clause (v), production computes $\Psi(g)$ by the tuple formula of the statement, reading the copies from the Delta provenance and the rows from the Pi provenance, with $g$'s null map on the nulls of $J$, and $\Psi^{-1}(k)$ as $\Delta_F k$ followed by the counit; both read rows and nulls only through the object-level provenance and the supplied map. Delta and Pi have no first-witness refusal on the bounded family, so every transported payload is compared exactly.
 
 ### Tests
 
@@ -299,9 +313,11 @@ Instance, homomorphism (with the fact that a homomorphism is determined by its r
 - Differential test: `transposes_and_the_pi_unit_refuse_in_the_stated_order` in `panproto-inst::reference_kan`
 - Differential test: `pi_transpose_checks_the_map_before_the_product_bound` in `panproto-inst::reference_kan`
 
-## Graph Kan extensions are conjugates of the table ones {#P-kan-extensions-8}
+<a id="P-kan-extensions-8"></a>
 
-Used at [Graph Kan extensions are conjugates of the table ones](../correctness/kan-extensions.md#L-kan-extensions-8).
+## Graph Kan extensions are conjugates of the table ones
+
+Used at [Graph Kan extensions are conjugates of the table ones](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-8).
 
 ### Statement
 
@@ -309,7 +325,7 @@ For a classified schema $X$, a graph is **encodable** over $X$ when it passes fi
 
 On encodable graphs the encoding $E_X$ is a table and a layout, and $D_X(E_X G) = G$; for every conforming table $T$ and every layout $L$ on which the decoding succeeds (it refuses exhausted ids or positions and a constructed graph outside the encoding domain), the table of $E_X(D_X(T, L))$ is $T$. A homomorphism of encodable graphs is a map of table nodes whose encodings form a table homomorphism; $E$ is a bijection on these hom-sets that keeps identities and composites.
 
-For a functor $F$, graph Delta, Sigma and Pi are $D \circ X_F \circ E$ for the table operation $X_F$ of [Delta is precomposition](#P-kan-extensions-1), [Sigma is the quotient of the disjoint union](#P-kan-extensions-2) and [Pi is the limit of compatible families](#P-kan-extensions-3). Sigma and Pi encode over the whole source and restrict to the kept part, written $G|_{S'}$, which keeps the nodes at kept tables and value vertices and the edges at kept arrows between them, so $E(G|_{S'})$ is the restriction of $E(G)$. The output layout is chosen from the table provenance. A row node keeps its decorations when it has one source row. The contributing input cells of an output cell are the cell Delta copies, the cells of Pi's tuple at the preimages of its column, or, for Sigma, the input cells of the same row at the kept columns the functor sends to its column. Each output cell takes the subtree of the least contributing input cell in `(table, row, column)` order that, once moved onto the output cell's own arrow, hangs from that arrow's value vertex and still folds to the output cell, else a record-free leaf; for Sigma and Pi a subtree moves forward along the functor (each inner edge to its remap, else to the inner edge of its kind and name from its moved source), and for Delta it moves back onto the source column of the copy (each inner edge to its one preimage inner edge, the move failing when there is none or several). The contributing input pairs of an output pair are, for Sigma, the input pairs $(e, a, b)$ with $F(e)$ its relation; for Delta, the pair the copied pair copies; and for Pi, the input pairs $(x, u_{\mathrm{src}(x)}, v_{\mathrm{tgt}(x)})$ of the kept relations $x$ carried to its relation, $u$ and $v$ its rows' tuples. An output relation edge takes the least recorded position of its contributing pairs' edges, and it takes the recorded id of its contributing pair's edge only when it has exactly one contributing pair and the kept relation $e$ involved (the output's own relation for Delta, the contributing pair's for Sigma and Pi) is the only kept relation sent to $F(e)$ and both endpoint tables of $F(e)$ have one-table fibres. Selected ids are kept at their first occurrence when unclaimed, and every other node and edge is fresh above every input and layout id. An edge with no recorded source (the attribute edge of a fresh leaf, or a relation edge with no contributing pair) is created: at a node with an out-edge that carries a recorded position, the created out-edges take the next positions above the largest such, in ascending edge id, and elsewhere they take none. Whenever the decoded objects in the displayed hom-sets exist, their units, counits and transposes are those of the table adjunctions read through $E$. The resulting hom-set bijections are natural on composites for which every constituent operation is defined. An adjunction on whole graph categories additionally requires those categories to be closed under the three decoded operations; that closure is not asserted for every classified schema.
+For a functor $F$, graph Delta, Sigma and Pi are $D \circ X_F \circ E$ for the table operation $X_F$ of [Delta is precomposition](#P-kan-extensions-1), [Sigma is the quotient of the disjoint union](#P-kan-extensions-2) and [Pi is the limit of compatible families](#P-kan-extensions-3). Sigma and Pi encode over the whole source and restrict to the kept part, written $`G|_{S'}`$, which keeps the nodes at kept tables and value vertices and the edges at kept arrows between them, so $`E(G|_{S'})`$ is the restriction of $E(G)$. The output layout is chosen from the table provenance. A row node keeps its decorations when it has one source row. The contributing input cells of an output cell are the cell Delta copies, the cells of Pi's tuple at the preimages of its column, or, for Sigma, the input cells of the same row at the kept columns the functor sends to its column. Each output cell takes the subtree of the least contributing input cell in `(table, row, column)` order that, once moved onto the output cell's own arrow, hangs from that arrow's value vertex and still folds to the output cell, else a record-free leaf; for Sigma and Pi a subtree moves forward along the functor (each inner edge to its remap, else to the inner edge of its kind and name from its moved source), and for Delta it moves back onto the source column of the copy (each inner edge to its one preimage inner edge, the move failing when there is none or several). The contributing input pairs of an output pair are, for Sigma, the input pairs $(e, a, b)$ with $F(e)$ its relation; for Delta, the pair the copied pair copies; and for Pi, the input pairs $(x, u_{\mathrm{src}(x)}, v_{\mathrm{tgt}(x)})$ of the kept relations $x$ carried to its relation, $u$ and $v$ its rows' tuples. An output relation edge takes the least recorded position of its contributing pairs' edges, and it takes the recorded id of its contributing pair's edge only when it has exactly one contributing pair and the kept relation $e$ involved (the output's own relation for Delta, the contributing pair's for Sigma and Pi) is the only kept relation sent to $F(e)$ and both endpoint tables of $F(e)$ have one-table fibres. Selected ids are kept at their first occurrence when unclaimed, and every other node and edge is fresh above every input and layout id. An edge with no recorded source (the attribute edge of a fresh leaf, or a relation edge with no contributing pair) is created: at a node with an out-edge that carries a recorded position, the created out-edges take the next positions above the largest such, in ascending edge id, and elsewhere they take none. Whenever the decoded objects in the displayed hom-sets exist, their units, counits and transposes are those of the table adjunctions read through $E$. The resulting hom-set bijections are natural on composites for which every constituent operation is defined. An adjunction on whole graph categories additionally requires those categories to be closed under the three decoded operations; that closure is not asserted for every classified schema.
 
 Graph provenance names, for every output node and edge, every input node and edge that contributes to it: a row its source rows, a cell's nodes and edges every node and edge of its contributing input cells as defined above, and a relation edge the input edges of its contributing pairs.
 
@@ -326,7 +342,7 @@ Classified schema, instance, functor, kept part, graph form, encoding and decodi
 1. $D_X(E_X G) = G$. The layout of $E_X G$ records every node's id and decorations, every cell's subtree with its ids and positions, and every relation edge's id and position. $D_X$ lays one table node per row with the recorded decorations, the recorded subtree for every cell (it folds to the cell, because the cell was read from it), and one edge per pair with the recorded id; no recorded id collides, because they are the ids of one graph. So every node and edge of $G$ is rebuilt with its id, data and position.
 2. The table of $E_X(D_X(T, L))$ is $T$ wherever $D_X(T, L)$ succeeds. $D_X$ lays a table node per row with the row's id, a subtree per cell folding to the cell (the selected subtree only when it folds to the cell by canonical bytes, else a leaf holding the cell), and one edge per pair. It runs the five encoding checks on the constructed graph before returning success, so a successful result is encodable even when a public layout contains incompatible decorations or the schema uses a reserved fan kind. Reading it back gives the rows, the cells (the folds) and the pairs of $T$.
 3. Full faithfulness. A map of table nodes is a graph homomorphism exactly when its encoding is a table homomorphism, by definition; distinct node maps encode to distinct row maps; so $E$ is a bijection on hom-sets, and it keeps identities and composites because composition is composition of the node and null maps.
-4. The restriction. $G|_{S'}$ keeps exactly the rows at kept tables, their cells at kept columns with their subtrees, and the pairs at kept relations, which is the restriction of $E(G)$ to the kept part; Sigma and Pi read only the kept part, so encoding the whole source and restricting gives the same table as encoding $G|_{S'}$ over the kept part.
+4. The restriction. $`G|_{S'}`$ keeps exactly the rows at kept tables, their cells at kept columns with their subtrees, and the pairs at kept relations, which is the restriction of $`E(G)`$ to the kept part; Sigma and Pi read only the kept part, so encoding the whole source and restricting gives the same table as encoding $`G|_{S'}`$ over the kept part.
 5. The hom-set bijections transport. For $G$ encodable over the kept part and $H$ over the target, provided $D\Sigma EG$ and $D\Delta EH$ are defined, $\mathrm{Hom}(D \Sigma E G, H) \cong \mathrm{Hom}(\Sigma E G, E H) \cong \mathrm{Hom}(E G, \Delta E H) \cong \mathrm{Hom}(G, D \Delta E H)$: the outer bijections are step 3 together with steps 1 and 2 (the table of $E D$ is the table), the middle one is [The Sigma and Delta hom-sets are in bijection](#P-kan-extensions-6). Each step is natural because $E$ keeps composites, so the composite is natural wherever those composites and decoded objects are defined; its value at an identity gives the transported unit when the required decoded object exists. Delta and Pi transport under the corresponding existence conditions with [The Delta and Pi hom-sets are in bijection](#P-kan-extensions-7).
 6. Layout, ids and provenance. Allocation floors include every id recorded in the layout as well as its reservation sets. The layout rules choose a representative of the output's isomorphism class, which the laws do not observe; they are deterministic because every choice is a least element, a least position or a unique preimage in a fixed order, and the ids are distinct because kept ids are admitted once and outside the row ids and fresh ids lie above every input and layout id. A relation edge's recorded id is subject to the same first-occurrence rule as every other selected id, and created positions lie above every carried position at their node, so they collide with none. The provenance attributes to each row node its source rows, to each node and edge of a cell every node and edge of that cell's contributing input cells, read on the nodes and edges actually decoded for the cell, and to each relation edge the input edges of its contributing pairs.
 7. Execution on the graph scope. The test `encoding_accepts_exactly_the_five_pass_domain` and the tests `graph_encoding_agrees_with_the_reference` and `graph_encoding_refusals_agree_with_the_reference` execute the five passes, their refusals and their payload order; `graph_decoding_agrees_with_the_reference_on_every_table_and_layout` executes steps 1 and 2, record and list subtrees included; `graph_encoding_graph_kan_homs_agree_with_the_reference` executes step 3 and the order of the graph homomorphism refusals; and `graph_encoding_graph_adjunctions_agree_with_the_reference` executes step 5 on the graph adjunctions.
@@ -349,9 +365,11 @@ Classified schema, instance, functor, kept part, graph form, encoding and decodi
 - Differential test: `public_layout_retained_ids_cannot_collide_with_later_fresh_allocations` in `panproto-inst::reference_kan`
 - Differential test: `decoder_node_exhaustion_precedes_competing_edge_exhaustion` in `panproto-inst::reference_kan`
 
-## Table Kan extensions are the encodings of the graph ones {#P-kan-extensions-9}
+<a id="P-kan-extensions-9"></a>
 
-Used at [Table Kan extensions are the encodings of the graph ones](../correctness/kan-extensions.md#L-kan-extensions-9).
+## Table Kan extensions are the encodings of the graph ones
+
+Used at [Table Kan extensions are the encodings of the graph ones](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-9).
 
 ### Statement
 
@@ -359,7 +377,7 @@ For every functor $F$ and every conforming instance $T$ whose record-free decodi
 
 ### Outside the domain
 
-A refusal of the table operation is the graph route's `Adjunction` refusal with the same payload; a table that does not conform is refused by both with the same `NonConforming` reason. The graph route alone can refuse with `NotEncodable` when its constructed output fails an encoding check, or with `NodeIdsExhausted`, `EdgeIdsExhausted` or `EdgePositionsExhausted` when the decoding of $X_F(T)$ has no id or position left. The table operation, holding no value nodes or edges, never meets those allocation refusals: along the merge of $a\{x\}$ and $b\{x\}$ into $m\{x\}$, one row of id `u32::MAX - 2` decodes and table Delta accepts it with copies at `u32::MAX - 2` and `u32::MAX - 1`, while graph Delta needs two more nodes for their leaves and refuses with `NodeIdsExhausted`.
+A refusal of the table operation is the graph route's `Adjunction` refusal with the same payload; a table that does not conform is refused by both with the same `NonConforming` reason. The graph route alone can refuse with `NotEncodable` when its constructed output fails an encoding check, or with `NodeIdsExhausted`, `EdgeIdsExhausted` or `EdgePositionsExhausted` when the decoding of $X_F(T)$ has no id or position left. The table operation, holding no value nodes or edges, never meets those allocation refusals: along the merge of $`a\{x\}`$ and $`b\{x\}`$ into $`m\{x\}`$, one row of id `u32::MAX - 2` decodes and table Delta accepts it with copies at `u32::MAX - 2` and `u32::MAX - 1`, while graph Delta needs two more nodes for their leaves and refuses with `NodeIdsExhausted`.
 
 ### Definitions used
 
@@ -379,9 +397,11 @@ Instance, conformance, encoding and decoding, as defined at the top of this page
 - Differential test: `randomized_kan_hom_bijection_differential` in `panproto-inst::reference_kan`
 - Differential test: `the_graph_route_alone_refuses_when_decoding_runs_out_of_ids` in `panproto-inst::reference_kan`
 
-## Tree Kan extensions are the graph ones read back {#P-kan-extensions-10}
+<a id="P-kan-extensions-10"></a>
 
-Used at [Tree Kan extensions are the graph ones read back](../correctness/kan-extensions.md#L-kan-extensions-10).
+## Tree Kan extensions are the graph ones read back
+
+Used at [Tree Kan extensions are the graph ones read back](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-10).
 
 ### Statement
 
@@ -408,9 +428,11 @@ Functor, kept part, graph form and tree form, as defined at the top of this page
 - Differential test: `bounded_family_kan_objects_agree_with_the_reference` in `panproto-inst::reference_kan`
 - Differential test: `randomized_kan_hom_bijection_differential` in `panproto-inst::reference_kan`
 
-## A migration states one entity functor {#P-kan-extensions-11}
+<a id="P-kan-extensions-11"></a>
 
-Used at [A migration states one entity functor](../correctness/kan-extensions.md#L-kan-extensions-11).
+## A migration states one entity functor
+
+Used at [A migration states one entity functor](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-11).
 
 ### Statement
 
@@ -437,9 +459,11 @@ Classified schema, kept part and functor, as defined at the top of this page. A 
 - Differential test: `randomized_classification_and_entity_functor_differential` in `panproto-inst::reference_kan`
 - Differential test: `entity_functor_orders_attribute_arrows_and_compares_schema_kinds` in `panproto-inst::reference_kan`
 
-## Classification {#P-kan-extensions-12}
+<a id="P-kan-extensions-12"></a>
 
-Used at [Classification](../correctness/kan-extensions.md#L-kan-extensions-12).
+## Classification
+
+Used at [Classification](https://panproto.dev/book/correctness/kan-extensions.html#L-kan-extensions-12).
 
 ### Statement
 

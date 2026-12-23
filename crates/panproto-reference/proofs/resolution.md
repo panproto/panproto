@@ -1,7 +1,7 @@
 # Reference resolution: proofs
 
-These are the proofs for [Reference resolution](../correctness/resolution.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Reference resolution](https://panproto.dev/book/correctness/resolution.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 Reference resolution turns literals, paths, variables, inline identities, and standoff coordinates into graph edges. Put runs in the other direction: an edited edge rewrites the source occurrence that produced it. The complement makes this bidirectional reading possible by retaining occurrence identities, unresolved literals, variable-definition occurrences, redirected fragments, inline fragments, span identities, external context, and the original tree root.
 
@@ -19,9 +19,11 @@ Variable sources use the same cardinality and null-presence rules as key-value s
 
 The reference operations are in the `resolution` module of [`panproto-reference`](https://github.com/panproto/panproto/tree/main/crates/panproto-reference). The principal carrier contains all eight subsets of targets `{a,b,c}` and every one-step add, delete, and retarget candidate induced by each subset. This gives eight source states and 48 candidate edits, of which 24 lie in the independent put domain. Separate finite carriers cover URI directives, standoff coordinates, inherited bases, key equalities, guarded declarations, and variable definitions. These bounds support exhaustive comparison; the statements themselves are not restricted to the finite carriers.
 
-## Get followed by put restores the source exactly {#P-resolution-1}
+<a id="P-resolution-1"></a>
 
-Used at [Get followed by put restores the source exactly](../correctness/resolution.md#L-resolution-1).
+## Get followed by put restores the source exactly
+
+Used at [Get followed by put restores the source exactly](https://panproto.dev/book/correctness/resolution.html#L-resolution-1).
 
 ### Statement
 
@@ -78,13 +80,15 @@ Put thus returns $s$ exactly. The differential executes these steps in the refer
 - Production test: `resolution_complement::tests::definition_occurrences_extend_the_legacy_complement_prefix` in `panproto-inst`
 - Differential test: `standoff_malformed_words_refuse_before_becoming_empty_occurrence_sets` in `panproto-io::resolution_corpus`
 
-## Put followed by get returns the edited view modulo synthesized presentation {#P-resolution-2}
+<a id="P-resolution-2"></a>
 
-Used at [Put followed by get returns the edited view modulo synthesized presentation](../correctness/resolution.md#L-resolution-2).
+## Put followed by get returns the edited view modulo synthesized presentation
+
+Used at [Put followed by get returns the edited view modulo synthesized presentation](https://panproto.dev/book/correctness/resolution.html#L-resolution-2).
 
 ### Statement
 
-Let $(v,c)=\operatorname{get}_R(s)$ and let $v'$ be a view admitted by the resolution put domain. If $s'=\operatorname{put}_R(v',c)$ and $(v'',c')=\operatorname{get}_R(s')$, then $v''$ and $v'$ are equal after the unique coherent renaming determined by their synthesis indices. The renaming fixes source carriers and maps resolution edges and span nodes with the same synthesis key. It preserves labels, endpoints after renaming, fields, values, positions, and occurrence order. A successful put has this property because its last step reads the source it built again and refuses any mismatch. Which candidates succeed is the subject of [L-resolution-3](#P-resolution-3).
+Let $(v,c)=\mathrm{get}_R(s)$ and let $v'$ be a view admitted by the resolution put domain. If $s'=\mathrm{put}_R(v',c)$ and $(v'',c')=\mathrm{get}_R(s')$, then $v''$ and $v'$ are equal after the unique coherent renaming determined by their synthesis indices. The renaming fixes source carriers and maps resolution edges and span nodes with the same synthesis key. It preserves labels, endpoints after renaming, fields, values, positions, and occurrence order. A successful put has this property because its last step reads the source it built again and refuses any mismatch. Which candidates succeed is the subject of [L-resolution-3](#P-resolution-3).
 
 ### Outside the domain
 
@@ -102,7 +106,7 @@ A standoff word uses two raw coordinate parts. Recorded rewrites and removals pr
 
 ### Proof
 
-Let $(v,c)=\operatorname{get}_R(s)$, let $v'$ be admitted, and let $s'=\operatorname{put}_R(v',c)$ be the successful put assumed in the statement. Put writes, for every holder and declaration, the sequence determined by the resolution edges of $v'$, the retained unresolved records of $c$, and its retained definition records: a kept occurrence keeps its literal, a retargeted one takes its new target's key tuple, a removed one leaves the sequence, and an added one is appended. The target check re-resolves every written resolved occurrence on $s'$ and requires the target named by its edge in $v'$. A complete get of $s'$ then supplies an independent resolved-occurrence map: its keys and targets must match the requested map exactly, including occurrence positions after removals. This comparison also refuses a retained unresolved tuple, activated guard, or newly introduced holder that would create an extra edge. Unresolved occurrences under the lenient `Error` policy must retain their recorded reason and candidate set; `Complement` permits a change of unresolved reason. Get on $s'$ thus produces one resolution edge per written resolved occurrence, from the same holder (for a redirect, the same fragment parent), with the same label and target, and in the same position of its holder's sequence. Put changes no source carrier except the written key sites, and `verify_visible_sequences` requires those sites to hold the written values already in $v'$. Every node, field, value, position, and non-resolution edge of $v''$ is thus that of $v'$, so the two views can differ only in the ids of synthesized carriers.
+Let $(v,c)=\mathrm{get}_R(s)$, let $v'$ be admitted, and let $s'=\mathrm{put}_R(v',c)$ be the successful put assumed in the statement. Put writes, for every holder and declaration, the sequence determined by the resolution edges of $v'$, the retained unresolved records of $c$, and its retained definition records: a kept occurrence keeps its literal, a retargeted one takes its new target's key tuple, a removed one leaves the sequence, and an added one is appended. The target check re-resolves every written resolved occurrence on $s'$ and requires the target named by its edge in $v'$. A complete get of $s'$ then supplies an independent resolved-occurrence map: its keys and targets must match the requested map exactly, including occurrence positions after removals. This comparison also refuses a retained unresolved tuple, activated guard, or newly introduced holder that would create an extra edge. Unresolved occurrences under the lenient `Error` policy must retain their recorded reason and candidate set; `Complement` permits a change of unresolved reason. Get on $s'$ thus produces one resolution edge per written resolved occurrence, from the same holder (for a redirect, the same fragment parent), with the same label and target, and in the same position of its holder's sequence. Put changes no source carrier except the written key sites, and `verify_visible_sequences` requires those sites to hold the written values already in $v'$. Every node, field, value, position, and non-resolution edge of $v''$ is thus that of $v'$, so the two views can differ only in the ids of synthesized carriers.
 
 Each synthesized carrier is named by its synthesis key: holder, declaration, and occurrence index for an edge; text identity and interval for a span node. For resolution edges, the correspondence preserves keys and is a bijection: put retains one resolved occurrence per resolution-edge key, and get allocates one edge for each resolved occurrence. For span nodes, get allocates one node per distinct field-qualified text identity and interval, sharing that node among occurrences with the same span key. The final comparison requires the surviving candidate span nodes and reread span nodes to correspond in both directions, with equal contexts and complete payloads after coherent id renaming. Retained unresolved tuples and definitions remain in the occurrence word and complement without producing resolution edges. The id map that preserves synthesis keys is thus the unique coherent renaming, and it carries $v'$ onto $v''$.
 
@@ -133,9 +137,11 @@ The finite differentials execute both halves. The bounded model checks `equivale
 - Differential test: `empty_source_paths_retarget_the_holders_own_value` in `panproto-io::resolution_corpus`
 - Production test: `resolution::verify::tests::deleted_occurrence_keys_do_not_reserve_appended_ordinals` in `panproto-io`
 
-## Every admitted candidate puts successfully {#P-resolution-3}
+<a id="P-resolution-3"></a>
 
-Used at [Every admitted candidate puts successfully](../correctness/resolution.md#L-resolution-3).
+## Every admitted candidate puts successfully
+
+Used at [Every admitted candidate puts successfully](https://panproto.dev/book/correctness/resolution.html#L-resolution-3).
 
 ### Statement
 
@@ -159,9 +165,11 @@ The model's `indexed_put` returns its source exactly when `check_put_domain` rep
 - Reference test: `the_reference_put_domain_is_not_defined_by_reference_put` in `panproto-io::reference_resolution`
 - Differential test: `randomized::indexed_get_put_domain_and_gated_put_match_on_generated_candidates` in `panproto-io::reference_resolution`
 
-## Resolution commutes with presentation renaming that fixes source coordinates {#P-resolution-4}
+<a id="P-resolution-4"></a>
 
-Used at [Resolution commutes with presentation renaming that fixes source coordinates](../correctness/resolution.md#L-resolution-4).
+## Resolution commutes with presentation renaming that fixes source coordinates
+
+Used at [Resolution commutes with presentation renaming that fixes source coordinates](https://panproto.dev/book/correctness/resolution.html#L-resolution-4).
 
 ### Statement
 
@@ -199,13 +207,15 @@ The declared tree-to-graph certificate additionally checks all 120 retained-node
 - Differential test: `implicit_primary_selection_matches_explicit_keys_and_stored_order` in `panproto-io::resolution_corpus`
 - Production test: `resolution::rekey::tests::definition_occurrences_transport_only_visible_holders` in `panproto-io`
 
-## PutTwice holds after reindexing the second complement {#P-resolution-5}
+<a id="P-resolution-5"></a>
 
-Used at [PutTwice holds after reindexing the second complement](../correctness/resolution.md#L-resolution-5).
+## PutTwice holds after reindexing the second complement
+
+Used at [PutTwice holds after reindexing the second complement](https://panproto.dev/book/correctness/resolution.html#L-resolution-5).
 
 ### Statement
 
-Let $s'=\operatorname{put}_R(v,c)$ and let $(v',c')=\operatorname{get}_R(s')$. Transport $c'$ from the synthesized presentation of $v'$ to that of $v$ through the synthesis-index bijection produced by PutGet. Under the provider-equivariance premise of [L-resolution-4](#P-resolution-4), when both puts are admitted, putting $v$ against the transported $c'$ returns $s'$ exactly. This is the gated PutTwice law. The raw form using untransported $c'$ is not asserted.
+Let $s'=\mathrm{put}_R(v,c)$ and let $(v',c')=\mathrm{get}_R(s')$. Transport $c'$ from the synthesized presentation of $v'$ to that of $v$ through the synthesis-index bijection produced by PutGet. Under the provider-equivariance premise of [L-resolution-4](#P-resolution-4), when both puts are admitted, putting $v$ against the transported $c'$ returns $s'$ exactly. This is the gated PutTwice law. The raw form using untransported $c'$ is not asserted.
 
 ### Outside the domain
 
@@ -217,13 +227,13 @@ The synthesis index and coherent transport are those of [L-resolution-2](#P-reso
 
 ### Proof
 
-Let $s'=\operatorname{put}_R(v,c)$ and $(v'',c')=\operatorname{get}_R(s')$. GetPut gives $\operatorname{put}_R(v'',c')=s'$. The synthesis-index bijection supplies a coherent map $\rho$ with $\rho(v'')=v$, fixing source coordinates. Under the support and provider premises of [L-resolution-4](#P-resolution-4), its presentation-renaming law gives exact equality of the puts, so
+Let $s'=\mathrm{put}_R(v,c)$ and $(v'',c')=\mathrm{get}_R(s')$. GetPut gives $\mathrm{put}_R(v'',c')=s'$. The synthesis-index bijection supplies a coherent map $\rho$ with $\rho(v'')=v$, fixing source coordinates. Under the support and provider premises of [L-resolution-4](#P-resolution-4), its presentation-renaming law gives exact equality of the puts, so
 
-$$\operatorname{put}_R(v,\rho(c'))=\operatorname{put}_R(\rho(v''),\rho(c'))=\operatorname{put}_R(v'',c')=s',$$
+$$\mathrm{put}_R(v,\rho(c'))=\mathrm{put}_R(\rho(v''),\rho(c'))=\mathrm{put}_R(v'',c')=s',$$
 
 where the last equality is GetPut at $s'$, which applies because get succeeded on $s'$.
 
-The raw form, with $c'$ untransported, is false. On the bounded model 6 of the 24 admitted candidates fail it, each refused with `SynthesizedEdited` because get re-allocated a synthesized id, and none of them lies among the 14 candidates whose re-got view equals $v$ exactly. Production refuses the raw form on the re-allocating case, from the source $\{b\}$ with $a$ added, with `SynthesizedEdited`. After transport, both implementations have zero failures on all 24.
+The raw form, with $c'$ untransported, is false. On the bounded model 6 of the 24 admitted candidates fail it, each refused with `SynthesizedEdited` because get re-allocated a synthesized id, and none of them lies among the 14 candidates whose re-got view equals $v$ exactly. Production refuses the raw form on the re-allocating case, from the source $`\{b\}`$ with $a$ added, with `SynthesizedEdited`. After transport, both implementations have zero failures on all 24.
 
 ### Tests
 
@@ -231,9 +241,11 @@ The raw form, with $c'$ untransported, is false. On the bounded model 6 of the 2
 - Reference test: `reference_gated_put_twice_is_exact_where_raw_put_twice_fails` in `panproto-io::reference_resolution`
 - Differential test: `randomized::indexed_get_put_domain_and_gated_put_match_on_generated_candidates` in `panproto-io::reference_resolution`
 
-## URI environments depend only on preceding directives {#P-resolution-6}
+<a id="P-resolution-6"></a>
 
-Used at [URI environments depend only on preceding directives](../correctness/resolution.md#L-resolution-6).
+## URI environments depend only on preceding directives
+
+Used at [URI environments depend only on preceding directives](https://panproto.dev/book/correctness/resolution.html#L-resolution-6).
 
 ### Statement
 
@@ -256,9 +268,11 @@ The fold visits the directives in slice order and updates only the base and the 
 - Differential test: `uri_environment_uses_only_the_preceding_directive_prefix` in `panproto-io::reference_resolution`
 - Differential test: `randomized::uri_environment_matches_on_generated_directive_prefixes` in `panproto-io::reference_resolution`
 
-## URI joining is the RFC 3986 section 5.2 algorithm {#P-resolution-7}
+<a id="P-resolution-7"></a>
 
-Used at [URI joining is the RFC 3986 section 5.2 algorithm](../correctness/resolution.md#L-resolution-7).
+## URI joining is the RFC 3986 section 5.2 algorithm
+
+Used at [URI joining is the RFC 3986 section 5.2 algorithm](https://panproto.dev/book/correctness/resolution.html#L-resolution-7).
 
 ### Statement
 
@@ -281,9 +295,11 @@ The branches of `rfc3986` correspond to the component cases in the Statement. `r
 - Differential test: `uri_resolution_matches_the_rfc_3986_section_5_4_vectors` in `panproto-io::reference_resolution`
 - Differential test: `randomized::rfc3986_matches_on_generated_published_vectors` in `panproto-io::reference_resolution`
 
-## Referenced text identity is field-qualified and value-independent {#P-resolution-8}
+<a id="P-resolution-8"></a>
 
-Used at [Referenced text identity is field-qualified and value-independent](../correctness/resolution.md#L-resolution-8).
+## Referenced text identity is field-qualified and value-independent
+
+Used at [Referenced text identity is field-qualified and value-independent](https://panproto.dev/book/correctness/resolution.html#L-resolution-8).
 
 ### Statement
 
@@ -306,9 +322,11 @@ The two constructor branches copy only `node` and `field`. The external tuple is
 - Differential test: `referenced_text_identity_is_field_qualified_and_value_independent` in `panproto-io::reference_resolution`
 - Differential test: `randomized::text_identity_matches_on_generated_field_and_locality_pairs` in `panproto-io::reference_resolution`
 
-## Distinct guards partition guarded occurrences {#P-resolution-9}
+<a id="P-resolution-9"></a>
 
-Used at [Distinct guards partition guarded occurrences](../correctness/resolution.md#L-resolution-9).
+## Distinct guards partition guarded occurrences
+
+Used at [Distinct guards partition guarded occurrences](https://panproto.dev/book/correctness/resolution.html#L-resolution-9).
 
 ### Statement
 
@@ -331,9 +349,11 @@ The helper scans in declaration order and returns the first representation-equal
 - Differential test: `guarded_occurrences_select_the_first_representation_equal_guard` in `panproto-io::reference_resolution`
 - Differential test: `randomized::guarded_selection_matches_on_generated_existing_literals` in `panproto-io::reference_resolution`
 
-## Written standoff forms are injective on their valid domain {#P-resolution-10}
+<a id="P-resolution-10"></a>
 
-Used at [Written standoff forms are injective on their valid domain](../correctness/resolution.md#L-resolution-10).
+## Written standoff forms are injective on their valid domain
+
+Used at [Written standoff forms are injective on their valid domain](https://panproto.dev/book/correctness/resolution.html#L-resolution-10).
 
 ### Statement
 
@@ -345,7 +365,7 @@ Underflow below the origin, addition overflow, reversed intervals, an offset pas
 
 ### Definitions used
 
-A half-open interval contains offsets $x$ with $s\leq x<e$. In a unit, the offset $k$ names the byte at which the $k$-th unit begins, or the length of the text for $k$ equal to the number of units; origin and end form are fixed parameters of the claim.
+A half-open interval contains offsets $x$ with $s\leq x\lt e$. In a unit, the offset $k$ names the byte at which the $k$-th unit begins, or the length of the text for $k$ equal to the number of units; origin and end form are fixed parameters of the claim.
 
 ### Proof
 
@@ -356,9 +376,11 @@ For fixed $o$, $w_s=s+o$ uniquely. In offset form $w_e=e+o$ uniquely; in length 
 - Differential test: `standoff_forms_are_injective_and_left_inverse_in_every_unit` in `panproto-io::reference_resolution`
 - Differential test: `standoff_inverse_property_holds_without_overflow` in `panproto-io::reference_resolution`
 
-## Standoff put is a left inverse of standoff get {#P-resolution-11}
+<a id="P-resolution-11"></a>
 
-Used at [Standoff put is a left inverse of standoff get](../correctness/resolution.md#L-resolution-11).
+## Standoff put is a left inverse of standoff get
+
+Used at [Standoff put is a left inverse of standoff get](https://panproto.dev/book/correctness/resolution.html#L-resolution-11).
 
 ### Statement
 
@@ -376,7 +398,7 @@ The two helper formulas are those of [L-resolution-10](#P-resolution-10). A vali
 
 Forward. `standoff_byte_inverse` converts each byte offset to the unit offset that names it, then writes $w_s=s+o$ and either $w_e=e-s$ or $w_e=e+o$. Decoding subtracts $o$ from $w_s$, recovering $s$, and recovers $e$ as $s+(e-s)$ or $(e+o)-o$; checked arithmetic supplies the premises under which these equalities are defined. Converting $s$ and $e$ back to bytes returns the bytes they were read from, because a unit offset names the byte at which its unit begins.
 
-Converse. Let $(w_s,w_e)$ be admitted, with decoded offsets $(s,e)$ and byte span $(b_s,b_e)$. Then $s=w_s-o$ and $e\geq s$, so $s+o=w_s$ does not overflow; in offset form $e+o=w_e$, and in length form $e-s=w_e$, so the inverse's arithmetic is defined. The bytes $b_s$ and $b_e$ are unit boundaries, so they convert back to $s$ and $e$, and the inverse writes $(s+o,\,w_e)=(w_s,w_e)$. The converse thus needs no appeal to [L-resolution-10](#P-resolution-10), which it implies.
+Converse. Let $(w_s,w_e)$ be admitted, with decoded offsets $(s,e)$ and byte span $(b_s,b_e)$. Then $s=w_s-o$ and $e\geq s$, so $s+o=w_s$ does not overflow; in offset form $e+o=w_e$, and in length form $e-s=w_e$, so the inverse's arithmetic is defined. The bytes $b_s$ and $b_e$ are unit boundaries, so they convert back to $s$ and $e$, and the inverse writes $`(s+o,\,w_e)=(w_s,w_e)`$. The converse thus needs no appeal to [L-resolution-10](#P-resolution-10), which it implies.
 
 The test checks the converse on every admitted pair of the carrier of [L-resolution-10](#P-resolution-10) and the forward direction on every byte span of each text, against production `bytes_to_written_form`, the composition put applies to every written occurrence. A byte span the inverse refuses is the image of no admitted pair.
 
@@ -385,9 +407,11 @@ The test checks the converse on every admitted pair of the carrier of [L-resolut
 - Differential test: `standoff_forms_are_injective_and_left_inverse_in_every_unit` in `panproto-io::reference_resolution`
 - Differential test: `standoff_inverse_property_holds_without_overflow` in `panproto-io::reference_resolution`
 
-## Index fields never resolve a target {#P-resolution-12}
+<a id="P-resolution-12"></a>
 
-Used at [Index fields never resolve a target](../correctness/resolution.md#L-resolution-12).
+## Index fields never resolve a target
+
+Used at [Index fields never resolve a target](https://panproto.dev/book/correctness/resolution.html#L-resolution-12).
 
 ### Statement
 
@@ -410,9 +434,11 @@ Reference `get` first checks every declared reference, in id order, and returns 
 - Differential test: `index_fields_never_resolve_targets` in `panproto-io::reference_resolution`
 - Differential test: `randomized::index_refusal_matches_under_generated_unresolved_policy` in `panproto-io::reference_resolution`
 
-## Inherited URI bases fold the ancestor-or-self chain {#P-resolution-13}
+<a id="P-resolution-13"></a>
 
-Used at [Inherited URI bases fold the ancestor-or-self chain](../correctness/resolution.md#L-resolution-13).
+## Inherited URI bases fold the ancestor-or-self chain
+
+Used at [Inherited URI bases fold the ancestor-or-self chain](https://panproto.dev/book/correctness/resolution.html#L-resolution-13).
 
 ### Statement
 
@@ -435,9 +461,11 @@ By induction on the chain, the fold after $k$ entries is the base of the $k$-th 
 - Differential test: `inherited_base_folds_the_ancestor_or_self_chain` in `panproto-io::reference_resolution`
 - Differential test: `randomized::inherited_base_matches_on_generated_ancestor_chains` in `panproto-io::reference_resolution`
 
-## Resolution uses the target key's declared equality {#P-resolution-14}
+<a id="P-resolution-14"></a>
 
-Used at [Resolution uses the target key's declared equality](../correctness/resolution.md#L-resolution-14).
+## Resolution uses the target key's declared equality
+
+Used at [Resolution uses the target key's declared equality](https://panproto.dev/book/correctness/resolution.html#L-resolution-14).
 
 ### Statement
 
@@ -461,9 +489,11 @@ Declared key equality is [`key_equivalence`](./keys-and-registration.md), re-exp
 - Differential test: `declared_key_equality_refusals_propagate_through_resolution` in `panproto-io::reference_resolution`
 - Differential test: `randomized::declared_key_kernel_matches_on_generated_existing_pairs` in `panproto-inst::reference_validation`
 
-## Variable binding selects the declared preceding definition {#P-resolution-15}
+<a id="P-resolution-15"></a>
 
-Used at [Variable binding selects the declared preceding definition](../correctness/resolution.md#L-resolution-15).
+## Variable binding selects the declared preceding definition
+
+Used at [Variable binding selects the declared preceding definition](https://panproto.dev/book/correctness/resolution.html#L-resolution-15).
 
 ### Statement
 

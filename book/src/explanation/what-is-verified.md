@@ -52,7 +52,7 @@ Before a merge is committed, panproto checks that every vertex of both sides has
 
 ## What is proved
 
-The [Correctness](../correctness/index.md) part states 206 laws, and [the proofs](../proofs/index.md) are at the end of the book. They cover the comparison and encoding of values, reading and writing JSON, TOML, YAML, XML, CSV and TSV, the composition of theories, keys, conversion between trees, tables and graphs, moving data along a schema map, lenses, edits, reference resolution, validation, and splitting data into segments.
+The [Correctness](../correctness/index.md) part states 206 laws, and [the proofs](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/README.md) are in the `panproto-reference` crate, beside the model they concern. They cover the comparison and encoding of values, reading and writing JSON, TOML, YAML, XML, CSV and TSV, the composition of theories, keys, conversion between trees, tables and graphs, moving data along a schema map, lenses, edits, reference resolution, validation, and splitting data into segments.
 
 The proofs are written by hand and concern the reference model. No part of panproto has been proved correct in a proof assistant. A few laws, among them three of the five lens laws and several laws of validation, are argued and tested without a proof about the model. One of the three lens laws, PutGet, holds in production for graphs and trees because put makes the comparison described [above](#lenses). [How to read these pages](../correctness/index.md#what-the-proofs-cover) lists them.
 

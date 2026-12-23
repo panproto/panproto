@@ -63,7 +63,7 @@ $$(p \mathbin{;} q) \mathbin{;} r = p \mathbin{;} (q \mathbin{;} r).$$
 
 Equal here means that the two paths have the same stages in the same order, so their get and put are the same on every input. If two of the paths do not meet, both sides are refused.
 
-Joining two paths appends one list to the other after comparing the schemas, and appending lists is associative. The identity path is treated as an empty list and disappears when it is joined to another path. Only the path made by `LensPath::identity` is removed in this way. A lens of your own that happens to change nothing stays in the list as a stage. The proof has three parts: [left unit](../proofs/lens-composition.md#P-lenses-13), [right unit](../proofs/lens-composition.md#P-lenses-14) and [associativity](../proofs/lens-composition.md#P-lenses-15).
+Joining two paths appends one list to the other after comparing the schemas, and appending lists is associative. The identity path is treated as an empty list and disappears when it is joined to another path. Only the path made by `LensPath::identity` is removed in this way. A lens of your own that happens to change nothing stays in the list as a stage. The proof has three parts: [left unit](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lens-composition.md#P-lenses-13), [right unit](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lens-composition.md#P-lenses-14) and [associativity](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lens-composition.md#P-lenses-15).
 
 ## Fusion
 
@@ -81,7 +81,7 @@ Two stages are fused only when both leave every vertex and edge in place and onl
 
 **Fusion does not change what a path does.** For every path and every graph or set of tables, get of the fused path gives the same view as the stages run in order. Put, given a view and the complement that its own get returned, gives the same source. If one refuses, the other refuses with the same error, reported at the group that holds the refusing stage. The same holds for a tree when each stage keeps the root, drops no edge between surviving nodes, and meets no hyper-edge.
 
-Under the conditions the first stage passes its data on unchanged and records nothing. The second stage thus sees the original source, and its complement is the complement of the pair. Data can also contain a node or edge that the first schema does not declare. A fused stage could then report a different error, so in that case panproto runs the stages separately and keeps one complement for each. [Proof](../proofs/lens-composition.md#P-lenses-16).
+Under the conditions the first stage passes its data on unchanged and records nothing. The second stage thus sees the original source, and its complement is the complement of the pair. Data can also contain a node or edge that the first schema does not declare. A fused stage could then report a different error, so in that case panproto runs the stages separately and keeps one complement for each. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lens-composition.md#P-lenses-16).
 
 ## Lenses from rules
 
@@ -89,11 +89,11 @@ A [`Protolens`](https://docs.rs/panproto-lens/latest/panproto_lens/protolens/str
 
 <a id="L-lenses-19"></a>
 
-**A protolens gives a lens only where its precondition holds.** For a protolens and a schema $S$, `instantiate_checked` first tests the precondition. If it fails, the result is `ProtolensInapplicable` with every reason, and neither transform runs. If it holds and both transforms succeed, the result is the lens from $F(S)$ to $G(S)$ with the migration computed between them, or the error of the plan if that lens has none. The plain `instantiate` method of a single protolens does not test the precondition. This follows from the order of the steps in the function. [Proof](../proofs/lens-composition.md#P-lenses-19).
+**A protolens gives a lens only where its precondition holds.** For a protolens and a schema $S$, `instantiate_checked` first tests the precondition. If it fails, the result is `ProtolensInapplicable` with every reason, and neither transform runs. If it holds and both transforms succeed, the result is the lens from $F(S)$ to $G(S)$ with the migration computed between them, or the error of the plan if that lens has none. The plain `instantiate` method of a single protolens does not test the precondition. This follows from the order of the steps in the function. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lens-composition.md#P-lenses-19).
 
 <a id="L-lenses-20"></a>
 
-**Applying a protolens to a graph is get of the lens it gives.** For a graph $s$ of $F(S)$, `apply` instantiates the rule at $S$ with the test above and returns the lens, together with the view and complement that its get returns for $s$. A refusal of either step is returned as it is. The complement carries the identity of that lens, so a later put with another lens refuses it. [Proof](../proofs/lens-composition.md#P-lenses-20).
+**Applying a protolens to a graph is get of the lens it gives.** For a graph $s$ of $F(S)$, `apply` instantiates the rule at $S$ with the test above and returns the lens, together with the view and complement that its get returns for $s$. A refusal of either step is returned as it is. The complement carries the identity of that lens, so a later put with another lens refuses it. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lens-composition.md#P-lenses-20).
 
 ## How this is checked
 

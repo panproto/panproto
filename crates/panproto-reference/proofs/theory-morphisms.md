@@ -1,18 +1,20 @@
 # Theory morphisms: proofs
 
-These are the proofs for [Morphisms, entailment and models](../correctness/theory-morphisms.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation. Theories, sort expressions, name-free forms, alpha-equivalence and agreement in one context are defined at the top of [Theories: proofs](theories.md).
+These are the proofs for [Morphisms, entailment and models](https://panproto.dev/book/correctness/theory-morphisms.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation. Theories, sort expressions, name-free forms, alpha-equivalence and agreement in one context are defined at the top of [Theories: proofs](theories.md).
 
-## A morphism check accepts exactly the theory morphisms, and reports the first failure {#P-theories-7}
+<a id="P-theories-7"></a>
 
-Used at [A morphism check accepts exactly the theory morphisms, and reports the first failure](../correctness/theory-morphisms.md#L-theories-7).
+## A morphism check accepts exactly the theory morphisms, and reports the first failure
+
+Used at [A morphism check accepts exactly the theory morphisms, and reports the first failure](https://panproto.dev/book/correctness/theory-morphisms.html#L-theories-7).
 
 ### Statement
 
 Let $S$ and $T$ be theories and $m$ a pair of maps, $m_{\mathrm{sort}}$ from sort names to sort names and $m_{\mathrm{op}}$ from operation names to images (an operation name, or a term). Write $\hat m$ for the *whole action* of $m$ on terms of $S$: it renames an application of an operation sent to an operation, replaces an application of an operation $o$ sent to a term $t$ by $t$ with $o$'s inputs replaced, without capture, by the translated arguments, replaces each case branch's constructor by its constructor image (keeping it when there is none), and keeps variables, holes and binders. Write $\hat F$ for its action on sort expressions: the head goes through $m_{\mathrm{sort}}$ (kept when unmapped) and each argument through $\hat m$. Then `check_morphism`$(S, T, m)$ returns `Ok(())` exactly when $m$ is a *theory morphism* from $S$ to $T$:
 
-1. for every sort $s$ of $S$, in declaration order: $m_{\mathrm{sort}}(s)$ is defined and names a sort $s'$ of $T$ (its last declaration) with as many parameters as $s$ and the same kind; for each parameter $i$, $\hat F(P_i)$ read under $s$'s parameters before $i$ equals $s'$'s parameter sort $i$ read under $s'$'s parameters before $i$, up to binder names; and if $s$ is closed, the set of constructor images of $s$'s constructors equals the set of $s'$'s constructors (empty when $s'$ is open);
-2. for every operation $o : (x_1 : S_1, \ldots, x_n : S_n) \to S_0$ of $S$, in declaration order: $m_{\mathrm{op}}(o)$ is defined, and either $m_{\mathrm{op}}(o)$ names an operation $o'$ of $T$ with $n$ inputs such that, for each input $i$ in order, $m_{\mathrm{sort}}$ is defined on the head of $S_i$ and $o'$'s input sort $i$ equals $\hat F(S_i)$ up to binder names (each read under the inputs before it), and then $m_{\mathrm{sort}}$ is defined on the head of $S_0$ and $o'$'s output sort equals $\hat F(S_0)$ up to binder names (read under all the inputs); or $m_{\mathrm{op}}(o)$ is a term $t$ such that $m_{\mathrm{sort}}$ is defined on the head of every $S_i$, $t$ has a sort in $T$ under the context $x_1 : \hat F(S_1), \ldots, x_n : \hat F(S_n)$ (so every free variable of $t$ is one of the $x_i$), $m_{\mathrm{sort}}$ is defined on the head of $S_0$, and the sort of $t$ equals $\hat F(S_0)$ up to the names of local binders;
+1. for every sort $s$ of $S$, in declaration order: $m_{\mathrm{sort}}(s)$ is defined and names a sort $s'$ of $T$ (its last declaration) with as many parameters as $s$ and the same kind; for each parameter $i$, $\hat F(P_i)$ read under $s$'s parameters before $i$ equals $`s'`$'s parameter sort $i$ read under $`s'`$'s parameters before $i$, up to binder names; and if $s$ is closed, the set of constructor images of $s$'s constructors equals the set of $`s'`$'s constructors (empty when $s'$ is open);
+2. for every operation $o : (x_1 : S_1, \ldots, x_n : S_n) \to S_0$ of $S$, in declaration order: $m_{\mathrm{op}}(o)$ is defined, and either $m_{\mathrm{op}}(o)$ names an operation $o'$ of $T$ with $n$ inputs such that, for each input $i$ in order, $m_{\mathrm{sort}}$ is defined on the head of $S_i$ and $`o'`$'s input sort $i$ equals $\hat F(S_i)$ up to binder names (each read under the inputs before it), and then $m_{\mathrm{sort}}$ is defined on the head of $S_0$ and $`o'`$'s output sort equals $\hat F(S_0)$ up to binder names (read under all the inputs); or $m_{\mathrm{op}}(o)$ is a term $t$ such that $m_{\mathrm{sort}}$ is defined on the head of every $S_i$, $t$ has a sort in $T$ under the context $x_1 : \hat F(S_1), \ldots, x_n : \hat F(S_n)$ (so every free variable of $t$ is one of the $x_i$), $m_{\mathrm{sort}}$ is defined on the head of $S_0$, and the sort of $t$ equals $\hat F(S_0)$ up to the names of local binders;
 3. for every equation $l = r$ of $S$, in order, either some equation of $T$ is alpha-equivalent to $\hat m(l) = \hat m(r)$ or to $\hat m(r) = \hat m(l)$, or $\hat m(l)$ and $\hat m(r)$ agree in one context, or the *saturation* of $\hat m(l) = \hat m(r)$ in $T$ within the budget 512 (defined below) joins them;
 4. for every directed equation $l \to r$ of $S$, in order, some directed equation of $T$ is alpha-equivalent to $\hat m(l) \to \hat m(r)$ in the stated orientation.
 
@@ -53,9 +55,11 @@ The *saturation* of an equation $l = r$ in $T$ within a budget $n$ decides it as
 - Differential test: `equation_decisions_agree_with_the_reference_on_random_laws` in `panproto-gat::reference_theories`
 - Differential test: `composition_agrees_with_the_reference_outside_the_enumerated_scopes` in `panproto-gat::reference_theories`
 
-## The free extension and the right Kan extension of a model are adjoint to its reduct {#P-theories-9}
+<a id="P-theories-9"></a>
 
-Used at [The free extension and the right Kan extension of a model are adjoint to its reduct](../correctness/theory-morphisms.md#L-theories-9).
+## The free extension and the right Kan extension of a model are adjoint to its reduct
+
+Used at [The free extension and the right Kan extension of a model are adjoint to its reduct](https://panproto.dev/book/correctness/theory-morphisms.html#L-theories-9).
 
 ### Statement
 
@@ -74,7 +78,7 @@ Both constructions first typecheck both theories (`typecheck_theory`: the signat
 
 ### Definitions used
 
-A model, its carriers and its operation interpretations are those of `Model`; a homomorphism is a sort-indexed function commuting with every operation. The *saturation* of a theory over generators and relations builds terms from the generators by the operations, identifies them by every instance of every equation and by congruence, and stops at the first round in which no operation application is missing, no instance identifies two classes, and the congruence is closed. A *path* from a sort $t$ is a term built from one variable of sort $t$ by unary operations; $Y_t$ is the saturation of $T$ on one generator at $t$, so its elements of sort $t'$ are the paths from $t$ to $t'$ modulo the equations. A *family* at $t$ is a homomorphism $\Delta_F Y_t \to M$, written as the map from `"s|p"` (a sort $s$ of $S$ and a path $p$ of sort $F(s)$) to its value.
+A model, its carriers and its operation interpretations are those of `Model`; a homomorphism is a sort-indexed function commuting with every operation. The *saturation* of a theory over generators and relations builds terms from the generators by the operations, identifies them by every instance of every equation and by congruence, and stops at the first round in which no operation application is missing, no instance identifies two classes, and the congruence is closed. A *path* from a sort $t$ is a term built from one variable of sort $t$ by unary operations; $Y_t$ is the saturation of $T$ on one generator at $t$, so its elements of sort $t'$ are the paths from $t$ to $t'$ modulo the equations. A *family* at $t$ is a homomorphism $\Delta_F Y_t \to M$, written as the map from `"s|p"` (a sort $s$ of $S$ and a path $p$ of sort $`F(s)`$) to its value.
 
 ### Proof
 

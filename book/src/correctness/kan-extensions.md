@@ -99,7 +99,7 @@ The operations read a schema as a set of tables with columns and relations betwe
 | Column of a table | An edge from the table to a value vertex, named by its own name, or by its target if it has none |
 | Inner edge | An edge that leaves a value vertex, such as the edge from a list to its elements |
 
-It refuses a kind listed as both sorts (`AmbiguousKind`), an undeclared vertex whose kind is listed as neither (`UnclassifiedKind`), an edge from a value vertex to a table (`ValueReachesTable`), and two columns of one table with the same name (`DuplicateColumn`). It checks these in the order given. When all four pass, each vertex and each edge falls under one row of the table above. [Proof](../proofs/kan-extensions.md#P-kan-extensions-12).
+It refuses a kind listed as both sorts (`AmbiguousKind`), an undeclared vertex whose kind is listed as neither (`UnclassifiedKind`), an edge from a value vertex to a table (`ValueReachesTable`), and two columns of one table with the same name (`DuplicateColumn`). It checks these in the order given. When all four pass, each vertex and each edge falls under one row of the table above. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-12).
 
 An **instance** of such a schema is a finite set of rows, each at one table with one cell for each column of that table, and a finite set of pairs of rows for each relation. Two values are equal when their canonical bytes are equal. A cell may also hold a **labelled null**, which is a numbered placeholder for an unknown value. The same number means the same unknown value.
 
@@ -112,7 +112,7 @@ An **instance** of such a schema is a finite set of rows, each at one table with
 4. no relation goes to a column, and no column goes to a relation;
 5. each listed inner edge goes to an inner edge with the same name and kind, whose ends have the expected kinds.
 
-The first four conditions make $F$ a functor: it respects the two ends of every relation. The fifth ensures that the map renames vertices inside a value and leaves the value itself unchanged. [Proof](../proofs/kan-extensions.md#P-kan-extensions-11).
+The first four conditions make $F$ a functor: it respects the two ends of every relation. The fifth ensures that the map renames vertices inside a value and leaves the value itself unchanged. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-11).
 
 In the example, $S'$ is all of $S$. The **fibre** of a target table is the list of kept tables that $F$ sends to it, so the fibre of `people` is `authors` and `editors`.
 
@@ -121,7 +121,7 @@ In the example, $S'$ is all of $S$. The **fibre** of a target table is the list 
 <a id="L-kan-extensions-1"></a>
 **$\Delta_F$ looks up each source table in the target data.** Let $J$ be an instance of $T$. For each kept table $s$ and each row $r$ of $J$ at $F(s)$, the instance $\Delta_F J$ has one copy of $r$ at $s$. The copy's cell at a kept column $\alpha$ is the cell of $r$ at the image of $\alpha$. Two copies form a pair of a kept relation $e$ when the rows they copy form a pair of $F(e)$. $\Delta_F$ creates no labelled null. It is refused if $J$ does not conform to $T$, or if the row ids run out.
 
-The first copy of a row keeps the id of the row, and later copies receive new ids. If $J$ is seen as a functor that sends each table to its rows, then $\Delta_F J$ is the composite of $F$ with $J$, up to the names of the copies. [Proof](../proofs/kan-extensions.md#P-kan-extensions-1).
+The first copy of a row keeps the id of the row, and later copies receive new ids. If $J$ is seen as a functor that sends each table to its rows, then $\Delta_F J$ is the composite of $F$ with $J$, up to the names of the copies. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-1).
 
 The panproto operation called *restrict* is a different one. It moves data from the source schema to the target and drops what the target does not keep. See [Restriction and contraction](./restrict-and-contraction.md).
 
@@ -137,7 +137,7 @@ The panproto operation called *restrict* is a different one. It moves data from 
 
 If the last rule equates two different constants, no instance satisfies it, and $\Sigma_F$ is refused with `SigmaConstantClash`. It is also refused if $I$ does not conform to $S$, or if the ids for new nulls run out.
 
-In categorical terms, the rows and pairs are the pointwise left Kan extension of $I$ along $F$, with equal pairs identified. The argument is short because no arrow of the schema leads out of a table: nothing can identify two rows, so the colimit at a table is the disjoint union of its fibre. The equations on cells are those that make the comparison between $I$ and $\Delta_F \Sigma_F I$ [below](#the-two-adjunctions) preserve values. [Proof](../proofs/kan-extensions.md#P-kan-extensions-2).
+In categorical terms, the rows and pairs are the pointwise left Kan extension of $I$ along $F$, with equal pairs identified. The argument is short because no arrow of the schema leads out of a table: nothing can identify two rows, so the colimit at a table is the disjoint union of its fibre. The equations on cells are those that make the comparison between $I$ and $\Delta_F \Sigma_F I$ [below](#the-two-adjunctions) preserve values. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-2).
 
 For instance, suppose that the table `authors` has the columns `name` and `pen_name`, and that the map sends both to `name`. The first author below is accepted, and the second is refused.
 
@@ -220,7 +220,7 @@ For tables without relations, this is the natural join of the fibre on the colum
 
 The bound applies before any row is made. If a fibre has two or more tables and the product of their row counts is above $b$, or if a relation to which nothing is sent would hold more than $b$ pairs, the result is `ProductSizeExceeded`. In the example the product is $2 \cdot 2 = 4$, so a bound of 3 refuses it even though the result has one row.
 
-These rows are the limits in the pointwise formula for the right Kan extension. If $F$ is not surjective on attributes, the refusal is `AttributeOutsideImage`, and no operation could take its place: $\Delta_F$ does not read the column that $F$ misses, so the result would need a row for every possible value there, and an instance is finite. [Proof](../proofs/kan-extensions.md#P-kan-extensions-3).
+These rows are the limits in the pointwise formula for the right Kan extension. If $F$ is not surjective on attributes, the refusal is `AttributeOutsideImage`, and no operation could take its place: $\Delta_F$ does not read the column that $F$ misses, so the result would need a row for every possible value there, and an instance is finite. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-3).
 
 ## The two adjunctions
 
@@ -256,7 +256,7 @@ $$
 
 If $\Sigma_F$ refuses $I$ because of a clash, then $\mathrm{Hom}(I, \Delta_F J)$ is empty for every $J$. All of this assumes that the row ids and null ids do not run out.
 
-Both triangle identities can be checked on rows, since a homomorphism is determined by what it does to rows: every labelled null stands in some cell. A row goes to its copy and then back to itself. The bijection and its naturality follow from the identities in the usual way. For the last claim, a homomorphism would send two unequal constants to the same value. Proofs: [unit, counit and clash](../proofs/kan-extensions.md#P-kan-extensions-4), [bijection](../proofs/kan-extensions.md#P-kan-extensions-6).
+Both triangle identities can be checked on rows, since a homomorphism is determined by what it does to rows: every labelled null stands in some cell. A row goes to its copy and then back to itself. The bijection and its naturality follow from the identities in the usual way. For the last claim, a homomorphism would send two unequal constants to the same value. Proofs: [unit, counit and clash](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-4), [bijection](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-6).
 
 For a user of the library, this means that $\Sigma_F I$ contains only what the target schema forces. Any way of matching the source data with target data $J$, seen through $F$, comes from one and only one homomorphism out of $\Sigma_F I$.
 
@@ -272,7 +272,7 @@ $$
 
 where $\Psi(g)$ sends a row $r$ to the row of $\Pi_F I$ made from the images under $g$ of the copies of $r$. It is natural in $J$. It is natural in $I$ for homomorphisms $I \to I'$ such that $\Pi_F I'$ is within the bound too. The counit $\Delta_F \Pi_F I \to I$ sends each copy to the row that was chosen from its table. The unit $J \to \Pi_F \Delta_F J$ sends each row to the choice of all its own copies. The two triangle identities hold wherever every $\Pi_F$ that they mention is within the bound. The unit exists only if $\Pi_F \Delta_F J$ is within the bound, and the bijection does not need it.
 
-The copies of one row agree wherever they must, since they copy the same cells, so $g$ sends them to a compatible choice. Conversely, a row of $\Pi_F I$ is determined by its choice, so $\Psi(g)$ and $g$ determine each other. Proofs: [unit and counit](../proofs/kan-extensions.md#P-kan-extensions-5), [bijection](../proofs/kan-extensions.md#P-kan-extensions-7).
+The copies of one row agree wherever they must, since they copy the same cells, so $g$ sends them to a compatible choice. Conversely, a row of $\Pi_F I$ is determined by its choice, so $\Psi(g)$ and $g$ determine each other. Proofs: [unit and counit](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-5), [bijection](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-7).
 
 ## Graphs
 
@@ -296,10 +296,10 @@ E(G) @>{X_F}>> X_F(E(G))
 \end{CD}
 $$
 
-Decoding the encoding of an encodable graph $G$ with its own layout returns $G$. For a conforming table and a layout on which decoding succeeds, encoding the decoded graph returns the table. The homomorphisms between two encodable graphs correspond one to one to those between their tables. Thus the two bijections above also hold for graphs, wherever the decoded graphs that they mention exist. This condition is needed since a decoding can run out of ids or fail the encoding check. The layout of the result keeps the ids, positions and decorations that have a single source, and [the proof page](../proofs/kan-extensions.md#P-kan-extensions-8) gives the full rule.
+Decoding the encoding of an encodable graph $G$ with its own layout returns $G$. For a conforming table and a layout on which decoding succeeds, encoding the decoded graph returns the table. The homomorphisms between two encodable graphs correspond one to one to those between their tables. Thus the two bijections above also hold for graphs, wherever the decoded graphs that they mention exist. This condition is needed since a decoding can run out of ids or fail the encoding check. The layout of the result keeps the ids, positions and decorations that have a single source, and [the proof page](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-8) gives the full rule.
 
 <a id="L-kan-extensions-9"></a>
-**The table and graph routes give the same table.** Let $T$ be a conforming instance whose plain decoding $D(T)$ succeeds. If the table operation refuses $T$, then the graph operation refuses $D(T)$ for the same reason. If the table operation accepts $T$ and its result can be decoded, then encoding $g_X(D(T))$ gives $X_F(T)$. This follows from the square, since encoding undoes decoding. The graph route has more refusals, because its value nodes also need ids. [Proof](../proofs/kan-extensions.md#P-kan-extensions-9).
+**The table and graph routes give the same table.** Let $T$ be a conforming instance whose plain decoding $D(T)$ succeeds. If the table operation refuses $T$, then the graph operation refuses $D(T)$ for the same reason. If the table operation accepts $T$ and its result can be decoded, then encoding $g_X(D(T))$ gives $X_F(T)$. This follows from the square, since encoding undoes decoding. The graph route has more refusals, because its value nodes also need ids. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-9).
 
 There is a second graph operation, [`graph_extend`](https://docs.rs/panproto-inst/latest/panproto_inst/graph_restrict/fn.graph_extend.html). It relabels the nodes and edges and identifies nothing, so two parallel edges stay two edges. $\Sigma$ on graphs identifies them.
 
@@ -308,7 +308,7 @@ There is a second graph operation, [`graph_extend`](https://docs.rs/panproto-ins
 <a id="L-kan-extensions-10"></a>
 **On renamings, the tree operations are the graph operations read back as trees.** Suppose that $F$ is one to one on tables, relations, columns, value vertices and inner edges, that its image is all of $T$, and that the migration carries no expressions that change values. For a tree without hyper-edges, [`w_sigma`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.w_sigma.html), [`w_delta`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.w_delta.html) and [`wtype_pi`](https://docs.rs/panproto-inst/latest/panproto_inst/pi/fn.wtype_pi.html) relabel the tree and keep all its ids. The graph form of the result is the result of the graph operation.
 
-For such an $F$, every fibre has one table and every column has one source, so no row is copied, no equation arises and nothing is created. Each graph operation is then the same relabelling. [Proof](../proofs/kan-extensions.md#P-kan-extensions-10).
+For such an $F$, every fibre has one table and every column has one source, so no row is copied, no equation arises and nothing is created. Each graph operation is then the same relabelling. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/kan-extensions.md#P-kan-extensions-10).
 
 For other maps the tree operations refuse or differ. A map that merges two vertices would make $\Delta$ put one node in two places, so `w_delta` and `wtype_pi` refuse it with `NonInjectiveVertexMap`. `w_sigma` accepts it and relabels. It does not solve the equations of $\Sigma$, so no clash is reported.
 

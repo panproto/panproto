@@ -1,7 +1,7 @@
 # Edits: proofs
 
-These are the proofs for [Edits](../correctness/edits.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Edits](https://panproto.dev/book/correctness/edits.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 An edit is useful only when its payload records enough of the old state to reject stale input, compose without consulting a state, and run backward. The laws on this page require this of graph, table, and tree edits. They also fix canonical edit bytes, replacement semantics, and the two whole-state squares that define edit translation through a lens.
 
@@ -13,13 +13,15 @@ Over the sixteen schemas the scope holds 61,066 graphs, 32,038 tables and 3,156 
 
 The smaller carriers named in some blocks below keep fixed alphabets and serve as witnesses for cases outside this scope: shapes, fields, positions and edge labels of graph deltas, table renames, fans and joins of trees, and the named projection carrier of edit translation. The statements themselves are not restricted to any carrier unless a law says so.
 
-## Successful tree edit translations reach the whole-state result {#P-restrict-and-contraction-11}
+<a id="P-restrict-and-contraction-11"></a>
 
-Used at [Translation reaches the right state](../correctness/edits.md#L-restrict-and-contraction-11).
+## Successful tree edit translations reach the whole-state result
+
+Used at [Translation reaches the right state](https://panproto.dev/book/correctness/edits.html#L-restrict-and-contraction-11).
 
 ### Statement
 
-Let $s$ be the tracked source tree and $v=\operatorname{get}(s).\mathrm{view}$. The tracked complement $c$ has the non-floor coordinates of that get and a historical floor $H$ at least as large as its fresh floor. Initialization establishes this invariant, and successful raw calls preserve it. Write $e\cdot s$ for applying an edit word. A successful raw `get_edit` returns a word $e'$ such that $e'\cdot v=\operatorname{get}(e\cdot s).\mathrm{view}$. A successful raw `put_edit` returns a word $e'$ such that $e'\cdot s=\operatorname{put}(e\cdot v,c)$ and $\operatorname{get}(e'\cdot s).\mathrm{view}=e\cdot v$. Each successful call records the resulting source and refreshes its residue from whole-state get. These are endpoint equations; they do not identify distinct edit histories. In particular, translation is not strictly compositional in general: translating a word whole and translating its steps in order may return different deltas that reach the same endpoint, as step 6 of the proof shows.
+Let $s$ be the tracked source tree and $v=\mathrm{get}(s).\mathrm{view}$. The tracked complement $c$ has the non-floor coordinates of that get and a historical floor $H$ at least as large as its fresh floor. Initialization establishes this invariant, and successful raw calls preserve it. Write $e\cdot s$ for applying an edit word. A successful raw `get_edit` returns a word $e'$ such that $e'\cdot v=\mathrm{get}(e\cdot s).\mathrm{view}$. A successful raw `put_edit` returns a word $e'$ such that $e'\cdot s=\mathrm{put}(e\cdot v,c)$ and $\mathrm{get}(e'\cdot s).\mathrm{view}=e\cdot v$. Each successful call records the resulting source and refreshes its residue from whole-state get. These are endpoint equations; they do not identify distinct edit histories. In particular, translation is not strictly compositional in general: translating a word whole and translating its steps in order may return different deltas that reach the same endpoint, as step 6 of the proof shows.
 
 The comparisons keep the root, schema root, all node metadata and values, the complete arc sequence, and the complete fan sequence. Cached parent and child maps are derived from arcs. The complement's allocation floor is at least its former floor and every floor reached by an intermediate primitive. Thus cancellation and undo can restore the source, view, and residue while retaining a higher historical floor.
 
@@ -68,9 +70,11 @@ The *finite leaf carrier* has root 0, visible leaf 1 and hidden leaf 2 initially
 - Production test: `edits::contracted_same_parent_move_refuses_order_drift_atomically` in `panproto-lens::tree_lenses_through_contraction`
 - Production test: `edits::kept_insertion_before_contracted_arcs_refuses_order_drift_atomically` in `panproto-lens::tree_lenses_through_contraction`
 
-## Graph deltas apply atomically and merge exactly when independent {#P-edits-1}
+<a id="P-edits-1"></a>
 
-Used at [Graph deltas apply atomically and merge exactly when independent](../correctness/edits.md#L-edits-1).
+## Graph deltas apply atomically and merge exactly when independent
+
+Used at [Graph deltas apply atomically and merge exactly when independent](https://panproto.dev/book/correctness/edits.html#L-edits-1).
 
 ### Statement
 
@@ -110,9 +114,11 @@ A *normalized graph delta* has no equal old and new attribute values and no attr
 - Differential test: `randomized_graph_edit_algebra_differential` in `panproto-inst::reference_edits`
 - Differential test: `graph_edit_algebra_matches_reference_on_every_word_of_the_coverage_scope` in `panproto-inst::reference_edits`
 
-## Inversion and the table delta algebra preserve both legs {#P-edits-2}
+<a id="P-edits-2"></a>
 
-Used at [Inversion and the table delta algebra preserve both legs](../correctness/edits.md#L-edits-2).
+## Inversion and the table delta algebra preserve both legs
+
+Used at [Inversion and the table delta algebra preserve both legs](https://panproto.dev/book/correctness/edits.html#L-edits-2).
 
 ### Statement
 
@@ -147,9 +153,11 @@ The two *legs* of a delta are its deleted and added structural parts. An attribu
 - Differential test: `randomized_table_edit_algebra_differential` in `panproto-inst::reference_edits`
 - Differential test: `table_edits_match_reference_on_every_word_of_the_coverage_scope` in `panproto-inst::reference_edits`
 
-## Composition and tree lowering compute one normalized delta {#P-edits-3}
+<a id="P-edits-3"></a>
 
-Used at [Composition and tree lowering compute one normalized delta](../correctness/edits.md#L-edits-3).
+## Composition and tree lowering compute one normalized delta
+
+Used at [Composition and tree lowering compute one normalized delta](https://panproto.dev/book/correctness/edits.html#L-edits-3).
 
 ### Statement
 
@@ -197,9 +205,11 @@ The *per-element action* is one of none, deletion, addition, replacement, or a f
 - Differential test: `randomized_tree_edit_algebra_differential` in `panproto-inst::reference_edits`
 - Differential test: `tree_edits_and_lowering_match_reference_on_every_word_of_the_coverage_scope` in `panproto-inst::reference_edits`
 
-## Canonical edit bytes encode normalized parts in one order {#P-edits-4}
+<a id="P-edits-4"></a>
 
-Used at [Canonical edit bytes encode normalized parts in one order](../correctness/edits.md#L-edits-4).
+## Canonical edit bytes encode normalized parts in one order
+
+Used at [Canonical edit bytes encode normalized parts in one order](https://panproto.dev/book/correctness/edits.html#L-edits-4).
 
 ### Statement
 
@@ -233,9 +243,11 @@ A *canonical part order* is the field order stated above, followed by the derive
 - Differential test: `randomized_tree_edit_algebra_differential` in `panproto-inst::reference_edits`
 - Differential test: `graph_edit_algebra_matches_reference_on_every_word_of_the_coverage_scope` in `panproto-inst::reference_edits`
 
-## Table edits are checked compare-and-set deltas {#P-edits-5}
+<a id="P-edits-5"></a>
 
-Used at [Table edits are checked compare-and-set deltas](../correctness/edits.md#L-edits-5).
+## Table edits are checked compare-and-set deltas
+
+Used at [Table edits are checked compare-and-set deltas](https://panproto.dev/book/correctness/edits.html#L-edits-5).
 
 ### Statement
 
@@ -269,9 +281,11 @@ A row payload is its table name together with its complete cell map. A relation 
 - Differential test: `randomized_table_edit_algebra_differential` in `panproto-inst::reference_edits`
 - Differential test: `table_edits_match_reference_on_every_word_of_the_coverage_scope` in `panproto-inst::reference_edits`
 
-## Joining tree features reparents every surviving child {#P-edits-6}
+<a id="P-edits-6"></a>
 
-Used at [Joining tree features reparents every surviving child](../correctness/edits.md#L-edits-6).
+## Joining tree features reparents every surviving child
+
+Used at [Joining tree features reparents every surviving child](https://panproto.dev/book/correctness/edits.html#L-edits-6).
 
 ### Statement
 
@@ -302,9 +316,11 @@ The *incoming arc* of a nonroot tree node is its unique parent arc. *Joined-node
 - Differential test: `tree_join_refusals_match_reference_and_leave_tree_and_embedding_unchanged` in `panproto-inst::reference_edits`
 - Differential test: `randomized_tree_edit_algebra_differential` in `panproto-inst::reference_edits`
 
-## Delete followed by add is replacement, even for equal payloads {#P-edits-7}
+<a id="P-edits-7"></a>
 
-Used at [Delete followed by add is replacement, even for equal payloads](../correctness/edits.md#L-edits-7).
+## Delete followed by add is replacement, even for equal payloads
+
+Used at [Delete followed by add is replacement, even for equal payloads](https://panproto.dev/book/correctness/edits.html#L-edits-7).
 
 ### Statement
 
@@ -331,15 +347,17 @@ A *replacement* is one id present in both the deleted and added structural maps.
 - Differential test: `randomized_graph_edit_algebra_differential` in `panproto-inst::reference_edits`
 - Differential test: `graph_edit_algebra_matches_reference_on_every_word_of_the_coverage_scope` in `panproto-inst::reference_edits`
 
-## Edit translation preserves endpoints and closes replacements under incidence {#P-edits-8}
+<a id="P-edits-8"></a>
 
-Used at [Edit translation preserves endpoints and closes replacements under incidence](../correctness/edits.md#L-edits-8).
+## Edit translation preserves endpoints and closes replacements under incidence
+
+Used at [Edit translation preserves endpoints and closes replacements under incidence](https://panproto.dev/book/correctness/edits.html#L-edits-8).
 
 ### Statement
 
-Let a lens map source graph $S$ to view $V$ and complement $C$. Define *incidence-closed replacement differ* $\operatorname{IC}(A,B,d)$ by starting with `diff(A,B)`, keeping every replacement of $d$ whose id is present in both endpoints, and closing node deletions and additions under the incident edges of $A$ and $B$, respectively. All structural payloads come from those endpoints. No intermediate state enters this closure.
+Let a lens map source graph $S$ to view $V$ and complement $C$. Define *incidence-closed replacement differ* $\mathrm{IC}(A,B,d)$ by starting with `diff(A,B)`, keeping every replacement of $d$ whose id is present in both endpoints, and closing node deletions and additions under the incident edges of $A$ and $B$, respectively. All structural payloads come from those endpoints. No intermediate state enters this closure.
 
-For an applicable source delta $d$, the reference `get_edit` returns $\operatorname{IC}(V,V',d)$, where $V'=\operatorname{get}(d\cdot S).\mathrm{view}$, and the complement of that get. For an applicable view delta $e$, reference `put_edit` returns $\operatorname{IC}(S,S',e)$, where $S'=\operatorname{put}(S,e\cdot V,C).\mathrm{source}$, and the complement returned by that put oracle. Applying either returned delta gives its stated endpoint. Production `get_graph_edit` uses the same construction in its supplied view edge-id namespace, checks agreement with whole-state tree get, and commits only after every check succeeds.
+For an applicable source delta $d$, the reference `get_edit` returns $\mathrm{IC}(V,V',d)$, where $V'=\mathrm{get}(d\cdot S).\mathrm{view}$, and the complement of that get. For an applicable view delta $e$, reference `put_edit` returns $\mathrm{IC}(S,S',e)$, where $S'=\mathrm{put}(S,e\cdot V,C).\mathrm{source}$, and the complement returned by that put oracle. Applying either returned delta gives its stated endpoint. Production `get_graph_edit` uses the same construction in its supplied view edge-id namespace, checks agreement with whole-state tree get, and commits only after every check succeeds.
 
 On the named projection carrier, raw tree translations lowered under durable embeddings agree with the reference equations. General successful raw tree calls satisfy the endpoint equations of [L-restrict-and-contraction-11](#P-restrict-and-contraction-11), retaining their translated words rather than replacing them by a state diff. Their complement is recomputed by whole-state get with its historical allocation floor retained.
 
@@ -351,13 +369,13 @@ The reference requires valid endpoint graphs. If the incoming delta does not app
 
 ### Definitions used
 
-`diff(A,B)` is the normalized id-keyed graph delta taking $A$ to $B$ without equal-payload replacements. A replacement has its id in both structural maps. To compute $\operatorname{IC}$, first add surviving input replacement seeds with payloads from $A$ and $B$. For each edge of $A$ incident to a deleted node, insert its deletion and, if its id also occurs in $B$, its addition. For each edge of $B$ incident to an added node, insert its addition and, if its id also occurs in $A$, its deletion. Remove attributes owned by structural changes and normalize. A translation square commutes when applying the translated edit after the state operation gives the same endpoint as editing first and then performing the state operation.
+`diff(A,B)` is the normalized id-keyed graph delta taking $A$ to $B$ without equal-payload replacements. A replacement has its id in both structural maps. To compute $\mathrm{IC}$, first add surviving input replacement seeds with payloads from $A$ and $B$. For each edge of $A$ incident to a deleted node, insert its deletion and, if its id also occurs in $B$, its addition. For each edge of $B$ incident to an added node, insert its addition and, if its id also occurs in $A$, its deletion. Remove attributes owned by structural changes and normalize. A translation square commutes when applying the translated edit after the state operation gives the same endpoint as editing first and then performing the state operation.
 
 ### Proof
 
 1. The differ gives the required endpoint changes. Adding a replacement seed changes occurrence identity while retaining its endpoint payloads. Each edge incident to a deleted node in $A$ is now explicitly deleted, so the dangling check succeeds. Each edge incident to an added node in $B$ is explicitly added; if it formerly existed, its old occurrence is deleted first. Every inserted edge uses its payload and endpoints from the valid graph $B$.
 2. No unchanged edge outside this incidence is added by the closure. Each added deletion is forced by deleting its incident node or by replacing that same edge; each added insertion restores an edge required by $B$ after that deletion or creates an edge incident to a newly added node. Thus, relative to the fixed differ and replacement seeds, removing one of these extra entries would leave a dangling predecessor, a missing successor edge, or an occupied id. Adding edges does not create new node changes, so the two endpoint scans complete the closure.
-3. Attributes owned by a structural entry are absorbed into its endpoint payload. Every remaining attribute changes the corresponding old value in $A$ to its value in $B$. After deleting the recorded predecessors and installing their successors, all node and edge payloads equal $B$; the final fan check succeeds because $B$ is valid. This proves that $\operatorname{IC}(A,B,d)$ applies to $A$ with result $B$.
+3. Attributes owned by a structural entry are absorbed into its endpoint payload. Every remaining attribute changes the corresponding old value in $A$ to its value in $B$. After deleting the recorded predecessors and installing their successors, all node and edge payloads equal $B$; the final fan check succeeds because $B$ is valid. This proves that $\mathrm{IC}(A,B,d)$ applies to $A$ with result $B$.
 4. Replacement seeds implement the occurrence identity policy of [L-edits-7](#P-edits-7). A state differ cannot recover an equal-payload replacement. Preserving such a seed is a stated translation policy, not a consequence of an unrestricted functoriality theorem. For identity input and equal endpoints, the differ and seeds are empty, so the closure is identity. This yields identity translation when the underlying state operations obey their identity round trips.
 5. The reference translators compute their stated endpoints and call this closure; Step 3 gives both squares, and their returned complements belong to the corresponding whole-state operations. Production graph get computes graph restriction before and after, applies the replacement/incidence closure, and then renames the old view edge ids into the supplied view namespace. This coherent edge-id renaming preserves incidence and endpoint payloads. It checks application of the resulting delta and strict agreement of the reconstructed tree with whole-state get before committing source and complement.
 6. Consider a retained root 0, hidden intermediate node 1, and retained descendant 2, with restriction contracting the path to a synthesized edge. Replacing node 2 and its source incoming edge leaves the synthesized view edge payload unchanged. The output must still delete and re-add that edge because its old endpoint occurrence is deleted. The input need not name the synthesized edge id. A translated delta may thus touch an id that the input does not name.

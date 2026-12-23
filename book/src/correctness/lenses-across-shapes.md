@@ -24,7 +24,7 @@ The three hold the same ids and the same values. We call the data's kind its **s
 
 **A lens is the same value for every shape.** A [`Lens`](https://docs.rs/panproto-lens/latest/panproto_lens/struct.Lens.html) holds a compiled migration, a source schema and a target schema, and nothing else. Tables also need the protocols of the two schemas, which say which vertices are tables. If two lenses have equal schemas and equal migrations, then for each shape their get and put give equal results on equal arguments, they accept the same views, and they have the same identity.
 
-Every operation reads only these parts and its own arguments, so equal parts give equal results. No operation has a setting that the lens does not show. [Proof](../proofs/lenses-across-shapes.md#P-lenses-1).
+Every operation reads only these parts and its own arguments, so equal parts give equal results. No operation has a setting that the lens does not show. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses-across-shapes.md#P-lenses-1).
 
 The statement compares two lenses at one shape. It does not say that a lens gives the same result at two shapes, which is the subject of [the next section](#two-routes-to-the-same-result).
 
@@ -37,7 +37,7 @@ A **symmetric lens** relates two views of one middle schema and is made from two
 - [`SymmetricLens::from_span`](https://docs.rs/panproto-lens/latest/panproto_lens/symmetric/struct.SymmetricLens.html#method.from_span) accepts two lenses only if their middle schemas are equal as canonical bytes. Otherwise it refuses with `NoSharedMiddle`. Graphs and tables use the same construction.
 - For each shape there is a test that says whether a lens loses nothing. If the test passes and get succeeds on a source, put of the view with no complement returns that source. If it fails, put without a complement refuses with `NotAnIsomorphism` and gives a reason.
 
-The test passes when the lens matches the vertices and edges of the two schemas one to one, and has no predicates, no transforms and no hyper-edges. For graphs and trees, neither schema may declare a required value or a key. For tables, the source schema may not, and tables, columns and keys must match one to one. A lens that passes drops, changes and creates nothing, so its complement holds no data. For tables, the result concerns the rows themselves. It does not say that the view meets the rules of the target protocol. [Proof](../proofs/lenses-across-shapes.md#P-lenses-10).
+The test passes when the lens matches the vertices and edges of the two schemas one to one, and has no predicates, no transforms and no hyper-edges. For graphs and trees, neither schema may declare a required value or a key. For tables, the source schema may not, and tables, columns and keys must match one to one. A lens that passes drops, changes and creates nothing, so its complement holds no data. For tables, the result concerns the rows themselves. It does not say that the view meets the rules of the target protocol. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses-across-shapes.md#P-lenses-10).
 
 ## Two routes to the same result
 
@@ -60,7 +60,7 @@ You can run the lens on $x$ and convert the view, or convert $x$ and run the len
 
 Reading the graph form of a tree gives the same tree back, with the same ids. The converse holds for a graph that has the shape of a tree.
 
-In a tree there is only one path from a node to any node below it. When a lens drops the nodes on such a path, the tree and the graph thus shorten the same path and choose the same edge for it. New nodes take ids in the order of their synthesis keys on both routes. The [first proof](../proofs/lenses-across-shapes.md#P-lenses-9) gives this argument and the conversion of complements, and the [second proof](../proofs/lenses-across-shapes.md#P-lenses-17) gives the round trip and the errors.
+In a tree there is only one path from a node to any node below it. When a lens drops the nodes on such a path, the tree and the graph thus shorten the same path and choose the same edge for it. New nodes take ids in the order of their synthesis keys on both routes. The [first proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses-across-shapes.md#P-lenses-9) gives this argument and the conversion of complements, and the [second proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses-across-shapes.md#P-lenses-17) gives the round trip and the errors.
 
 <a id="L-lenses-18"></a>
 
@@ -76,7 +76,7 @@ In a tree there is only one path from a node to any node below it. When a lens d
 
 Then the two routes give the same view and corresponding complements. Their puts return the same source wherever both accept the view.
 
-Under these conditions a row survives exactly when its node does, and a pair exactly when its edge does. The cells are not moved, so they agree too. Each entry of the table complement has one counterpart in the graph complement. [Proof](../proofs/lenses-across-shapes.md#P-lenses-18).
+Under these conditions a row survives exactly when its node does, and a pair exactly when its edge does. The cells are not moved, so they agree too. Each entry of the table complement has one counterpart in the graph complement. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses-across-shapes.md#P-lenses-18).
 
 ## Lenses for which the routes differ
 

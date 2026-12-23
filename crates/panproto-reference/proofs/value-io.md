@@ -1,7 +1,7 @@
 # Value I/O: proofs
 
-These are the proofs for [Reading and writing values](../correctness/value-io.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Reading and writing values](https://panproto.dev/book/correctness/value-io.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 Value I/O converts between an exact value and the bytes used to encode it. A canonical route may choose one spelling, whereas a preserving route must retain an accepted spelling until an edit requires replacement. Semantic equality thus licenses neither loss of a decimal scale nor rewriting of an unedited byte sequence.
 
@@ -11,9 +11,11 @@ Write $P_r(b)$ for `parse(r, b)`, $E_r(v)$ for `emit(r, v)`, and $C_r(b)$ for `p
 
 For laws 7, 8, 10, 11, 13 to 18, 21 and 23 to 31, the reference function is a predicate that compares or classifies its arguments, and the proof shows only that the function meets that definition. It does not show what a production reader or writer does. The reader page states that behavior, and the tests listed under each law compare or check it on their stated inputs. The names of `tsv_comment` and `tabular_missing` suggest the opposite of what they test: the first holds of a data line, and the second holds of `_`, which is ordinary text.
 
-## Canonical emission is a section of parsing {#P-value-io-1}
+<a id="P-value-io-1"></a>
 
-Used at [Canonical emission is a section of parsing](../correctness/value-io.md#L-value-io-1).
+## Canonical emission is a section of parsing
+
+Used at [Canonical emission is a section of parsing](https://panproto.dev/book/correctness/value-io.html#L-value-io-1).
 
 ### Statement
 
@@ -37,7 +39,7 @@ The functions $P_r$ and $E_r$ are defined above. A typed numeric reading applies
 2. For a temporal value it recovers the carried lexical form, removes JSON string quoting when necessary, and applies `parse_as`. Equality with the original value is the return condition.
 3. For the three representation-sensitive numeric variants, and for an integer on XML, CSV or TSV, it applies exact dialect coercion under the matching scalar kind. The emitter first requires a big integer to equal its canonical exact-integer representation, then writes its exact digits. The decimal emitter preserves the exact representation and the binary64 emitter writes a shortest spelling. Successful coercion thus returns the original carrier.
 4. Every other emitted value is passed to `parse`, and `round_trip` returns `true` exactly when the parsed value equals $v$. The cases are these. A null or Boolean is written as the literal that `parse` matches before any other branch. An integer on JSON, TOML or YAML is written in decimal digits, a complete numeral token that exact coercion reads as the same `Int`. A string on JSON, TOML or YAML is written double-quoted with quote, backslash and every C0 control escaped, TOML also escaping DEL; `parse_double_quoted` inverts each escape, and every scalar written literally lies in the route's literal set, which is every scalar from U+0020 on JSON, tab and every scalar from U+0020 except DEL on TOML, and tab and every scalar from U+0020 on YAML, in each case excluding double quote and backslash. An XML string is written with the five markup characters as predefined entities and carriage return as `&#xD;`, and a scalar outside XML 1.0 `Char` is refused; reading normalizes only literal line ends, of which a written string holds no carriage return, and the references then restore each escaped character. A CSV string holding no comma, quote or line break is written and read verbatim. A TSV string holding no tab or line break is written and read verbatim. Each case reads back $v$.
-5. The JSON tree writer starts the root at enclosing-container depth zero, increments the depth across every schema object or list, and increments it once more for an open extra field. Nested `Value::Unknown` objects and `Value::List` arrays add one at each container. Every value at depth 128 is refused, matching the parser. A blob at depth $d$ also contains a `ref` object and its `$link` string, so it is admitted exactly when $d+2<128$. The exact four-member object is recognized before the generic object case, and its link, media type and unsigned size reconstruct the original `Value::Blob`. Law 19 compares the source and reparsed trees under structural instance equivalence, checks the recovered blob directly, and checks exact JSON bytes after re-emission.
+5. The JSON tree writer starts the root at enclosing-container depth zero, increments the depth across every schema object or list, and increments it once more for an open extra field. Nested `Value::Unknown` objects and `Value::List` arrays add one at each container. Every value at depth 128 is refused, matching the parser. A blob at depth $d$ also contains a `ref` object and its `$link` string, so it is admitted exactly when $d+2\lt 128$. The exact four-member object is recognized before the generic object case, and its link, media type and unsigned size reconstruct the original `Value::Blob`. Law 19 compares the source and reparsed trees under structural instance equivalence, checks the recovered blob directly, and checks exact JSON bytes after re-emission.
 
 ### Tests
 
@@ -48,9 +50,11 @@ The functions $P_r$ and $E_r$ are defined above. A typed numeric reading applies
 - Differential test: `randomized_scalar_emission_and_round_trip` in `panproto-io::reference_value_io`
 - Differential test: `randomized_numeric_emission_and_round_trip` in `panproto-io::reference_value_io`
 
-## Canonical emission follows the route grammar or refuses {#P-value-io-2}
+<a id="P-value-io-2"></a>
 
-Used at [Canonical emission follows the route grammar or refuses](../correctness/value-io.md#L-value-io-2).
+## Canonical emission follows the route grammar or refuses
+
+Used at [Canonical emission follows the route grammar or refuses](https://panproto.dev/book/correctness/value-io.html#L-value-io-2).
 
 ### Statement
 
@@ -79,9 +83,11 @@ The match in `emit` handles null, Boolean, string and temporal cases before call
 - Differential test: `randomized_scalar_emission_and_round_trip` in `panproto-io::reference_value_io`
 - Differential test: `randomized_numeric_emission_and_round_trip` in `panproto-io::reference_value_io`
 
-## Default routes distinguish null from absence {#P-value-io-3}
+<a id="P-value-io-3"></a>
 
-Used at [Default routes distinguish null from absence](../correctness/value-io.md#L-value-io-3).
+## Default routes distinguish null from absence
+
+Used at [Default routes distinguish null from absence](https://panproto.dev/book/correctness/value-io.html#L-value-io-3).
 
 ### Statement
 
@@ -113,9 +119,11 @@ The table covers default canonical emission. A configured tabular missing token 
 - Reference test: `default_routes_distinguish_null_from_absence` in `panproto-reference::values_io_direct`
 - Differential test: `randomized_presence_outcomes` in `panproto-io::reference_value_io`
 
-## Reading is the route-specific scalar function {#P-value-io-4}
+<a id="P-value-io-4"></a>
 
-Used at [Reading is the route-specific scalar function](../correctness/value-io.md#L-value-io-4).
+## Reading is the route-specific scalar function
+
+Used at [Reading is the route-specific scalar function](https://panproto.dev/book/correctness/value-io.html#L-value-io-4).
 
 ### Statement
 
@@ -148,9 +156,11 @@ The route dialects are JSON for JSON, CSV and TSV; TOML for TOML; YAML 1.2 for Y
 - Reference test: `double_quoted_readers_require_escaped_interior_quotes` in `panproto-reference::schema_v2`
 - Differential test: `json_interior_quote_refusals_and_escapes_match_reference` in `panproto-io::reference_value_io`
 
-## Temporal representability is route dependent {#P-value-io-5}
+<a id="P-value-io-5"></a>
 
-Used at [Temporal representability is route dependent](../correctness/value-io.md#L-value-io-5).
+## Temporal representability is route dependent
+
+Used at [Temporal representability is route dependent](https://panproto.dev/book/correctness/value-io.html#L-value-io-5).
 
 ### Statement
 
@@ -179,9 +189,11 @@ The function first tests display-parse agreement and returns `false` on failure.
 - Reference test: `value_io_oracles_are_independent_and_toml_rejects_reduced_years` in `panproto-reference::schema_v2`
 - Differential test: `randomized_temporal_route_representability` in `panproto-io::reference_value_io`
 
-## The generic byte encoder and JSON route writer agree exactly {#P-value-io-6}
+<a id="P-value-io-6"></a>
 
-Used at [The generic byte encoder and JSON route writer agree exactly](../correctness/value-io.md#L-value-io-6).
+## The generic byte encoder and JSON route writer agree exactly
+
+Used at [The generic byte encoder and JSON route writer agree exactly](https://panproto.dev/book/correctness/value-io.html#L-value-io-6).
 
 ### Statement
 
@@ -205,9 +217,11 @@ The generic encoder is `json_pathway::encode_bytes`. The route writer is `write_
 - Reference test: `byte_paths_compare_both_directions_and_blob_layout_is_exact` in `panproto-reference::values_io_direct`
 - Differential test: `json_pathway::tests::randomized_byte_text_route_writer` in `panproto-io`
 
-## Exact-decimal writers agree on the spelling {#P-value-io-7}
+<a id="P-value-io-7"></a>
 
-Used at [Exact-decimal writers agree on the spelling](../correctness/value-io.md#L-value-io-7).
+## Exact-decimal writers agree on the spelling
+
+Used at [Exact-decimal writers agree on the spelling](https://panproto.dev/book/correctness/value-io.html#L-value-io-7).
 
 ### Statement
 
@@ -232,9 +246,11 @@ Spelling equality is Unicode string equality. Numeric equality after reparsing i
 - Reference test: `decimal_route_agreement_is_exact_in_both_directions` in `panproto-reference::values_io_direct`
 - Production test: `canonical_routes_keep_extreme_decimal_zero_scale_and_sign` in `panproto-io::text_route_repairs`
 
-## An unedited numeric cell retains its lexeme {#P-value-io-8}
+<a id="P-value-io-8"></a>
 
-Used at [An unedited numeric cell retains its lexeme](../correctness/value-io.md#L-value-io-8).
+## An unedited numeric cell retains its lexeme
+
+Used at [An unedited numeric cell retains its lexeme](https://panproto.dev/book/correctness/value-io.html#L-value-io-8).
 
 ### Statement
 
@@ -258,13 +274,15 @@ The reference returns `source_lexeme == emitted_lexeme`. Thus `1.00e+2` is prese
 - Production test: `preserving_routes_keep_extreme_decimal_zero_scale_and_sign` in `panproto-io::text_route_repairs`
 - Differential test: `bounded_toml_cst_numeric_spellings_match_reference` in `panproto-io::reference_value_io`
 
-## Duplicate member names are refused by exact name {#P-value-io-9}
+<a id="P-value-io-9"></a>
 
-Used at [Duplicate member names are refused by exact name](../correctness/value-io.md#L-value-io-9).
+## Duplicate member names are refused by exact name
+
+Used at [Duplicate member names are refused by exact name](https://panproto.dev/book/correctness/value-io.html#L-value-io-9).
 
 ### Statement
 
-For an ordered member sequence $M=((n_1,v_1),\ldots,(n_k,v_k))$, `duplicate_member(M)` holds exactly when there are indices $i<j$ with $n_i=n_j$. On the canonical JSON and XML readers the names are decoded names: a JSON member name after its escapes are decoded, so `"a"` and `"\u0061"` are one name, and an XML attribute name as its expanded name, written `{uri}local` in a namespace, so `p:x` and `q:x` with `p` and `q` bound to one namespace are one name. Whenever the predicate holds for the members of one JSON object or one XML start tag, the reader refuses with `ParseInstanceError::DuplicateMember`, naming the decoded name and the byte offset of the second occurrence's name token, counted from byte 0; the reader never keeps the first or the last member.
+For an ordered member sequence $M=((n_1,v_1),\ldots,(n_k,v_k))$, `duplicate_member(M)` holds exactly when there are indices $i\lt j$ with $n_i=n_j$. On the canonical JSON and XML readers the names are decoded names: a JSON member name after its escapes are decoded, so `"a"` and `"\u0061"` are one name, and an XML attribute name as its expanded name, written `{uri}local` in a namespace, so `p:x` and `q:x` with `p` and `q` bound to one namespace are one name. Whenever the predicate holds for the members of one JSON object or one XML start tag, the reader refuses with `ParseInstanceError::DuplicateMember`, naming the decoded name and the byte offset of the second occurrence's name token, counted from byte 0; the reader never keeps the first or the last member.
 
 ### Outside the domain
 
@@ -284,9 +302,11 @@ The function inserts names into an initially empty `BTreeSet` and returns `true`
 - Differential test: `randomized_duplicate_member_refusals` in `panproto-io::reference_value_io`
 - Reference test: `duplicate_member_paths_find_nonadjacent_duplicates_only` in `panproto-reference::values_io_direct`
 
-## Canonical emission normalizes the output encoding {#P-value-io-10}
+<a id="P-value-io-10"></a>
 
-Used at [Canonical emission normalizes the output encoding](../correctness/value-io.md#L-value-io-10).
+## Canonical emission normalizes the output encoding
+
+Used at [Canonical emission normalizes the output encoding](https://panproto.dev/book/correctness/value-io.html#L-value-io-10).
 
 ### Statement
 
@@ -311,9 +331,11 @@ UTF-8 validity is Rust string validity. The excluded prefixes are `EF BB BF`, `F
 - Reference test: `canonical_encoding_normalizes_while_cst_encoding_is_exact` in `panproto-reference::values_io_direct`
 - Differential test: `randomized_canonical_encoding` in `panproto-io::reference_value_io`
 
-## Canonical TOML exact numbers retain their representation {#P-value-io-11}
+<a id="P-value-io-11"></a>
 
-Used at [Canonical TOML exact numbers retain their representation](../correctness/value-io.md#L-value-io-11).
+## Canonical TOML exact numbers retain their representation
+
+Used at [Canonical TOML exact numbers retain their representation](https://panproto.dev/book/correctness/value-io.html#L-value-io-11).
 
 ### Statement
 
@@ -338,9 +360,11 @@ A token is the complete TOML scalar spelling, excluding surrounding document tri
 - Reference test: `toml_scalar_paths_preserve_decimal_scale_and_bigint_digits` in `panproto-reference::values_io_direct`
 - Production test: `toml_writes_exact_decimals_and_big_integers` in `panproto-io::text_route_repairs`
 
-## XML entity expansion is recursive and bounded {#P-value-io-12}
+<a id="P-value-io-12"></a>
 
-Used at [XML entity expansion is recursive and bounded](../correctness/value-io.md#L-value-io-12).
+## XML entity expansion is recursive and bounded
+
+Used at [XML entity expansion is recursive and bounded](https://panproto.dev/book/correctness/value-io.html#L-value-io-12).
 
 ### Statement
 
@@ -370,9 +394,11 @@ XML 1.0 `Char` contains tab, line feed, carriage return, U+0020 through U+D7FF, 
 - Reference test: `standoff_forms_are_left_inverses_and_entities_are_bounded` in `panproto-reference::schema_v2`
 - Production test: `xml_entity_text_canonical_emit_is_node_count_idempotent` in `panproto-io::data_format_corpus`
 
-## Canonical XML emits UTF-8 without a foreign declaration {#P-value-io-13}
+<a id="P-value-io-13"></a>
 
-Used at [Canonical XML emits UTF-8 without a foreign declaration](../correctness/value-io.md#L-value-io-13).
+## Canonical XML emits UTF-8 without a foreign declaration
+
+Used at [Canonical XML emits UTF-8 without a foreign declaration](https://panproto.dev/book/correctness/value-io.html#L-value-io-13).
 
 ### Statement
 
@@ -396,9 +422,11 @@ The optional declaration is present exactly when the bytes begin with `<?xml` fo
 - Reference test: `canonical_encoding_normalizes_while_cst_encoding_is_exact` in `panproto-reference::values_io_direct`
 - Differential test: `randomized_canonical_encoding` in `panproto-io::reference_value_io`
 
-## TSV comments require an explicit route option {#P-value-io-14}
+<a id="P-value-io-14"></a>
 
-Used at [TSV comments require an explicit route option](../correctness/value-io.md#L-value-io-14).
+## TSV comments require an explicit route option
+
+Used at [TSV comments require an explicit route option](https://panproto.dev/book/correctness/value-io.html#L-value-io-14).
 
 ### Statement
 
@@ -423,9 +451,11 @@ The *default TSV route* has no comment-prefix option. Nonempty means that the UT
 - Reference test: `tabular_edge_cases_are_literal` in `panproto-reference::schema_v2`
 - Production test: `tsv_has_no_comment_lines_by_default` in `panproto-io::text_route_repairs`
 
-## Underscore is ordinary tabular text {#P-value-io-15}
+<a id="P-value-io-15"></a>
 
-Used at [Underscore is ordinary tabular text](../correctness/value-io.md#L-value-io-15).
+## Underscore is ordinary tabular text
+
+Used at [Underscore is ordinary tabular text](https://panproto.dev/book/correctness/value-io.html#L-value-io-15).
 
 ### Statement
 
@@ -450,9 +480,11 @@ An *ordinary text cell* parses as `Value::Str` under a text declaration. Exact s
 - Reference test: `tabular_missing_paths_recognize_only_the_literal_missing_token` in `panproto-reference::values_io_direct`
 - Production test: `an_underscore_cell_is_text` in `panproto-io::text_route_repairs`
 
-## A one-column empty line is one empty cell {#P-value-io-16}
+<a id="P-value-io-16"></a>
 
-Used at [A one-column empty line is one empty cell](../correctness/value-io.md#L-value-io-16).
+## A one-column empty line is one empty cell
+
+Used at [A one-column empty line is one empty cell](https://panproto.dev/book/correctness/value-io.html#L-value-io-16).
 
 ### Statement
 
@@ -477,9 +509,11 @@ The reference returns `column_count == 1 && line.is_empty()`, the conjunction st
 - Reference test: `tabular_empty_row_paths_require_one_column_and_an_empty_line` in `panproto-reference::values_io_direct`
 - Production test: `one_column_empty_rows_and_tsv_quotes_round_trip` in `panproto-io::text_route_repairs`
 
-## A quote has no special status inside a TSV cell {#P-value-io-17}
+<a id="P-value-io-17"></a>
 
-Used at [A quote has no special status inside a TSV cell](../correctness/value-io.md#L-value-io-17).
+## A quote has no special status inside a TSV cell
+
+Used at [A quote has no special status inside a TSV cell](https://panproto.dev/book/correctness/value-io.html#L-value-io-17).
 
 ### Statement
 
@@ -503,9 +537,11 @@ Containment is byte containment for the three ASCII control bytes. Other Unicode
 - Differential test: `randomized_tabular_observables` in `panproto-io::reference_value_io`
 - Reference test: `tabular_edge_cases_are_literal` in `panproto-reference::schema_v2`
 
-## XML name identity is namespace URI plus local name {#P-value-io-18}
+<a id="P-value-io-18"></a>
 
-Used at [XML name identity is namespace URI plus local name](../correctness/value-io.md#L-value-io-18).
+## XML name identity is namespace URI plus local name
+
+Used at [XML name identity is namespace URI plus local name](https://panproto.dev/book/correctness/value-io.html#L-value-io-18).
 
 ### Statement
 
@@ -529,9 +565,11 @@ The function clones `namespace` and `local` into a tuple without inspecting or t
 - Differential test: `randomized_xml_expanded_names` in `panproto-io::reference_value_io`
 - Reference test: `xml_expanded_name_paths_preserve_namespace_then_local_order` in `panproto-reference::values_io_direct`
 
-## The canonical blob object reads back as the same value {#P-value-io-19}
+<a id="P-value-io-19"></a>
 
-Used at [The canonical blob object reads back as the same value](../correctness/value-io.md#L-value-io-19).
+## The canonical blob object reads back as the same value
+
+Used at [The canonical blob object reads back as the same value](https://panproto.dev/book/correctness/value-io.html#L-value-io-19).
 
 ### Statement
 
@@ -560,9 +598,11 @@ JSON quoting escapes quote and backslash, uses the named escapes for backspace, 
 - Reference test: `byte_paths_compare_both_directions_and_blob_layout_is_exact` in `panproto-reference::values_io_direct`
 - Differential test: `randomized_blob_writer` in `panproto-io::reference_value_io`
 
-## CST parse then unedited emit is byte identity {#P-value-io-20}
+<a id="P-value-io-20"></a>
 
-Used at [CST parse then unedited emit is byte identity](../correctness/value-io.md#L-value-io-20).
+## CST parse then unedited emit is byte identity
+
+Used at [CST parse then unedited emit is byte identity](https://panproto.dev/book/correctness/value-io.html#L-value-io-20).
 
 ### Statement
 
@@ -585,9 +625,11 @@ By [L-value-io-22](#P-value-io-22), successful CST parsing stores $b$ unchanged.
 - Reference test: `value_io_oracles_are_independent_and_toml_rejects_reduced_years` in `panproto-reference::schema_v2`
 - Production test: `registry_preserving_round_trip_is_byte_equal` in `panproto-io::registry_preserving`
 
-## An unedited CST retains every source byte {#P-value-io-21}
+<a id="P-value-io-21"></a>
 
-Used at [An unedited CST retains every source byte](../correctness/value-io.md#L-value-io-21).
+## An unedited CST retains every source byte
+
+Used at [An unedited CST retains every source byte](https://panproto.dev/book/correctness/value-io.html#L-value-io-21).
 
 ### Statement
 
@@ -610,13 +652,15 @@ CST preservation compares the complete encoded source, not a token subset and no
 - Production test: `registry_preserving_round_trip_is_byte_equal` in `panproto-io::registry_preserving`
 - Reference test: `preservation_paths_accept_exact_bytes_and_reject_changed_bytes` in `panproto-reference::values_io_direct`
 
-## CST reading pairs the parsed value with exact source bytes {#P-value-io-22}
+<a id="P-value-io-22"></a>
 
-Used at [CST reading pairs the parsed value with exact source bytes](../correctness/value-io.md#L-value-io-22).
+## CST reading pairs the parsed value with exact source bytes
+
+Used at [CST reading pairs the parsed value with exact source bytes](https://panproto.dev/book/correctness/value-io.html#L-value-io-22).
 
 ### Statement
 
-For every route $r$ and bytes $b$, `parse_cst(r, b)` returns `Ok(CstValue { value: v, source: b })` exactly when $P_r(b)=\operatorname{Ok}(v)$. It returns the same `ValueIoError` as $P_r$ otherwise.
+For every route $r$ and bytes $b$, `parse_cst(r, b)` returns `Ok(CstValue { value: v, source: b })` exactly when $P_r(b)=\mathrm{Ok}(v)$. It returns the same `ValueIoError` as $P_r$ otherwise.
 
 ### Outside the domain
 
@@ -635,9 +679,11 @@ A `CstValue` contains a semantic `Value` and an owned byte vector called `source
 - Reference test: `value_io_oracles_are_independent_and_toml_rejects_reduced_years` in `panproto-reference::schema_v2`
 - Production test: `registry_preserving_round_trip_is_byte_equal` in `panproto-io::registry_preserving`
 
-## CST object parsing refuses repeated member names {#P-value-io-23}
+<a id="P-value-io-23"></a>
 
-Used at [CST object parsing refuses repeated member names](../correctness/value-io.md#L-value-io-23).
+## CST object parsing refuses repeated member names
+
+Used at [CST object parsing refuses repeated member names](https://panproto.dev/book/correctness/value-io.html#L-value-io-23).
 
 ### Statement
 
@@ -660,9 +706,11 @@ Member-name equality and the quantified duplicate condition are those of [L-valu
 - Reference test: `duplicate_member_paths_find_nonadjacent_duplicates_only` in `panproto-reference::values_io_direct`
 - Differential test: `bounded_cst_duplicate_member_refusals_match_reference` in `panproto-io::reference_value_io`
 
-## CST encoding and byte-order marks are byte exact {#P-value-io-24}
+<a id="P-value-io-24"></a>
 
-Used at [CST encoding and byte-order marks are byte exact](../correctness/value-io.md#L-value-io-24).
+## CST encoding and byte-order marks are byte exact
+
+Used at [CST encoding and byte-order marks are byte exact](https://panproto.dev/book/correctness/value-io.html#L-value-io-24).
 
 ### Statement
 
@@ -685,9 +733,11 @@ The source encoding signature is part of the complete CST byte sequence. No tran
 - Production test: `fixture_corpus_is_byte_faithful` in `panproto-io::data_format_corpus`
 - Reference test: `canonical_encoding_normalizes_while_cst_encoding_is_exact` in `panproto-reference::values_io_direct`
 
-## TOML CST preserves exact decimal and big-integer tokens {#P-value-io-25}
+<a id="P-value-io-25"></a>
 
-Used at [TOML CST preserves exact decimal and big-integer tokens](../correctness/value-io.md#L-value-io-25).
+## TOML CST preserves exact decimal and big-integer tokens
+
+Used at [TOML CST preserves exact decimal and big-integer tokens](https://panproto.dev/book/correctness/value-io.html#L-value-io-25).
 
 ### Statement
 
@@ -711,9 +761,11 @@ Token equality here is byte-for-byte string equality. It is stricter than the re
 - Production test: `toml_cst_writes_exact_decimals_and_big_integers` in `panproto-io::text_route_repairs`
 - Differential test: `bounded_toml_cst_numeric_spellings_match_reference` in `panproto-io::reference_value_io`
 
-## XML CST entity expansion has the same typed bounds {#P-value-io-26}
+<a id="P-value-io-26"></a>
 
-Used at [XML CST entity expansion has the same typed bounds](../correctness/value-io.md#L-value-io-26).
+## XML CST entity expansion has the same typed bounds
+
+Used at [XML CST entity expansion has the same typed bounds](https://panproto.dev/book/correctness/value-io.html#L-value-io-26).
 
 ### Statement
 
@@ -736,9 +788,11 @@ All expansion terms and bounds are defined in [L-value-io-12](#P-value-io-12).
 - Reference test: `standoff_forms_are_left_inverses_and_entities_are_bounded` in `panproto-reference::schema_v2`
 - Production test: `xml_entity_text_canonical_emit_is_node_count_idempotent` in `panproto-io::data_format_corpus`
 
-## XML CST round trips preserve exact bytes {#P-value-io-27}
+<a id="P-value-io-27"></a>
 
-Used at [XML CST round trips preserve exact bytes](../correctness/value-io.md#L-value-io-27).
+## XML CST round trips preserve exact bytes
+
+Used at [XML CST round trips preserve exact bytes](https://panproto.dev/book/correctness/value-io.html#L-value-io-27).
 
 ### Statement
 
@@ -761,9 +815,11 @@ Exact XML bytes include declarations, namespace-prefix spellings, entity spellin
 - Production test: `xml_mixed_content_round_trips_byte_faithfully` in `panproto-io::data_format_corpus`
 - Reference test: `preservation_paths_accept_exact_bytes_and_reject_changed_bytes` in `panproto-reference::values_io_direct`
 
-## Tabular CST keeps underscore as text {#P-value-io-28}
+<a id="P-value-io-28"></a>
 
-Used at [Tabular CST keeps underscore as text](../correctness/value-io.md#L-value-io-28).
+## Tabular CST keeps underscore as text
+
+Used at [Tabular CST keeps underscore as text](https://panproto.dev/book/correctness/value-io.html#L-value-io-28).
 
 ### Statement
 
@@ -787,9 +843,11 @@ The cell predicate and ordinary-data interpretation are those of [L-value-io-15]
 - Production test: `an_underscore_cell_is_text` in `panproto-io::text_route_repairs`
 - Differential test: `bounded_tabular_cst_observables_match_reference` in `panproto-io::reference_value_io`
 
-## One-column CST tables retain an empty record {#P-value-io-29}
+<a id="P-value-io-29"></a>
 
-Used at [One-column CST tables retain an empty record](../correctness/value-io.md#L-value-io-29).
+## One-column CST tables retain an empty record
+
+Used at [One-column CST tables retain an empty record](https://panproto.dev/book/correctness/value-io.html#L-value-io-29).
 
 ### Statement
 
@@ -813,9 +871,11 @@ The one-column empty-row relation is defined in [L-value-io-16](#P-value-io-16).
 - Production test: `one_column_empty_rows_and_tsv_quotes_round_trip` in `panproto-io::text_route_repairs`
 - Differential test: `bounded_tabular_cst_observables_match_reference` in `panproto-io::reference_value_io`
 
-## TSV CST accepts quote as ordinary cell data {#P-value-io-30}
+<a id="P-value-io-30"></a>
 
-Used at [TSV CST accepts quote as ordinary cell data](../correctness/value-io.md#L-value-io-30).
+## TSV CST accepts quote as ordinary cell data
+
+Used at [TSV CST accepts quote as ordinary cell data](https://panproto.dev/book/correctness/value-io.html#L-value-io-30).
 
 ### Statement
 
@@ -838,9 +898,11 @@ The TSV cell admissibility predicate is defined in [L-value-io-17](#P-value-io-1
 - Reference test: `tabular_edge_cases_are_literal` in `panproto-reference::schema_v2`
 - Differential test: `bounded_tabular_cst_observables_match_reference` in `panproto-io::reference_value_io`
 
-## XML CST expanded names ignore prefix spelling {#P-value-io-31}
+<a id="P-value-io-31"></a>
 
-Used at [XML CST expanded names ignore prefix spelling](../correctness/value-io.md#L-value-io-31).
+## XML CST expanded names ignore prefix spelling
+
+Used at [XML CST expanded names ignore prefix spelling](https://panproto.dev/book/correctness/value-io.html#L-value-io-31).
 
 ### Statement
 

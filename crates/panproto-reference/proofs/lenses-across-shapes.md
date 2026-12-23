@@ -1,11 +1,13 @@
 # Lenses across shapes: proofs
 
-These are the proofs for [Lenses across trees, graphs and tables](../correctness/lenses-across-shapes.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Lenses across trees, graphs and tables](https://panproto.dev/book/correctness/lenses-across-shapes.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
-## One lens value drives every shape {#P-lenses-1}
+<a id="P-lenses-1"></a>
 
-Used at [One lens value drives every shape](../correctness/lenses-across-shapes.md#L-lenses-1).
+## One lens value drives every shape
+
+Used at [One lens value drives every shape](https://panproto.dev/book/correctness/lenses-across-shapes.html#L-lenses-1).
 
 ### Statement
 
@@ -32,9 +34,11 @@ Lens, plan, get, put, put domain and identity envelope are defined at the head o
 - Differential test: `lens_equivalence_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_lens_law_differential` in `panproto-lens::reference_lenses`
 
-## Graph get and put of a tree agree with the tree lens {#P-lenses-9}
+<a id="P-lenses-9"></a>
 
-Used at [Graph get and put of a tree agree with the tree lens](../correctness/lenses-across-shapes.md#L-lenses-9).
+## Graph get and put of a tree agree with the tree lens
+
+Used at [Graph get and put of a tree agree with the tree lens](https://panproto.dev/book/correctness/lenses-across-shapes.html#L-lenses-9).
 
 ### Statement
 
@@ -71,9 +75,11 @@ The tree arc order is not a graph complement field. The graph form carries child
 - Differential test: `graph_tree_route_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_graph_tree_route_law_differential` in `panproto-lens::reference_lenses`
 
-## Symmetric spans and isomorphism classifiers agree across shapes {#P-lenses-10}
+<a id="P-lenses-10"></a>
 
-Used at [Symmetric spans and isomorphism classifiers agree across shapes](../correctness/lenses-across-shapes.md#L-lenses-10).
+## Symmetric spans and isomorphism classifiers agree across shapes
+
+Used at [Symmetric spans and isomorphism classifiers agree across shapes](https://panproto.dev/book/correctness/lenses-across-shapes.html#L-lenses-10).
 
 ### Statement
 
@@ -99,9 +105,11 @@ Lens, complement and identity envelope are defined at the head of [Lens laws: pr
 - Differential test: `reference_lens_constructions` in `panproto-lens::reference_lens_constructions`
 - Differential test: `randomized_lens_construction_differential` in `panproto-lens::reference_lens_constructions`
 
-## The graph and tree routes of a lens commute {#P-lenses-17}
+<a id="P-lenses-17"></a>
 
-Used at [The graph and tree routes of a lens commute](../correctness/lenses-across-shapes.md#L-lenses-17).
+## The graph and tree routes of a lens commute
+
+Used at [The graph and tree routes of a lens commute](https://panproto.dev/book/correctness/lenses-across-shapes.html#L-lenses-17).
 
 ### Statement
 
@@ -126,9 +134,11 @@ The graph form and the embedding are those of [L-lenses-5](lenses-child-fields.m
 - Differential test: `graph_square_agrees_with_the_reference_exhaustively` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_graph_square_differential` in `panproto-lens::reference_lenses`
 
-## The graph and table routes of a lens commute {#P-lenses-18}
+<a id="P-lenses-18"></a>
 
-Used at [The graph and table routes of a lens commute](../correctness/lenses-across-shapes.md#L-lenses-18).
+## The graph and table routes of a lens commute
+
+Used at [The graph and table routes of a lens commute](https://panproto.dev/book/correctness/lenses-across-shapes.html#L-lenses-18).
 
 ### Statement
 
