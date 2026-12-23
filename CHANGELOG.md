@@ -11,6 +11,10 @@ All notable changes to panproto will be documented in this file.
 - **READMEs follow one structure.** Each crate README gives a one-sentence description, a compiled example, feature flags and related crates. Install instructions say that crates published to crates.io contain no tree-sitter grammars.
 - **The resolution law for preserving registries is removed from the correctness manifest**, since no production function implements it. The manifest registers 206 laws, and 68 tests that no law cited are now registered with the laws they check.
 
+### Fixed
+
+- **`sigma_model` and `pi_model` refuse directed equations** (`panproto-gat`, `panproto-py`): a theory with a directed equation, in either theory, is now refused with `GatError::ModelConstructionUnsupported` naming the equation. Before, the directed equations were ignored, so a free extension into a theory whose only directed equation is `f(x) -> x` could make `f` swap two elements and still return `Ok`. The Python docstrings of `sigma_model` and `pi_model` say so. ([#463](https://github.com/panproto/panproto/issues/463))
+
 ### Security
 
 - **`git2` 0.22** (`panproto-git`, `panproto-git-remote`, `panproto-cli`, `panproto-c`, `panproto-py`): resolves RUSTSEC-2026-0706. The vendored libgit2 is now 2.0.
