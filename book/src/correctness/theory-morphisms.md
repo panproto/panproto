@@ -94,7 +94,7 @@ A *homomorphism* between two models of a theory is a function on each carrier th
 
 These bijections determine both results up to isomorphism. For the first, a homomorphism out of $\Sigma_F M$ is fixed by its values on the copies of $M$'s elements, and any homomorphism from $M$ to $\Delta_F N$ gives such values, because the construction identifies only what holds in $N$ as well. For the second, a theory whose operations all have one input is a category, its models are functors to sets, and the elements of $\Pi_F M$ are those that the Yoneda lemma requires. [Proof](../proofs/theory-morphisms.md#P-theories-9).
 
-Both functions check the two theories first and return `ModelConstructionUnsupported` for the excluded forms, except for directed equations (see the limits below). They return `ModelBudgetExhausted` when the result does not close within a budget, by default 10,000 elements and 1,000,000 assignments of values to the variables of one equation or the inputs of one operation. An infinite free extension is thus always refused. The same constructions on tables and graphs are described in [Moving data along a schema map](./kan-extensions.md).
+Both functions check the two theories first and return `ModelConstructionUnsupported` for the excluded forms, directed equations among them (see the limits below). They return `ModelBudgetExhausted` when the result does not close within a budget, by default 10,000 elements and 1,000,000 assignments of values to the variables of one equation or the inputs of one operation. An infinite free extension is thus always refused. The same constructions on tables and graphs are described in [Moving data along a schema map](./kan-extensions.md).
 
 ## How this is checked
 
@@ -109,7 +109,7 @@ For morphisms, the proof concerns functions in [`panproto-reference`](https://gi
 
 ## Limits
 
-- `sigma_model` and `pi_model` ignore directed equations and do not refuse them. The result need not satisfy them. For instance, if $T$ has only the directed equation $f(x) \to x$, the free extension can have an $f$ that swaps two elements. State the rule as an undirected equation if the model must satisfy it.
+- `sigma_model` and `pi_model` refuse a theory with a directed equation, in either theory, with `ModelConstructionUnsupported` naming the equation. They do not apply rewrite rules, so without this refusal a free extension into a theory whose only directed equation is $f(x) \to x$ could have an $f$ that swaps two elements. State the rule as an undirected equation if the model must satisfy it.
 - Neither function checks that $F$ is a morphism or that $M$ satisfies the equations of $S$. Run `check_morphism` and [`check_model`](https://docs.rs/panproto-gat/latest/panproto_gat/fn.check_model.html) first.
 - `check_model` returns `ModelCheckLimitExceeded` when an equation has more than 10,000 assignments of its variables. It also reads only the undirected equations.
 - A larger budget for `check_morphism_within` extends the first search only. The bounds of the search for a counter-model are fixed.

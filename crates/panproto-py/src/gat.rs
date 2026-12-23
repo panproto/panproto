@@ -1833,13 +1833,17 @@ impl PySigmaResult {
 /// for an application. The construction saturates until a fixed point, and
 /// refuses rather than truncates.
 ///
+/// Directed equations are refused, in either theory: the construction does
+/// not apply rewrite rules, so its result could violate them. State such a
+/// rule as an undirected equation instead.
+///
 /// Raises
 /// ------
 /// `ModelError`
 ///     With ``kind == "model_budget_exhausted"`` when saturation does not
 ///     close within the budget (the free extension may be infinite), or
-///     ``"model_construction_unsupported"`` naming a sort with parameters
-///     or an equation that is not first order.
+///     ``"model_construction_unsupported"`` naming a sort with parameters,
+///     an equation that is not first order, or a directed equation.
 #[pyfunction]
 #[pyo3(signature = (morphism, domain, codomain, model, max_elements=10_000, max_assignments=1_000_000))]
 pub fn sigma_model(
@@ -1883,12 +1887,14 @@ pub fn sigma_model(
 /// domain sort and a path from ``t`` written over ``x``) to an element of
 /// the given model.
 ///
+/// Directed equations are refused, in either theory, as for ``sigma_model``.
+///
 /// Raises
 /// ------
 /// `ModelError`
 ///     With ``kind == "model_construction_unsupported"`` naming an operation
-///     that is not unary or an equation that is not between paths, or
-///     ``"model_budget_exhausted"``.
+///     that is not unary, an equation that is not between paths, or a
+///     directed equation, or ``"model_budget_exhausted"``.
 #[pyfunction]
 #[pyo3(signature = (morphism, domain, codomain, model, max_elements=10_000, max_assignments=1_000_000))]
 pub fn pi_model(

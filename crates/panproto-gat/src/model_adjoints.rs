@@ -38,9 +38,11 @@
 //! other theories are refused with
 //! [`GatError::ModelConstructionUnsupported`] naming the declaration.
 //!
-//! "Equations" here are the undirected equations of a theory. Directed
-//! equations are neither applied nor refused, so a result need not satisfy
-//! them. The constructions also take two hypotheses on trust: that the
+//! "Equations" here are the undirected equations of a theory. A theory with
+//! a directed equation (a rewrite rule) is refused with
+//! [`GatError::ModelConstructionUnsupported`], since the constructions do not
+//! apply rewrite rules and a result could violate them. The constructions
+//! also take two hypotheses on trust: that the
 //! morphism preserves the equations of its domain, which
 //! [`check_morphism`](crate::check_morphism) checks, and that the given
 //! model satisfies them, which [`check_model`](crate::check_model) checks.
@@ -114,11 +116,11 @@ const PATH_VARIABLE: &str = "x";
 /// operation `g` is `Constructor { tag: "g", args }` over its arguments'
 /// values. The unit sends each `m` to the value of its generator's class.
 ///
-/// Directed equations of either theory are ignored, and the result need
-/// not satisfy them. The function does not check that `morphism` preserves
-/// the equations of `domain` or that `model` satisfies them; when either
-/// fails, the result is a model of `codomain` but need not be the left
-/// adjoint's value. Use [`crate::check_morphism`] and
+/// A theory with a directed equation is refused, since the construction
+/// does not apply rewrite rules. The function does not check that `morphism`
+/// preserves the equations of `domain` or that `model` satisfies them; when
+/// either fails, the result is a model of `codomain` but need not be the
+/// left adjoint's value. Use [`crate::check_morphism`] and
 /// [`crate::check_model`] first.
 ///
 /// # Errors
@@ -126,8 +128,9 @@ const PATH_VARIABLE: &str = "x";
 /// - The error [`crate::typecheck_theory`] reports when either theory
 ///   does not typecheck, before anything else.
 /// - [`GatError::ModelConstructionUnsupported`] when either theory has a
-///   sort with parameters or an equation, or the morphism a derived term,
-///   that is not built from variables and applications.
+///   sort with parameters, an equation that is not first order, or a
+///   directed equation, or the morphism a derived term that is not built
+///   from variables and applications.
 /// - [`GatError::ModelBudgetExhausted`] when saturation does not reach a
 ///   fixed point within `budget`, for instance when the free extension is
 ///   infinite.
@@ -238,8 +241,8 @@ pub fn sigma_model(
 /// `Map { "s|p": h_s(p) }`, the path `p` written as a term over `x`. A
 /// codomain operation `g : t -> t'` sends `h` to `p' ↦ h(p'[x := g(x)])`.
 ///
-/// Directed equations are ignored, and the hypotheses on `morphism` and
-/// `model` are unchecked, as for [`sigma_model`].
+/// A theory with a directed equation is refused, as for [`sigma_model`],
+/// and the hypotheses on `morphism` and `model` are unchecked.
 ///
 /// # Errors
 ///
@@ -247,7 +250,8 @@ pub fn sigma_model(
 ///   does not typecheck, before anything else.
 /// - [`GatError::ModelConstructionUnsupported`] when an operation of
 ///   either theory does not take exactly one argument, an equation's two
-///   sides do not share their one variable, or a sort has parameters.
+///   sides do not share their one variable, a sort has parameters, or a
+///   theory has a directed equation.
 /// - [`GatError::ModelBudgetExhausted`] when a free model `Y_t` does not
 ///   close within `budget.max_elements` terms, or a carrier would exceed
 ///   `budget.max_elements` homomorphisms.
@@ -376,8 +380,10 @@ fn require_closed_unary(model: &Model, domain: &Theory) -> Result<(), GatError> 
     Ok(())
 }
 
-/// Refuse a theory whose sorts have parameters or whose equations use
-/// `case`, `let`, or holes.
+/// Refuse a theory whose sorts have parameters, whose equations use `case`,
+/// `let`, or holes, or which has a directed equation. A directed equation is
+/// a rewrite rule that the saturation does not apply, so a result could
+/// violate it.
 fn require_set_theoretic(theory: &Theory, construction: &str) -> Result<(), GatError> {
     for sort in &theory.sorts {
         if !sort.params.is_empty() {
@@ -400,6 +406,15 @@ fn require_set_theoretic(theory: &Theory, construction: &str) -> Result<(), GatE
                 ),
             ));
         }
+    }
+    if let Some(rule) = theory.directed_eqs.first() {
+        return Err(unsupported(
+            construction,
+            format!(
+                "directed equation `{}` of theory `{}` is a rewrite rule, which the construction does not apply, so its result could violate it",
+                rule.name, theory.name
+            ),
+        ));
     }
     Ok(())
 }
@@ -1392,6 +1407,58 @@ mod tests {
         };
         assert!(
             matches!(err, GatError::ModelConstructionUnsupported { ref property, .. } if property.contains("`Hom`")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn sigma_and_pi_refuse_directed_equations() {
+        // A codomain whose only directed equation is `f(x) -> x`, which the
+        // undirected saturation would silently ignore.
+        let set = Theory::new("Set", vec![Sort::simple("S")], vec![], vec![]);
+        let directed = Theory::full(
+            "D",
+            vec![],
+            vec![Sort::simple("S")],
+            vec![Operation::unary("f", "x", "S", "S")],
+            vec![],
+            vec![crate::eq::DirectedEquation::new(
+                "f_collapse",
+                app("f", vec![var("x")]),
+                var("x"),
+                panproto_expr::Expr::Var("_".into()),
+            )],
+            vec![],
+        );
+        let f = morphism("F", "Set", "D", &[("S", "S")]);
+        let mut m = Model::new("Set");
+        m.add_sort("S", vec![ModelValue::Int(0), ModelValue::Int(1)]);
+
+        let Err(err) = sigma_model(&f, &set, &directed, &m, &ModelBudget::default()) else {
+            panic!("sigma_model should refuse a codomain with a directed equation");
+        };
+        assert!(
+            matches!(err, GatError::ModelConstructionUnsupported { ref property, .. } if property.contains("`f_collapse`")),
+            "{err:?}"
+        );
+
+        let Err(err) = pi_model(&f, &set, &directed, &m, &ModelBudget::default()) else {
+            panic!("pi_model should refuse a codomain with a directed equation");
+        };
+        assert!(
+            matches!(err, GatError::ModelConstructionUnsupported { ref property, .. } if property.contains("`f_collapse`")),
+            "{err:?}"
+        );
+
+        // A directed equation in the domain is refused too.
+        let f_back = morphism("G", "D", "Set", &[("S", "S")]);
+        let mut n = Model::new("D");
+        n.add_sort("S", vec![ModelValue::Int(0)]);
+        let Err(err) = sigma_model(&f_back, &directed, &set, &n, &ModelBudget::default()) else {
+            panic!("sigma_model should refuse a domain with a directed equation");
+        };
+        assert!(
+            matches!(err, GatError::ModelConstructionUnsupported { ref property, .. } if property.contains("`f_collapse`")),
             "{err:?}"
         );
     }
