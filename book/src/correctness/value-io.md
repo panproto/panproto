@@ -76,17 +76,17 @@ An integer too large for 64 bits is written in digits. If the digits would excee
 
 [Dates and times](values/temporals.md) defines complete values and offsets.
 
-A refusal is an [`EmitValueError`](https://docs.rs/panproto-io/latest/panproto_io/error/struct.EmitValueError.html) with the reason `NotRepresentable`, `NonFinite`, `NullNotRepresentable`, `AbsentNotRepresentable` or `LimitExceeded`. [Proofs of 2, 5, 6, 7 and 11](../proofs/value-io.md#P-value-io-2).
+A refusal is an [`EmitValueError`](https://docs.rs/panproto-io/latest/panproto_io/error/struct.EmitValueError.html) with the reason `NotRepresentable`, `NonFinite`, `NullNotRepresentable`, `AbsentNotRepresentable` or `LimitExceeded`. [Proofs of 2, 5, 6, 7 and 11](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-2).
 
 ## Round trip
 
 <a id="L-value-io-1"></a>
 **What a canonical writer writes, the reader of the same format reads back.** Strings, booleans and nulls come back from the reader alone. Numbers and temporal values come back when they are read under their declared kind, because text such as `7` does not say which numeric type it had. Production reads TOML and YAML only through the preserving reader, so the round trip comparison below covers JSON, XML, CSV and TSV.
 
-For the reference model the reason is that each writer's escapes are exactly those its reader undoes, and that numbers are written in full. [Proof](../proofs/value-io.md#P-value-io-1).
+For the reference model the reason is that each writer's escapes are exactly those its reader undoes, and that numbers are written in full. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-1).
 
 <a id="L-value-io-19"></a>
-**The blob object.** JSON writes a blob reference as `{"$type":"blob","mimeType":…,"ref":{"$link":…},"size":…}`, and reads that object back as the same blob. The reader recognises a blob only if the object has exactly these four members, `$type` is `blob`, and `size` is an unsigned integer up to `u64::MAX`. Any other object stays an ordinary object. A blob must be the value of a member of an open object at depth 125 or less, and is refused elsewhere. [Proof](../proofs/value-io.md#P-value-io-19).
+**The blob object.** JSON writes a blob reference as `{"$type":"blob","mimeType":…,"ref":{"$link":…},"size":…}`, and reads that object back as the same blob. The reader recognises a blob only if the object has exactly these four members, `$type` is `blob`, and `size` is an unsigned integer up to `u64::MAX`. Any other object stays an ordinary object. A blob must be the value of a member of an open object at depth 125 or less, and is refused elsewhere. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-19).
 
 ## Reading
 
@@ -98,7 +98,7 @@ For the reference model the reason is that each writer's escapes are exactly tho
 - JSON, TOML and YAML trim surrounding white space. XML, CSV and TSV keep it, and XML reads a carriage return, alone or before a line feed, as a line feed.
 - A number must be a complete numeral of the format. [Reading values under a kind](values/coercion.md) says which numeric type it becomes.
 
-[Proof](../proofs/value-io.md#P-value-io-4).
+[Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-4).
 
 ## Null and absence
 
@@ -114,19 +114,19 @@ A field may hold an explicit null, or it may be absent. The two stay distinct.
 | TOML | refused | key omitted |
 | CSV, TSV | refused | refused, since a row cannot skip a cell |
 
-An empty string is neither of the two. [Proof](../proofs/value-io.md#P-value-io-3).
+An empty string is neither of the two. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-3).
 
 ## Duplicate names and XML names
 
 <a id="L-value-io-9"></a>
-**A repeated member name is refused.** The canonical JSON and XML readers never keep the first or the last of two members. They report [`DuplicateMember`](https://docs.rs/panproto-io/latest/panproto_io/error/enum.ParseInstanceError.html) with the name and the byte offset of its second occurrence. JSON compares names after decoding escapes, so `"a"` and `"\u0061"` are one name. [Proof](../proofs/value-io.md#P-value-io-9).
+**A repeated member name is refused.** The canonical JSON and XML readers never keep the first or the last of two members. They report [`DuplicateMember`](https://docs.rs/panproto-io/latest/panproto_io/error/enum.ParseInstanceError.html) with the name and the byte offset of its second occurrence. JSON compares names after decoding escapes, so `"a"` and `"\u0061"` are one name. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-9).
 
 <a id="L-value-io-18"></a>
 <a id="L-value-io-31"></a>
-**An XML name is its namespace URI and local name.** The canonical reader treats `p:x` and `q:x` as one name when `p` and `q` are bound to the same namespace, and two such attributes on one element are a duplicate. A schema edge named `{uri}local` selects that element under any prefix. [Proof](../proofs/value-io.md#P-value-io-18).
+**An XML name is its namespace URI and local name.** The canonical reader treats `p:x` and `q:x` as one name when `p` and `q` are bound to the same namespace, and two such attributes on one element are a duplicate. A schema edge named `{uri}local` selects that element under any prefix. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-18).
 
 <a id="L-value-io-23"></a>
-**The preserving readers refuse repeated keys too.** This applies to JSON object keys (compared after decoding), TOML keys, YAML mapping keys and XML attributes. The preserving XML reader compares attribute names as they are written, so it does not apply the namespace rule above. [Proof](../proofs/value-io.md#P-value-io-23).
+**The preserving readers refuse repeated keys too.** This applies to JSON object keys (compared after decoding), TOML keys, YAML mapping keys and XML attributes. The preserving XML reader compares attribute names as they are written, so it does not apply the namespace rule above. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-23).
 
 ## XML entities and encodings
 
@@ -141,45 +141,45 @@ An empty string is neither of the two. [Proof](../proofs/value-io.md#P-value-io-
 | Undeclared or recursive entity, incomplete reference | refused |
 | Character outside XML 1.0 `Char` | refused |
 
-The canonical reader also admits at most 4,096 namespace declarations on one element. [Proofs](../proofs/value-io.md#P-value-io-12).
+The canonical reader also admits at most 4,096 namespace declarations on one element. [Proofs](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-12).
 
 <a id="L-value-io-10"></a>
 <a id="L-value-io-13"></a>
-**Canonical output is UTF-8 without a byte order mark.** The canonical XML reader accepts UTF-8, UTF-16 with a byte order mark, ISO-8859-1 and US-ASCII. The writer never carries a declaration of another encoding into its output. The JSON, CSV and TSV readers skip a UTF-8 byte order mark, and error offsets still count it. [Proofs](../proofs/value-io.md#P-value-io-10).
+**Canonical output is UTF-8 without a byte order mark.** The canonical XML reader accepts UTF-8, UTF-16 with a byte order mark, ISO-8859-1 and US-ASCII. The writer never carries a declaration of another encoding into its output. The JSON, CSV and TSV readers skip a UTF-8 byte order mark, and error offsets still count it. [Proofs](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-10).
 
 ## CSV and TSV
 
 <a id="L-value-io-17"></a>
 <a id="L-value-io-30"></a>
-**A quote is ordinary text in TSV.** TSV has no quoting, so a cell holding a tab or a line break cannot be written and is refused. The CSV reader accepts quoted fields, but the canonical CSV writer never quotes, so it refuses a cell holding a comma, a quote or a line break. [Proof](../proofs/value-io.md#P-value-io-17).
+**A quote is ordinary text in TSV.** TSV has no quoting, so a cell holding a tab or a line break cannot be written and is refused. The CSV reader accepts quoted fields, but the canonical CSV writer never quotes, so it refuses a cell holding a comma, a quote or a line break. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-17).
 
 <a id="L-value-io-14"></a>
-**`#` does not start a comment.** A line that begins with `#` is data unless the caller configures a comment prefix. [Proof](../proofs/value-io.md#P-value-io-14).
+**`#` does not start a comment.** A line that begins with `#` is data unless the caller configures a comment prefix. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-14).
 
 <a id="L-value-io-15"></a>
 <a id="L-value-io-28"></a>
-**`_` is text.** Neither format has a default spelling for a missing value. [Proof](../proofs/value-io.md#P-value-io-15).
+**`_` is text.** Neither format has a default spelling for a missing value. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-15).
 
 <a id="L-value-io-16"></a>
 <a id="L-value-io-29"></a>
-**In a one column table, an empty line is a row holding the empty string.** With two or more columns an empty line is skipped, and a line with the wrong number of fields is refused. Repeated header names are refused. [Proof](../proofs/value-io.md#P-value-io-16).
+**In a one column table, an empty line is a row holding the empty string.** With two or more columns an empty line is skipped, and a line with the wrong number of fields is refused. Repeated header names are refused. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-16).
 
 ## Preserving source bytes
 
 A preserving reader returns the value and a *complement*, which is the record of the source document that the value does not hold.
 
 <a id="L-value-io-22"></a>
-**The preserving reader keeps the source.** In the reference model it accepts exactly what the reader of the same format accepts, and pairs the value with the input bytes. [Proof](../proofs/value-io.md#P-value-io-22).
+**The preserving reader keeps the source.** In the reference model it accepts exactly what the reader of the same format accepts, and pairs the value with the input bytes. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-22).
 
 <a id="L-value-io-20"></a>
 <a id="L-value-io-21"></a>
 <a id="L-value-io-24"></a>
 <a id="L-value-io-27"></a>
-**Writing an unedited document returns its bytes.** This covers spacing, comments, quote style, entity spellings, namespace prefixes, declarations and byte order marks. It is proved for the reference model, which stores the input and returns it. Production returned the input for every accepted byte string of length at most two, placed in a one field document, on JSON and TOML. On YAML, XML, CSV and TSV it does not hold for every accepted input. [Proof](../proofs/value-io.md#P-value-io-20).
+**Writing an unedited document returns its bytes.** This covers spacing, comments, quote style, entity spellings, namespace prefixes, declarations and byte order marks. It is proved for the reference model, which stores the input and returns it. Production returned the input for every accepted byte string of length at most two, placed in a one field document, on JSON and TOML. On YAML, XML, CSV and TSV it does not hold for every accepted input. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-20).
 
 <a id="L-value-io-8"></a>
 <a id="L-value-io-25"></a>
-**An unedited number keeps its spelling.** The text `1.00e+2` stays `1.00e+2`, though `100` is the same number. On TOML this holds for exact decimals and integers of any size. [Proof](../proofs/value-io.md#P-value-io-8).
+**An unedited number keeps its spelling.** The text `1.00e+2` stays `1.00e+2`, though `100` is the same number. On TOML this holds for exact decimals and integers of any size. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/value-io.md#P-value-io-8).
 
 **Edits.** After a change to a scalar value (or, in XML, to an attribute value), the writer rewrites that part of the source and keeps the rest. Changes of structure are refused with `UnsupportedStructuralEdit`. These include adding or removing a node or a child, renaming an XML attribute, and adding or removing a table row or column.
 

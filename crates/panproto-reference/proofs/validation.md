@@ -1,15 +1,17 @@
 # Validation: proofs
 
-These are the proofs for [Validation](../correctness/validation.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Validation](https://panproto.dev/book/correctness/validation.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 Validation has three linked obligations. First, whole-instance validation must return the same typed outcome for the same schema, protocol, instance, budget, and external evidence. Second, incremental validation must preserve that outcome while recomputing only the checks whose dependencies changed. Third, the smaller validation predicates used by keys, references, indices, and format annotations must agree with their production uses. The first two blocks concern lexical spaces and annotated formats. Laws 1 to 12 concern whole-instance validation, incremental validation, admission, and the validation boundary of restriction. Laws 13, 14 and 16 to 20 fix the auxiliary predicates. The blocks for laws 10 and 15 describe bounded comparisons.
 
 The notation $P$ names a compiled validation plan, $I$ an instance, $X$ an external-verdict projection, and $c$ one check instance. We write $O(P,X,I,c)$ for the ordered diagnostic and incomplete entries produced at $c$, and $R(P,X,I,c)$ for the ordered carrier references read at $c$. Equality of two production reports below includes status, diagnostics, incomplete entries, coverage, multiplicity, and order. A production report and a reference report are compared on status, every diagnostic and incomplete entry with multiplicity and order, and, where stated, coverage counts.
 
-## Lexical-space validation preserves the literal and reports ill-typed values as advisory {#P-keys-and-registration-17}
+<a id="P-keys-and-registration-17"></a>
 
-Used at [Lexical-space validation preserves the literal and reports ill-typed values as advisory](../correctness/validation.md#L-keys-and-registration-17).
+## Lexical-space validation preserves the literal and reports ill-typed values as advisory
+
+Used at [Lexical-space validation preserves the literal and reports ill-typed values as advisory](https://panproto.dev/book/correctness/validation.html#L-keys-and-registration-17).
 
 ### Statement
 
@@ -35,9 +37,11 @@ A *known datatype* is one present in the protocol's value-kind table. A *derived
 - Differential test: `lexical_space_outcomes_match_the_datatype_table_reference` in `panproto-inst::reference_keys`
 - Differential test: `randomized::lexical_space_admission_and_preservation_match_on_generated_literals` in `panproto-inst::reference_keys`
 
-## An annotated format is preserved and checked only as advisory {#P-keys-and-registration-18}
+<a id="P-keys-and-registration-18"></a>
 
-Used at [An annotated format is preserved and checked only as advisory](../correctness/validation.md#L-keys-and-registration-18).
+## An annotated format is preserved and checked only as advisory
+
+Used at [An annotated format is preserved and checked only as advisory](https://panproto.dev/book/correctness/validation.html#L-keys-and-registration-18).
 
 ### Statement
 
@@ -63,9 +67,11 @@ An *annotated format* is a named constraint whose semantics are `AnnotatedFormat
 - Differential test: `annotated_formats_match_the_independent_recognizer` in `panproto-inst::reference_keys`
 - Differential test: `randomized::annotated_format_admission_and_preservation_match_on_generated_strings` in `panproto-inst::reference_keys`
 
-## Passed status means that no required check is open {#P-validation-1}
+<a id="P-validation-1"></a>
 
-Used at [Passed status means that no required check is open](../correctness/validation.md#L-validation-1).
+## Passed status means that no required check is open
+
+Used at [Passed status means that no required check is open](https://panproto.dev/book/correctness/validation.html#L-validation-1).
 
 ### Statement
 
@@ -93,9 +99,11 @@ An *open required check* is a required diagnostic or required incomplete entry. 
 - Differential test: `randomized::compact_reports_match_on_generated_shape_and_case` in `panproto-inst::reference_validation`
 - Production test: `status_soundness_over_random_verdict_sets` in `panproto-inst::validation`
 
-## Reports and witnesses are deterministic {#P-validation-2}
+<a id="P-validation-2"></a>
 
-Used at [Reports and witnesses are deterministic](../correctness/validation.md#L-validation-2).
+## Reports and witnesses are deterministic
+
+Used at [Reports and witnesses are deterministic](https://panproto.dev/book/correctness/validation.html#L-validation-2).
 
 ### Statement
 
@@ -122,9 +130,11 @@ The claim does not compare inputs that differ in application-supplied external e
 - Reference test: `reference_validation_anchors_are_stable_on_compact_native_carriers` in `panproto-inst::validation_laws`
 - Differential test: `randomized::compact_reports_match_on_generated_shape_and_case` in `panproto-inst::reference_validation`
 
-## A footprint contains every changed dependency {#P-validation-3}
+<a id="P-validation-3"></a>
 
-Used at [A footprint contains every changed dependency](../correctness/validation.md#L-validation-3).
+## A footprint contains every changed dependency
+
+Used at [A footprint contains every changed dependency](https://panproto.dev/book/correctness/validation.html#L-validation-3).
 
 ### Statement
 
@@ -155,9 +165,11 @@ The *persistent set* is the intersection of the baseline and target check-instan
 - Production test: `footprint_soundness_and_edit_agreement_hold_on_every_bounded_tree_step` in `panproto-inst::validation_incremental`
 - Production test: `footprint_soundness` in `panproto-inst::validation_incremental`
 
-## Incremental and whole-instance reports agree after one edit {#P-validation-4}
+<a id="P-validation-4"></a>
 
-Used at [Incremental and whole-instance reports agree after one edit](../correctness/validation.md#L-validation-4).
+## Incremental and whole-instance reports agree after one edit
+
+Used at [Incremental and whole-instance reports agree after one edit](https://panproto.dev/book/correctness/validation.html#L-validation-4).
 
 ### Statement
 
@@ -187,9 +199,11 @@ The edit must lower and apply. The target validation budget is unlimited. The ba
 - Production test: `footprint_soundness_and_edit_agreement_hold_on_every_bounded_tree_step` in `panproto-inst::validation_incremental`
 - Production test: `edit_agreement` in `panproto-inst::validation_incremental`
 
-## Agreement composes across admitted edit sequences {#P-validation-5}
+<a id="P-validation-5"></a>
 
-Used at [Agreement composes across admitted edit sequences](../correctness/validation.md#L-validation-5).
+## Agreement composes across admitted edit sequences
+
+Used at [Agreement composes across admitted edit sequences](https://panproto.dev/book/correctness/validation.html#L-validation-5).
 
 ### Statement
 
@@ -219,9 +233,11 @@ The *sequence agreement* is the induction of one-step edit agreement across comm
 - Production test: `sequence_law_holds_on_every_bounded_tree_sequence` in `panproto-inst::validation_incremental`
 - Production test: `sequence_agreement` in `panproto-inst::validation_incremental`
 
-## Every edit witness replays the committed transition {#P-validation-6}
+<a id="P-validation-6"></a>
 
-Used at [Every edit witness replays the committed transition](../correctness/validation.md#L-validation-6).
+## Every edit witness replays the committed transition
+
+Used at [Every edit witness replays the committed transition](https://panproto.dev/book/correctness/validation.html#L-validation-6).
 
 ### Statement
 
@@ -249,9 +265,11 @@ A *committed witness field* is any field used to reconstruct the transition sche
 - Differential test: `randomized::incremental_footprints_reports_and_witnesses_match_on_generated_carrier_edits` in `panproto-inst::reference_validation`
 - Production test: `every_witness_verifies_and_mutations_fail` in `panproto-inst::validation_incremental`
 
-## Finite budgets expose an ordered suffix {#P-validation-7}
+<a id="P-validation-7"></a>
 
-Used at [Finite budgets expose an ordered suffix](../correctness/validation.md#L-validation-7).
+## Finite budgets expose an ordered suffix
+
+Used at [Finite budgets expose an ordered suffix](https://panproto.dev/book/correctness/validation.html#L-validation-7).
 
 ### Statement
 
@@ -280,9 +298,11 @@ The *unlimited work count* is the sum, over every scheduled instance that is not
 - Differential test: `randomized::budget_refusals_match_on_generated_existing_limits` in `panproto-inst::reference_validation`
 - Production test: `finite_budget_never_passes_where_unlimited_does_not` in `panproto-inst::validation`
 
-## Native and graph presentations commute with shared validation {#P-validation-8}
+<a id="P-validation-8"></a>
 
-Used at [Native and graph presentations commute with shared validation](../correctness/validation.md#L-validation-8).
+## Native and graph presentations commute with shared validation
+
+Used at [Native and graph presentations commute with shared validation](https://panproto.dev/book/correctness/validation.html#L-validation-8).
 
 ### Statement
 
@@ -312,9 +332,11 @@ A *shared check* is a check kind defined on both the native shape and its graph 
 - Production test: `the_table_square_commutes` in `panproto-inst::validation_laws`
 - Production test: `the_tree_square_commutes` in `panproto-inst::validation_laws`
 
-## Restriction validates both sides of its boundary {#P-validation-9}
+<a id="P-validation-9"></a>
 
-Used at [Restriction validates both sides of its boundary](../correctness/validation.md#L-validation-9).
+## Restriction validates both sides of its boundary
+
+Used at [Restriction validates both sides of its boundary](https://panproto.dev/book/correctness/validation.html#L-validation-9).
 
 ### Statement
 
@@ -342,9 +364,11 @@ The *validation boundary* is the ordered pair of source validation before restri
 - Production test: `restricting_the_probe_under_an_unrelated_schema_fails_at_input` in `panproto-inst::restrict_boundary`
 - Production test: `restrict_is_validation_then_compilation_then_the_engine` in `panproto-inst::restrict_boundary`
 
-## Endpoint diagnostics realize the graph-instance equations {#P-validation-10}
+<a id="P-validation-10"></a>
 
-Used at [Endpoint diagnostics realize the graph-instance equations](../correctness/validation.md#L-validation-10).
+## Endpoint diagnostics realize the graph-instance equations
+
+Used at [Endpoint diagnostics realize the graph-instance equations](https://panproto.dev/book/correctness/validation.html#L-validation-10).
 
 ### Statement
 
@@ -371,9 +395,11 @@ The *endpoint equation* requires an edge's source and target anchors to belong t
 - Production test: `endpoint_coherence_agrees_on_anchor_families` in `panproto-protocols::endpoint_coherence_is_the_graph_instance_theory`
 - Differential test: `randomized_endpoint_findings_match_the_reference_and_theory` in `panproto-protocols::endpoint_coherence_is_the_graph_instance_theory`
 
-## Keys and references agree with direct finite search {#P-validation-11}
+<a id="P-validation-11"></a>
 
-Used at [Keys and references agree with direct finite search](../correctness/validation.md#L-validation-11).
+## Keys and references agree with direct finite search
+
+Used at [Keys and references agree with direct finite search](https://panproto.dev/book/correctness/validation.html#L-validation-11).
 
 ### Statement
 
@@ -401,9 +427,11 @@ A *key bucket* groups nonnull key vectors by declared scope. A *reference candid
 - Differential test: `randomized::key_and_reference_reports_match_on_generated_person_values` in `panproto-inst::reference_validation`
 - Production test: `keys_and_references_match_the_oracle` in `panproto-inst::validation_laws`
 
-## Admission compares complete required outcome bundles {#P-validation-12}
+<a id="P-validation-12"></a>
 
-Used at [Admission compares complete required outcome bundles](../correctness/validation.md#L-validation-12).
+## Admission compares complete required outcome bundles
+
+Used at [Admission compares complete required outcome bundles](https://panproto.dev/book/correctness/validation.html#L-validation-12).
 
 ### Statement
 
@@ -428,9 +456,11 @@ A *required bundle* is one of three things: the required projection of an open c
 - Differential test: `admission_policies_agree_with_their_predicates_on_three_bundles` in `panproto-inst::validation_incremental`
 - Differential test: `randomized_admission_matches_reference_on_the_complete_bundle_carrier` in `panproto-inst::validation_incremental`
 
-## Keys compare by the key function of their declared equality {#P-validation-13}
+<a id="P-validation-13"></a>
 
-Used at [Keys compare by the key function of their declared equality](../correctness/validation.md#L-validation-13).
+## Keys compare by the key function of their declared equality
+
+Used at [Keys compare by the key function of their declared equality](https://panproto.dev/book/correctness/validation.html#L-validation-13).
 
 ### Statement
 
@@ -457,9 +487,11 @@ The *key function* of an equality maps a part value to bytes; production compute
 - Differential test: `resolution_uses_the_exact_declared_key_equality_operation` in `panproto-io::reference_resolution`
 - Differential test: `randomized::declared_key_kernel_matches_on_generated_existing_pairs` in `panproto-inst::reference_validation`
 
-## Variable binding chooses the declared preceding definition {#P-validation-14}
+<a id="P-validation-14"></a>
 
-Used at [Variable binding chooses the declared preceding definition](../correctness/validation.md#L-validation-14).
+## Variable binding chooses the declared preceding definition
+
+Used at [Variable binding chooses the declared preceding definition](https://panproto.dev/book/correctness/validation.html#L-validation-14).
 
 ### Statement
 
@@ -471,7 +503,7 @@ Definitions at or after the occurrence and definitions of other names are outsid
 
 ### Definitions used
 
-The *preceding candidate set* contains definitions $(q,x,v)$ with $q<p$. First-defines takes its minimum by $q$; nearest-preceding takes its maximum. In the production resolver, this selection is observable as the target of the binding edge emitted for each occurrence.
+The *preceding candidate set* contains definitions $(q,x,v)$ with $q\lt p$. First-defines takes its minimum by $q$; nearest-preceding takes its maximum. In the production resolver, this selection is observable as the target of the binding edge emitted for each occurrence.
 
 ### Proof
 
@@ -487,9 +519,11 @@ The *preceding candidate set* contains definitions $(q,x,v)$ with $q<p$. First-d
 - Differential test: `randomized::variable_bindings_match_on_generated_bounded_holder_sequences` in `panproto-io::reference_resolution`
 - Reference test: `validation_key_binding_and_form_observables_execute_their_exact_paths` in `panproto-reference::validation`
 
-## The finite declaration carrier preserves guard, target-set, sort, and key refusals {#P-validation-15}
+<a id="P-validation-15"></a>
 
-Used at [The finite declaration carrier preserves guard, target-set, sort, and key refusals](../correctness/validation.md#L-validation-15).
+## The finite declaration carrier preserves guard, target-set, sort, and key refusals
+
+Used at [The finite declaration carrier preserves guard, target-set, sort, and key refusals](https://panproto.dev/book/correctness/validation.html#L-validation-15).
 
 ### Statement
 
@@ -516,9 +550,11 @@ The *declaration carrier* is the explicit collection of valid and invalid schema
 - Differential test: `randomized::target_set_admission_matches_on_generated_member_words` in `panproto-schema::reference_keys`
 - Differential test: `randomized::key_and_reference_admission_match_on_generated_coordinates` in `panproto-schema::reference_keys`
 
-## Index targets are refused and composite null matching follows its declaration {#P-validation-16}
+<a id="P-validation-16"></a>
 
-Used at [Index targets are refused and composite null matching follows its declaration](../correctness/validation.md#L-validation-16).
+## Index targets are refused and composite null matching follows its declaration
+
+Used at [Index targets are refused and composite null matching follows its declaration](https://panproto.dev/book/correctness/validation.html#L-validation-16).
 
 ### Statement
 
@@ -547,9 +583,11 @@ An *index key* is a declared key whose role is `Index`; it supports ordering but
 - Differential test: `randomized::null_match_outcomes_match_on_generated_existing_occurrences` in `panproto-io::reference_resolution`
 - Differential test: `randomized::key_and_reference_admission_match_on_generated_coordinates` in `panproto-schema::reference_keys`
 
-## Lexical-space validation selects a kind and preserves the source text {#P-validation-17}
+<a id="P-validation-17"></a>
 
-Used at [Lexical-space validation selects a kind and preserves the source text](../correctness/validation.md#L-validation-17).
+## Lexical-space validation selects a kind and preserves the source text
+
+Used at [Lexical-space validation selects a kind and preserves the source text](https://panproto.dev/book/correctness/validation.html#L-validation-17).
 
 ### Statement
 
@@ -582,9 +620,11 @@ The *source lexeme* is the exact stored `Str`, `Token`, or `CidLink` text. The *
 - Differential test: `lexical_space_ambiguous_tag_remains_a_required_declaration_failure` in `panproto-inst::validation`
 - Differential test: `randomized::lexical_advisory_matches_on_generated_existing_literals` in `panproto-inst::reference_validation`
 
-## Without the assertion vocabulary a format does not change the parse {#P-validation-18}
+<a id="P-validation-18"></a>
 
-Used at [Without the assertion vocabulary a format does not change the parse](../correctness/validation.md#L-validation-18).
+## Without the assertion vocabulary a format does not change the parse
+
+Used at [Without the assertion vocabulary a format does not change the parse](https://panproto.dev/book/correctness/validation.html#L-validation-18).
 
 ### Statement
 
@@ -610,9 +650,11 @@ An *annotated format* is a constraint whose sort the protocol means as `Annotate
 - Differential test: `randomized::annotated_parse_matches_on_generated_existing_numeric_forms` in `panproto-inst::reference_validation`
 - Reference test: `validation_format_observables_distinguish_advisory_and_asserting_use` in `panproto-reference::validation`
 
-## Advisory format reporting is the recognizer complement {#P-validation-19}
+<a id="P-validation-19"></a>
 
-Used at [Advisory format reporting is the recognizer complement](../correctness/validation.md#L-validation-19).
+## Advisory format reporting is the recognizer complement
+
+Used at [Advisory format reporting is the recognizer complement](https://panproto.dev/book/correctness/validation.html#L-validation-19).
 
 ### Statement
 
@@ -638,9 +680,11 @@ The *width kind* of a width format is the signed integer of its width or the bin
 - Differential test: `randomized::annotated_advisory_matches_on_generated_existing_values` in `panproto-inst::reference_validation`
 - Production test: `annotated_formats_are_advisory_and_width_formats_use_exact_coercion` in `panproto-inst::validation`
 
-## With the assertion vocabulary acceptance is coercion under the format's width {#P-validation-20}
+<a id="P-validation-20"></a>
 
-Used at [With the assertion vocabulary acceptance is coercion under the format's width](../correctness/validation.md#L-validation-20).
+## With the assertion vocabulary acceptance is coercion under the format's width
+
+Used at [With the assertion vocabulary acceptance is coercion under the format's width](https://panproto.dev/book/correctness/validation.html#L-validation-20).
 
 ### Statement
 

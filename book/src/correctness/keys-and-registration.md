@@ -45,15 +45,15 @@ Integers and decimals are the decimal kinds. When $p$ names one primitive, that 
 
 Some comparisons are refused with a [`KeyingError`](https://docs.rs/panproto-inst/latest/panproto_inst/key/enum.KeyingError.html). A named SQL collation belongs to a database, so any pair with a string in it is refused. A value without canonical bytes, such as a time zone offset of 1,440 minutes, cannot be compared by representation.
 
-Each equality maps a value to a key and compares the keys, so on the values it accepts it is an equivalence relation. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-8).
+Each equality maps a value to a key and compares the keys, so on the values it accepts it is an equivalence relation. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-8).
 
 <a id="L-keys-and-registration-9"></a>
-**Equal representations always match.** If $E$ can compare $x$ and $y$ and they have equal canonical bytes, then $x \sim_E y$. A declared equality can thus only make more values match than the default does. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-9).
+**Equal representations always match.** If $E$ can compare $x$ and $y$ and they have equal canonical bytes, then $x \sim_E y$. A declared equality can thus only make more values match than the default does. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-9).
 
 <a id="L-keys-and-registration-14"></a>
 **XML spaces.** The normalization of `XmlNonCdata` turns each run of the space character U+0020 into one space and removes spaces at both ends. Two strings match when their normalized forms are equal. Normalizing twice gives the same result as normalizing once.
 
-Tabs and line breaks are kept, because XML attribute processing has already turned them into spaces. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-14).
+Tabs and line breaks are kept, because XML attribute processing has already turned them into spaces. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-14).
 
 ## Reading a key
 
@@ -63,12 +63,12 @@ Tabs and line breaks are kept, because XML attribute processing has already turn
 1. A *path* part follows the named edges from the element. At the last edge it takes the value of the node that the edge reaches or, when there is no such edge, the field of that name. If several nodes are reached, the first value that is present and not null is used, in the order of the edge ids. An empty path is the element's own value.
 2. A *position* part is the index of the element, from zero, among its siblings along an ordered edge. If several such edges enter the element, the one with the least id is used.
 
-In the example, the key of the first row is the tuple $(1)$, read along the edge `id`. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-1).
+In the example, the key of the first row is the tuple $(1)$, read along the edge `id`. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-1).
 
 <a id="L-keys-and-registration-2"></a>
 **Duplicates.** Elements of the keyed vertex are grouped by scope and by the keys of their parts. Two elements are in one group when they have the same scope and every part matches under its declared equality. An element without a key is in no group. For a key scoped `Within` a vertex, the scope is the nearest ancestor at that vertex, or the one with the least id if several are equally near, and an element with no such ancestor is listed separately.
 
-A group with more than one element is a duplicate. Under `NumericValue` the two rows above form one group, and under the default they form two. If a part cannot be compared, the grouping is refused with the error of the comparison. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-2).
+A group with more than one element is a duplicate. Under `NumericValue` the two rows above form one group, and under the default they form two. If a part cannot be compared, the grouping is refused with the error of the comparison. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-2).
 
 ## Order of sort keys
 
@@ -77,10 +77,10 @@ A key with the role `SortKey` says how elements are ordered. [`sort_order`](http
 <a id="L-keys-and-registration-11"></a>
 **Sort order.** `sort_order` compares two numbers other than NaN by exact value, two strings by their UTF-8 bytes, and two booleans with `false` first. Within each of these three families the order is reflexive, transitive and total. Every other pair is incomparable.
 
-The numbers `1` and `1.0` are equal in this order though they are different values, so the order is a preorder. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-11).
+The numbers `1` and `1.0` are equal in this order though they are different values, so the order is a preorder. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-11).
 
 <a id="L-keys-and-registration-12"></a>
-**Checking a sequence.** [`key_order`](https://docs.rs/panproto-inst/latest/panproto_inst/key/fn.key_order.html) looks at neighbors only. It answers yes when every neighboring pair is comparable and none descends, no when every neighboring pair is comparable and some pair descends, and "undecided" when some neighboring pair is incomparable. If the answer is yes, the whole sequence is in order, because the order is transitive. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-12).
+**Checking a sequence.** [`key_order`](https://docs.rs/panproto-inst/latest/panproto_inst/key/fn.key_order.html) looks at neighbors only. It answers yes when every neighboring pair is comparable and none descends, no when every neighboring pair is comparable and some pair descends, and "undecided" when some neighboring pair is incomparable. If the answer is yes, the whole sequence is in order, because the order is transitive. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-12).
 
 ## Which declarations are accepted
 
@@ -98,7 +98,7 @@ The numbers `1` and `1.0` are equal in this order though they are different valu
 | Text span | A length is not also an inclusive end. A discontinuous span has many targets over an ordered edge. |
 | Guards and chains | Guarded alternatives have different guard values. Chains of referenced texts and of scopes do not loop. |
 
-Different accepted declarations have different canonical bytes, provided that every guard value has canonical bytes. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-15).
+Different accepted declarations have different canonical bytes, provided that every guard value has canonical bytes. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-15).
 
 <a id="L-keys-and-registration-13"></a>
 **Target sets.** A target set lets one reference point at several vertices. It is accepted when its id is not the id of a vertex, it has at least one member, and each member is a declared key that
@@ -108,10 +108,10 @@ Different accepted declarations have different canonical bytes, provided that ev
 - has no declared equality or one for each part, and
 - has the same number of parts, with the same equalities, as the first valid member.
 
-Leaving the equality out is the same as declaring `Representation` for every part. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-13).
+Leaving the equality out is the same as declaring `Representation` for every part. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-13).
 
 <a id="L-keys-and-registration-16"></a>
-Since a reference never resolves through an index key, [reference resolution](resolution.md#L-resolution-12) does not have to say which of several equal index values is meant ([proof](../proofs/keys-and-registration.md#P-keys-and-registration-16)).
+Since a reference never resolves through an index key, [reference resolution](resolution.md#L-resolution-12) does not have to say which of several equal index values is meant ([proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-16)).
 
 ## Telling schemas apart and classifying changes
 
@@ -119,9 +119,9 @@ Since a reference never resolves through an index key, [reference resolution](re
 **Schema bytes.** [`canonical_bytes`](https://docs.rs/panproto-schema/latest/panproto_schema/canonical/fn.canonical_bytes.html) writes two schemas to the same bytes only when they agree in every field that the reference model of a schema has: vertices, edges, hyper-edges, constraints, required edges, orderings, entries, keys, references and target sets. The statement assumes that every guard value has canonical bytes.
 
 <a id="L-keys-and-registration-10"></a>
-The bytes of a key record its role and its list of equalities, so a key that declares no equality has different bytes from one that declares `Representation`, though the two compare values in the same way. The [proof page](../proofs/keys-and-registration.md#P-keys-and-registration-10) gives the layout.
+The bytes of a key record its role and its list of equalities, so a key that declares no equality has different bytes from one that declares `Representation`, though the two compare values in the same way. The [proof page](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-10) gives the layout.
 
-Lists are written with their length and alternatives with a tag, so the bytes can be read back in one way. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-3).
+Lists are written with their length and alternatives with a tag, so the bytes can be read back in one way. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-3).
 
 <a id="L-keys-and-registration-4"></a>
 **Changes to declarations.** Take two schemas that differ only in keys, references, target sets and entries, in which the keys of each vertex have different ids. The change is [breaking](https://docs.rs/panproto-check/latest/panproto_check/classify/enum.Classification.html) when the right column of a row applies, and otherwise it is not.
@@ -134,7 +134,7 @@ Lists are written with their length and alternatives with a tag, so the bytes ca
 | Target set | adding a set, adding a member, or changing the scope |
 | Entries | any change to the list of entry vertices |
 
-Changing the equality of the key on `id` from the default to `NumericValue` is thus breaking: the two rows were accepted before and collide after. The rule is cautious and also reports the opposite change. [Proof](../proofs/keys-and-registration.md#P-keys-and-registration-4).
+Changing the equality of the key on `id` from the default to `NumericValue` is thus breaking: the two rows were accepted before and collide after. The rule is cautious and also reports the opposite change. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/keys-and-registration.md#P-keys-and-registration-4).
 
 ## How this is checked
 

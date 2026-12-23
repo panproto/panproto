@@ -1,15 +1,17 @@
 # Lens composition: proofs
 
-These are the proofs for [Composing lenses](../correctness/lens-composition.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Composing lenses](https://panproto.dev/book/correctness/lens-composition.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
-## The identity path is a left unit {#P-lenses-13}
+<a id="P-lenses-13"></a>
 
-Used at [The identity path is a left unit](../correctness/lens-composition.md#L-lenses-13).
+## The identity path is a left unit
+
+Used at [The identity path is a left unit](https://panproto.dev/book/correctness/lens-composition.html#L-lenses-13).
 
 ### Statement
 
-For every lens path $p$ from $S$, $\operatorname{id}_S \mathbin{;} p = p$: the composite has the atomic stages of $p$, the identity envelopes of $p$, and the get and put of $p$ on every source and view.
+For every lens path $p$ from $S$, $\mathrm{id}_S \mathbin{;} p = p$: the composite has the atomic stages of $p$, the identity envelopes of $p$, and the get and put of $p$ on every source and view.
 
 ### Outside the domain
 
@@ -30,13 +32,15 @@ A lens path is the free-category word over atomic lens stages. A path endpoint i
 - Differential test: `lens_path_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_path_left_identity_differential` in `panproto-lens::reference_lenses`
 
-## The identity path is a right unit {#P-lenses-14}
+<a id="P-lenses-14"></a>
 
-Used at [The identity path is a right unit](../correctness/lens-composition.md#L-lenses-14).
+## The identity path is a right unit
+
+Used at [The identity path is a right unit](https://panproto.dev/book/correctness/lens-composition.html#L-lenses-14).
 
 ### Statement
 
-For every lens path $p$ to $T$, $p \mathbin{;} \operatorname{id}_T = p$: the composite has the atomic stages of $p$, the identity envelopes of $p$, and the get and put of $p$ on every source and view.
+For every lens path $p$ to $T$, $p \mathbin{;} \mathrm{id}_T = p$: the composite has the atomic stages of $p$, the identity envelopes of $p$, and the get and put of $p$ on every source and view.
 
 ### Outside the domain
 
@@ -57,9 +61,11 @@ A lens path is the free-category word over atomic lens stages. A path endpoint i
 - Differential test: `lens_path_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_path_right_identity_differential` in `panproto-lens::reference_lenses`
 
-## Path composition is associative {#P-lenses-15}
+<a id="P-lenses-15"></a>
 
-Used at [Path composition is associative](../correctness/lens-composition.md#L-lenses-15).
+## Path composition is associative
+
+Used at [Path composition is associative](https://panproto.dev/book/correctness/lens-composition.html#L-lenses-15).
 
 ### Statement
 
@@ -84,9 +90,11 @@ Lens path, the distinguished identity and composition are defined in [L-lenses-1
 - Differential test: `lens_path_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_path_associativity_differential` in `panproto-lens::reference_lenses`
 
-## Fusion preserves the sequential behaviour of a path {#P-lenses-16}
+<a id="P-lenses-16"></a>
 
-Used at [Fusion preserves the sequential behaviour of a path](../correctness/lens-composition.md#L-lenses-16).
+## Fusion preserves the sequential behaviour of a path
+
+Used at [Fusion preserves the sequential behaviour of a path](https://panproto.dev/book/correctness/lens-composition.html#L-lenses-16).
 
 ### Statement
 
@@ -147,9 +155,11 @@ The column-injectivity premise is a redundant downstream guard under the tree-fu
 
 The manifest test derives the expected case stream from the bounded lens carrier's endpoints and the independently pinned graph, tree and table state counts. It compares every emitted word, stage triple, carrier, source index and named witness in order while retaining only one expected payload at a time. The associativity property exercises a mismatched triple on every run in addition to a composable triple, and the fusion property runs all four table, three path-boundary and eight tree-fusion witnesses on every run.
 
-## A protolens instantiates at a schema only where its precondition holds {#P-lenses-19}
+<a id="P-lenses-19"></a>
 
-Used at [A protolens instantiates at a schema only where its precondition holds](../correctness/lens-composition.md#L-lenses-19).
+## A protolens instantiates at a schema only where its precondition holds
+
+Used at [A protolens instantiates at a schema only where its precondition holds](https://panproto.dev/book/correctness/lens-composition.html#L-lenses-19).
 
 ### Statement
 
@@ -175,13 +185,15 @@ A protolens is a schema-indexed family of lenses given by a precondition and a c
 - Differential test: `protolens_schema_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_protolens_schema_differential` in `panproto-lens::reference_lenses`
 
-## Applying a protolens to an instance is get of its instantiation {#P-lenses-20}
+<a id="P-lenses-20"></a>
 
-Used at [Applying a protolens to an instance is get of its instantiation](../correctness/lens-composition.md#L-lenses-20).
+## Applying a protolens to an instance is get of its instantiation
+
+Used at [Applying a protolens to an instance is get of its instantiation](https://panproto.dev/book/correctness/lens-composition.html#L-lenses-20).
 
 ### Statement
 
-For a graph protolens, a schema $S$ and a graph instance $s$ of $F(S)$, instance application calls checked instantiation at $S$ ([L-lenses-19](#P-lenses-19)) and returns that lens together with $\operatorname{get}$ of it on $s$: the view and the complement bound to the instantiated lens's identity envelope, so a later put cannot detach the residue from the lens that produced it. We call the equality between instance application and instantiated get the protolens-instance graph-parity claim. Its finite certificate specializes to the four elementary cases in which $F$ is the identity and includes three application-level refusal boundaries explicitly.
+For a graph protolens, a schema $S$ and a graph instance $s$ of $F(S)$, instance application calls checked instantiation at $S$ ([L-lenses-19](#P-lenses-19)) and returns that lens together with $\mathrm{get}$ of it on $s$: the view and the complement bound to the instantiated lens's identity envelope, so a later put cannot detach the residue from the lens that produced it. We call the equality between instance application and instantiated get the protolens-instance graph-parity claim. Its finite certificate specializes to the four elementary cases in which $F$ is the identity and includes three application-level refusal boundaries explicitly.
 
 ### Outside the domain
 

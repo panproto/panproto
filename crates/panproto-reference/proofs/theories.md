@@ -1,21 +1,23 @@
 # Theories: proofs
 
-These are the proofs for [Checking and composing theories](../correctness/theories.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Checking and composing theories](https://panproto.dev/book/correctness/theories.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 [Theory morphisms: proofs](theory-morphisms.md) uses the definitions below too. The proofs concern signature checking, the naming and identification of classes, replay and content. No proof here shows that `compose` has the universal property of a colimit in general; [L-theories-4](#P-theories-4) says what is shown.
 
 A *theory* has sorts, operations, equations, directed equations and conflict policies. A sort has a name, a telescope of parameters $(p_1 : P_1, \ldots, p_n : P_n)$, a kind, and either no constructor list (an open sort) or a list of constructor names (a closed sort). An operation has a name, a telescope of inputs $(x_1 : S_1, \ldots, x_n : S_n)$, each marked explicit or implicit, and an output sort $S$. A *sort expression* is a sort name $s$, or a sort applied to argument terms $s(t_1, \ldots, t_k)$; its *head* is $s$. In name-free comparisons (the class checks of a composition and the checks of a morphism) $s()$ and $s$ are one sort expression; signature checking reads $s()$ as an application with no arguments, so $s()$ of a sort with parameters is a `SortArity` defect. A *term* is a variable, an application $o(t_1, \ldots, t_k)$ of an operation name, a hole, a local binding $\mathsf{let}\ x = t\ \mathsf{in}\ u$, or a case analysis whose branches bind one name per input of their constructor. A *telescope*'s binders are the names $p_i$ (or $x_i$); the binders before position $i$ are the *context* of position $i$.
 
-Several blocks compare sort expressions through their *name-free forms*. Given a list of binder names $\beta$, the name-free form $\mathrm{nf}_\beta(t)$ of a term $t$ replaces each variable $x$ by the position of the last occurrence of $x$ in $\beta$, or by the marker $\mathrm{free}(x)$ when $\beta$ does not contain $x$; it erases the names a local binding or a case branch binds, extending $\beta$ by them inside their scope; and it keeps operation names, holes and the shape of the term. The name-free form of a sort expression applies $\mathrm{nf}_\beta$ to each argument and keeps the head. Two sort expressions read under $\beta$ and $\beta'$ are *equal up to binder names* when their name-free forms under $\beta$ and $\beta'$ are equal. Inside a composition the same forms are taken with every sort and operation name replaced by its class (L-theories-4); a variable's position is read as above.
+Several blocks compare sort expressions through their *name-free forms*. Given a list of binder names $\beta$, the name-free form $`\mathrm{nf}_\beta(t)`$ of a term $`t`$ replaces each variable $`x`$ by the position of the last occurrence of $`x`$ in $`\beta`$, or by the marker $`\mathrm{free}(x)`$ when $`\beta`$ does not contain $`x`$; it erases the names a local binding or a case branch binds, extending $`\beta`$ by them inside their scope; and it keeps operation names, holes and the shape of the term. The name-free form of a sort expression applies $`\mathrm{nf}_\beta`$ to each argument and keeps the head. Two sort expressions read under $\beta$ and $\beta'$ are *equal up to binder names* when their name-free forms under $\beta$ and $\beta'$ are equal. Inside a composition the same forms are taken with every sort and operation name replaced by its class (L-theories-4); a variable's position is read as above.
 
 Equations are compared through the *joint name-free form* of their two sides: the free variables of $l$ and then of $r$ are listed in order of first occurrence, a binder's own occurrences in its scope left out, and both sides are put in name-free form under that one list. Two equations $l = r$ and $l' = r'$ are *alpha-equivalent* when their joint name-free forms are equal, that is when one bijective renaming of free variables, applied to both sides at once, carries one to the other up to the names of local binders; thus `x = x` and `y = y` are alpha-equivalent, while `x = y` and `x = x` are not. Two terms $l$ and $r$ *agree in one context* when the two sides of their joint name-free form are equal: local binders are read by position, and a free variable is held fixed by name, so the free variables `x` and `y` never agree.
 
 The *depth* of a term is one for a variable, a hole and an application with no arguments, and one more than the deepest argument (or bound term, body, scrutinee or branch body) otherwise. The tests below use the *two-sort alphabet* of the enumerator `panproto_reference::enumerate::theories`: sorts `A` (open or closed over the operations whose output is `A`, of kind structural or, when it is the only sort, of kind value) and `B` (simple, or `B(p : A)`); at most two operations `f` and `g` of arity at most two, with inputs `x` and `y`, each input and output of sort `A`, a simple `B`, or the dependent `B` applied to an earlier input of sort `A`; and at most one equation `e` between terms of depth at most one, that is between the variables `x`, `y` and the constants.
 
-## A signature passes checking exactly when it is well formed {#P-theories-1}
+<a id="P-theories-1"></a>
 
-Used at [A signature passes checking exactly when it is well formed](../correctness/theories.md#L-theories-1).
+## A signature passes checking exactly when it is well formed
+
+Used at [A signature passes checking exactly when it is well formed](https://panproto.dev/book/correctness/theories.html#L-theories-1).
 
 ### Statement
 
@@ -52,9 +54,11 @@ The theory, telescope, context, sort expression and head are defined at the top 
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 - Differential test: `composition_agrees_with_the_reference_outside_the_enumerated_scopes` in `panproto-gat::reference_theories`
 
-## Signature checking reports every defect once, in a fixed order {#P-theories-2}
+<a id="P-theories-2"></a>
 
-Used at [Signature checking reports every defect once, in a fixed order](../correctness/theories.md#L-theories-2).
+## Signature checking reports every defect once, in a fixed order
+
+Used at [Signature checking reports every defect once, in a fixed order](https://panproto.dev/book/correctness/theories.html#L-theories-2).
 
 ### Statement
 
@@ -88,9 +92,11 @@ $D(T)$, well-formedness at a site, the sort of a term and the context are those 
 - Differential test: `signature_checking_agrees_with_the_reference_on_every_signature` in `panproto-gat::reference_theories`
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 
-## Classes are named by their majority name, and freshened names never collide {#P-theories-3}
+<a id="P-theories-3"></a>
 
-Used at [Classes are named by their majority name, and freshened names never collide](../correctness/theories.md#L-theories-3).
+## Classes are named by their majority name, and freshened names never collide
+
+Used at [Classes are named by their majority name, and freshened names never collide](https://panproto.dev/book/correctness/theories.html#L-theories-3).
 
 ### Statement
 
@@ -101,7 +107,7 @@ Let $D$ be a diagram and $O$ composition options such that `compose`$(D, O)$ ret
 1. $\mathrm{cand}(K)$ depends only on the multiset of $K$'s member names.
 2. Under `Amalgamate`, $N(K) = \mathrm{cand}(K)$ for every sort and operation class $K$.
 3. Under `ExplicitIdentity` with `Reject`, $N(K) = \mathrm{cand}(K)$ for every class $K$, and no two classes of one kind share a candidate.
-4. Under `ExplicitIdentity` with `Freshen`, the names $N(K)$ of the classes of one kind are pairwise distinct and differ from every reserved name; a class whose candidate no other class of its kind shares and that is not reserved keeps $N(K) = \mathrm{cand}(K)$ unless a later pass finds $\mathrm{cand}(K)$ shared, in which case $N(K)$ is $\mathrm{cand}(K)$ followed by suffixes $\#k$; every class whose candidate is shared or reserved gets $\ell.\mathrm{cand}(K)$, with $\ell$ the least node label among its members, possibly followed by suffixes $\#k$.
+4. Under `ExplicitIdentity` with `Freshen`, the names $N(K)$ of the classes of one kind are pairwise distinct and differ from every reserved name; a class whose candidate no other class of its kind shares and that is not reserved keeps $N(K) = \mathrm{cand}(K)$ unless a later pass finds $\mathrm{cand}(K)$ shared, in which case $N(K)$ is $\mathrm{cand}(K)$ followed by suffixes $`\#k`$; every class whose candidate is shared or reserved gets $\ell.\mathrm{cand}(K)$, with $\ell$ the least node label among its members, possibly followed by suffixes $`\#k`$.
 5. `report.freshened` lists, for exactly the classes $K$ with $N(K) \neq \mathrm{cand}(K)$, the members of $K$, $\mathrm{cand}(K)$ and $N(K)$.
 
 The reserved names are those of the generated equations of [L-theories-4](#P-theories-4), and only equation classes have them.
@@ -114,7 +120,7 @@ When `compose` refuses, there is no composition to name. The refusals that belon
 
 ### Definitions used
 
-The classes, the node labels and the generated equations are those of [L-theories-4](#P-theories-4). The suffixing rule is: while some name is shared by two or more classes of one kind, or equals a reserved name, every class holding such a name $n$ is renamed $n\#k$, where $k$ is the class's position, counted from one, among the classes holding $n$ in ascending order of their sorted member lists. A *pass* is one application of this rule to all such names at once.
+The classes, the node labels and the generated equations are those of [L-theories-4](#P-theories-4). The suffixing rule is: while some name is shared by two or more classes of one kind, or equals a reserved name, every class holding such a name $n$ is renamed $`n\#k`$, where $k$ is the class's position, counted from one, among the classes holding $n$ in ascending order of their sorted member lists. A *pass* is one application of this rule to all such names at once.
 
 ### Proof
 
@@ -122,8 +128,8 @@ The classes, the node labels and the generated equations are those of [L-theorie
 2. Under `Amalgamate`, the composition joins every two same-kind symbols of different nodes that share a name, so the members of distinct sort or operation classes have disjoint name sets. The candidate of a class is one of its members' names, so two distinct classes cannot share a candidate, no clash arises, and $N(K) = \mathrm{cand}(K)$; this gives part 2.
 3. Under `ExplicitIdentity` with `Reject`, naming refuses with `NameClash` as soon as a candidate is shared or reserved. Since $C$ was returned, no candidate is shared or reserved, no class is renamed, and $N(K) = \mathrm{cand}(K)$; this gives part 3.
 4. Under `ExplicitIdentity` with `Freshen`, naming first renames every class whose candidate is shared or reserved to $\ell.\mathrm{cand}(K)$ and leaves the others with their candidates, then applies the suffixing rule until no name is shared or reserved. When it stops, the names of one kind are pairwise distinct and none is reserved, by its stopping condition. It remains to show that it stops.
-5. Each pass renames a class $K$ holding $n$ to $n\#k$, which extends $K$'s name, so every class's name only grows by appended components $\#k$ (with $k$ a decimal numeral, which contains no `#`).
-6. Two classes that hold one name $n$ in some pass both take part in that pass and are renamed to $n\#a$ and $n\#b$ with $a \neq b$. From then on their names are $n\#a\alpha$ and $n\#b\beta$, with $\alpha$ and $\beta$ sequences of components. Both start with $n$, and the rest of each splits uniquely at its `#` characters into components, the first being $a$ and $b$ respectively; so the two names differ in every later pass, and the two classes share a name in at most one pass.
+5. Each pass renames a class $K$ holding $n$ to $`n\#k`$, which extends $K$'s name, so every class's name only grows by appended components $`\#k`$ (with $k$ a decimal numeral, which contains no `#`).
+6. Two classes that hold one name $n$ in some pass both take part in that pass and are renamed to $`n\#a`$ and $`n\#b`$ with $a \neq b$. From then on their names are $`n\#a\alpha`$ and $`n\#b\beta`$, with $\alpha$ and $\beta$ sequences of components. Both start with $n$, and the rest of each splits uniquely at its `#` characters into components, the first being $a$ and $b$ respectively; so the two names differ in every later pass, and the two classes share a name in at most one pass.
 7. A class holding a reserved name $r$ in some pass is renamed to a longer name, and by step 5 never again holds $r$. So each class holds each reserved name in at most one pass.
 8. A pass happens only when some name is shared by two classes or equals a reserved name. By steps 6 and 7, the number of passes is at most the number of pairs of classes of the kind plus the number of classes times the number of reserved names, a finite number. So naming stops, and part 4 follows from step 4.
 9. Every renaming in steps 3 and 4 records one freshening with the class's members, its candidate and its final name exactly when the final name differs from the candidate, and no other entry is recorded; this gives part 5.
@@ -133,9 +139,11 @@ The classes, the node labels and the generated equations are those of [L-theorie
 - Differential test: `composition_agrees_with_the_reference_on_every_span` in `panproto-gat::reference_theories`
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 
-## Composition identifies exactly what the diagram relates, with total provenance and a commuting cocone {#P-theories-4}
+<a id="P-theories-4"></a>
 
-Used at [Composition identifies exactly what the diagram relates](../correctness/theories.md#L-theories-4).
+## Composition identifies exactly what the diagram relates, with total provenance and a commuting cocone
+
+Used at [Composition identifies exactly what the diagram relates](https://panproto.dev/book/correctness/theories.html#L-theories-4).
 
 ### Statement
 
@@ -193,9 +201,11 @@ A diagram, its labels and composition options are as in `TheoryDiagram` and `Com
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 - Differential test: `composition_agrees_with_the_reference_outside_the_enumerated_scopes` in `panproto-gat::reference_theories`
 
-## A composition's result is a well-formed, well-typed theory {#P-theories-5}
+<a id="P-theories-5"></a>
 
-Used at [A composition's result is a well-formed, well-typed theory](../correctness/theories.md#L-theories-5).
+## A composition's result is a well-formed, well-typed theory
+
+Used at [A composition's result is a well-formed, well-typed theory](https://panproto.dev/book/correctness/theories.html#L-theories-5).
 
 ### Statement
 
@@ -226,14 +236,16 @@ Well-formedness and the defects are those of [L-theories-1](#P-theories-1) and [
 - Differential test: `composition_agrees_with_the_reference_on_every_discrete_pair` in `panproto-gat::reference_theories`
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 
-## The union-find closure labels each element by the least member of its class {#P-theories-6}
+<a id="P-theories-6"></a>
 
-Used at [The union-find closure labels each element by the least member of its class](../correctness/theories.md#L-theories-6).
+## The union-find closure labels each element by the least member of its class
+
+Used at [The union-find closure labels each element by the least member of its class](https://panproto.dev/book/correctness/theories.html#L-theories-6).
 
 ### Statement
 
 1. *Union-find.* Let $K$ be a totally ordered set of keys and $u$ a production `UnionFind` over $K$ that has received a finite sequence of `insert`, `find` and `union` calls. Write $\equiv_u$ for the least equivalence relation on the keys $u$ holds that contains every pair passed to `union`. Then `find`$(k)$ returns the least key of $k$'s $\equiv_u$ class (inserting $k$ as a singleton first when $u$ does not hold it); `union`$(a, b)$ returns `true` exactly when $a$ and $b$ were in distinct classes before the call; `classes`() maps the least key of each class to the class's keys in ascending order; and `rename_map`() maps every key that is not the least of its class to that least key.
-2. *Indexed quotient.* For every size $n$ and every finite list $I = ((l_1, r_1), \ldots, (l_m, r_m))$ of pairs of naturals, write $\equiv_I$ for the least equivalence relation on $\{0, \ldots, n-1\}$ containing every pair of $I$ and $\lambda(i) = \min\{\, j < n : j \equiv_I i \,\}$. The reference `quotient`$(n, I)$ returns `None` when some $l_j$ or $r_j$ is at least $n$ and `Some`$(\lambda)$ otherwise. For $n \leq 10$, the production `quotient` of the *indexed theory* $T_n$ by the pairs $(s_{l_j}, s_{r_j})$ refuses with `QuotientIncompatible` (the names are not both sorts of the theory) in the first case, and otherwise returns a theory in which each constant $c_i$ has the output sort $s_{\lambda(i)}$.
+2. *Indexed quotient.* For every size $n$ and every finite list $I = ((l_1, r_1), \ldots, (l_m, r_m))$ of pairs of naturals, write $\equiv_I$ for the least equivalence relation on $`\{0, \ldots, n-1\}`$ containing every pair of $I$ and $`\lambda(i) = \min\{\, j \lt n : j \equiv_I i \,\}`$. The reference `quotient`$(n, I)$ returns `None` when some $l_j$ or $r_j$ is at least $n$ and `Some`$(\lambda)$ otherwise. For $n \leq 10$, the production `quotient` of the *indexed theory* $T_n$ by the pairs $(s_{l_j}, s_{r_j})$ refuses with `QuotientIncompatible` (the names are not both sorts of the theory) in the first case, and otherwise returns a theory in which each constant $c_i$ has the output sort $s_{\lambda(i)}$.
 
 ### Outside the domain
 
@@ -248,7 +260,7 @@ An equivalence relation is reflexive, symmetric and transitive; the least one co
 1. *Invariant of the union-find.* We show that after every call: (a) every key's parent is a key of its own $\equiv_u$ class and no greater than the key; (b) two keys lie in one tree exactly when they are $\equiv_u$-related. Initially $u$ is empty and both hold vacuously.
 2. `insert`$(k)$ adds $k$ as its own parent when it is new, a new singleton class and a new singleton tree; (a) and (b) are kept.
 3. `find`$(k)$ inserts $k$, follows parents from $k$ to the root $\rho$ of its tree, then sets the parent of every key on that path to $\rho$. By (a), each step of the chain moves to a key of the same class that is no greater, and the chain stops at a key that is its own parent, so $\rho$ is in $k$'s class and $\rho \leq$ every key on the path. Redirecting a parent to $\rho$ keeps (a), and it moves no key out of its tree, keeping (b).
-4. `union`$(a, b)$ computes the roots $\rho_a = $ `find`$(a)$ and $\rho_b = $ `find`$(b)$. When they are equal, $a \equiv_u b$ already by (b), the relation does not change, nothing is written and the call returns `false`. Otherwise $a$ and $b$ lie in distinct classes by (b); the call sets the parent of the greater root to the lesser and returns `true`. The new relation merges exactly the classes of $a$ and $b$, and the write merges exactly their trees, keeping (b); the new parent is in the merged class and less than the key it is written for, keeping (a).
+4. `union`$(a, b)$ computes the roots $\rho_a =$  `find`$(a)$ and $\rho_b =$  `find`$(b)$. When they are equal, $a \equiv_u b$ already by (b), the relation does not change, nothing is written and the call returns `false`. Otherwise $a$ and $b$ lie in distinct classes by (b); the call sets the parent of the greater root to the lesser and returns `true`. The new relation merges exactly the classes of $a$ and $b$, and the write merges exactly their trees, keeping (b); the new parent is in the merged class and less than the key it is written for, keeping (a).
 5. *Roots are least.* Every key of a tree reaches its root by a chain that, by (a), never increases, so the root is no greater than any key of its tree; by (b) the tree is the key's class. So `find`$(k)$ returns the least key of $k$'s class, which proves the claim on `find`; step 4 proves the claim on `union`; and `classes` and `rename_map`, which call `find` on every key and group or compare the results, report the stated maps.
 6. *Reference quotient.* If some pair of $I$ has a member at least $n$, the reference returns `None` when it reaches the first such pair. Otherwise it starts from the labels $\lambda_0(i) = i$ and, for each pair $(l, r)$ in turn, with $a$ and $b$ the current labels of $l$ and $r$, sets to $\min(a, b)$ every label equal to $a$ or $b$. By induction on the pairs, as in steps 4 and 5, equal labels are exactly related indices and each label is the least index of its class; after the last pair this is $\lambda$.
 7. *Production quotient.* The production `quotient` refuses with `QuotientIncompatible` when a pair names something that is not a sort of $T_n$, which happens exactly when an index is at least $n$. Otherwise it unions the named sorts in a `UnionFind`, renames every sort to its class's least name by `rename_map` (step 5), and rebuilds $T_n$, so $c_i$'s output sort is the least $s_j$ with $j \equiv_I i$, that is $s_{\lambda(i)}$, since the byte order of the names is the order of the indices for $n \leq 10$.
@@ -258,9 +270,11 @@ An equivalence relation is reflexive, symmetric and transitive; the least one co
 - Differential test: `quotient_closure_agrees_with_the_reference_on_every_identification_list` in `panproto-gat::reference_theories`
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 
-## Replaying a recipe composes each step from its recorded data {#P-theories-8}
+<a id="P-theories-8"></a>
 
-Used at [Replaying a recipe composes each step from its recorded data](../correctness/theories.md#L-theories-8).
+## Replaying a recipe composes each step from its recorded data
+
+Used at [Replaying a recipe composes each step from its recorded data](https://panproto.dev/book/correctness/theories.html#L-theories-8).
 
 ### Statement
 
@@ -292,9 +306,11 @@ The by-name span, its legs (the identity on the interface's sort and operation n
 - Differential test: `recipe_replay_agrees_with_the_reference_on_every_recipe` in `panproto-gat::reference_theories`
 - Differential test: `randomized_theory_differential` in `panproto-gat::reference_theories`
 
-## Two theories have one content hash exactly when they have the same content {#P-theories-10}
+<a id="P-theories-10"></a>
 
-Used at [Two theories have one content hash exactly when they have the same content](../correctness/theories.md#L-theories-10).
+## Two theories have one content hash exactly when they have the same content
+
+Used at [Two theories have one content hash exactly when they have the same content](https://panproto.dev/book/correctness/theories.html#L-theories-10).
 
 ### Statement
 
@@ -320,9 +336,11 @@ The *content representative* of a theory clears its labels (its name, equation a
 
 - Differential test: `content_hashes_agree_exactly_when_the_reference_says_the_content_is_the_same` in `panproto-vcs::theory_content_hash`
 
-## Each shape theory is closed and composes with its schema theories {#P-keys-and-registration-5}
+<a id="P-keys-and-registration-5"></a>
 
-Used at [Each shape theory is closed and composes with its schema theories](../correctness/theories.md#L-keys-and-registration-5).
+## Each shape theory is closed and composes with its schema theories
+
+Used at [Each shape theory is closed and composes with its schema theories](https://panproto.dev/book/correctness/theories.html#L-keys-and-registration-5).
 
 ### Statement
 
@@ -353,9 +371,11 @@ The law concerns a fixed list of built-in theories. It is established by running
 - Differential test: `registered_theories_agree_with_the_reference_typecheck_compose_and_recompose` in `panproto-protocols::reference_registration`
 - Differential test: `randomized_registered_recipe_differential` in `panproto-protocols::reference_registration`
 
-## Registration records replayable recipes {#P-keys-and-registration-6}
+<a id="P-keys-and-registration-6"></a>
 
-Used at [Registration records replayable recipes](../correctness/theories.md#L-keys-and-registration-6).
+## Registration records replayable recipes
+
+Used at [Registration records replayable recipes](https://panproto.dev/book/correctness/theories.html#L-keys-and-registration-6).
 
 ### Statement
 
@@ -385,9 +405,11 @@ A *recipe* is the versioned `CompositionSpec` stored on the protocol. A `Diagram
 - Production test: `registration_reproduces_the_frozen_0_74_4_theories` in `panproto-protocols::registration_equivalence`
 - Differential test: `randomized_registered_recipe_differential` in `panproto-protocols::reference_registration`
 
-## Canonical theory and composition identities are deterministic {#P-keys-and-registration-7}
+<a id="P-keys-and-registration-7"></a>
 
-Used at [Canonical theory and composition identities are deterministic](../correctness/theories.md#L-keys-and-registration-7).
+## Canonical theory and composition identities are deterministic
+
+Used at [Canonical theory and composition identities are deterministic](https://panproto.dev/book/correctness/theories.html#L-keys-and-registration-7).
 
 ### Statement
 

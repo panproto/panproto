@@ -59,13 +59,13 @@ The complement holds what the view does not show. In the example it holds the no
 
 It also holds an **id floor**, a number above every id of the source, and an **identity**, a digest of the lens and of the kind of data. No two sources that satisfy $S$ have the same view and complement.
 
-The reason is that get puts each node and edge of $s$ either in the view or in the complement, and records each part that it changes. Put can thus rebuild $s$ from the pair. [Proof](../proofs/lenses.md#P-lenses-2).
+The reason is that get puts each node and edge of $s$ either in the view or in the complement, and records each part that it changes. Put can thus rebuild $s$ from the pair. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-2).
 
 <a id="L-lenses-11"></a>
 
 **The complement of a set of tables holds what the view leaves out.** Suppose that the table plan compiles and get succeeds. The complement holds each dropped row, each dropped or changed cell, and each dropped pair of a foreign key. It holds the original table of a row, or the original key of a pair, only where the view does not determine it. It lists the pairs get created, and it records each column that was absent from a source row and is present under the same name in the view. It carries the id floor and the identity as well.
 
-The argument is the one for graphs, applied to rows, cells and pairs. Get compares each row of the view with its source row, so a rename that moves a value onto another column's name is recorded too. [Proof](../proofs/lenses.md#P-lenses-11).
+The argument is the one for graphs, applied to rows, cells and pairs. Get compares each row of the view with its source row, so a rename that moves a value onto another column's name is recorded too. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-11).
 
 ## How put works
 
@@ -79,7 +79,7 @@ Put takes a view and a complement through four steps. It checks that the complem
 - Put without a complement succeeds only for a lens that loses nothing. Any other lens is refused with `NotAnIsomorphism`.
 - A node that you add to a view needs a fresh id. That id is the id floor $f$ when no id in use is at or above $f$, and otherwise one more than the largest id in use. The allocator refuses when no id is left.
 
-This describes the order of the steps in [`put`](https://docs.rs/panproto-lens/latest/panproto_lens/graph_lens/fn.put.html). The last step is needed, because the conditions accept some views that no source shows; [the next section](#when-put-refuses) gives one. [Proof](../proofs/lenses.md#P-lenses-3).
+This describes the order of the steps in [`put`](https://docs.rs/panproto-lens/latest/panproto_lens/graph_lens/fn.put.html). The last step is needed, because the conditions accept some views that no source shows; [the next section](#when-put-refuses) gives one. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-3).
 
 <a id="L-lenses-4"></a>
 
@@ -89,19 +89,19 @@ This describes the order of the steps in [`put`](https://docs.rs/panproto-lens/l
 - A field that no transform touches keeps your edit.
 - A field that a transform wrote is carried back through the transform's inverse, the last transform first. If the value did not change, the original value returns.
 
-There is a stronger statement for lenses that only leave things out, which means that they rename nothing, contract no path, create nothing, and have no predicates or transforms. Suppose that you delete some nodes and edges from the view of $s$, that no remaining edge loses an endpoint, and that the edited view $v'$ meets the conditions. Then put returns the largest part of $s$ whose view is $v'$. No smaller deletion would do, since every other part of $s$ with that view lies inside this one. We do not claim this for other lenses. [Proof](../proofs/lenses.md#P-lenses-4).
+There is a stronger statement for lenses that only leave things out, which means that they rename nothing, contract no path, create nothing, and have no predicates or transforms. Suppose that you delete some nodes and edges from the view of $s$, that no remaining edge loses an endpoint, and that the edited view $v'$ meets the conditions. Then put returns the largest part of $s$ whose view is $v'$. No smaller deletion would do, since every other part of $s$ with that view lies inside this one. We do not claim this for other lenses. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-4).
 
 <a id="L-restrict-and-contraction-9"></a>
 
 **Tree put checks predicates and transforms before it returns a source.** Let $c$ come from tree get. Tree put accepts a view only when every rebuilt node still meets its survival predicate, and running the transforms on the rebuilt source gives the values the view shows. A predicate that cannot be evaluated is a refusal, and it is reported as one.
 
-Put rebuilds each node from the view and the complement, evaluates its predicate, and runs the transforms forward again. It compares every field that they write or remove with the edited view. A node that get had dropped need not start to survive. [Proof](../proofs/lenses.md#P-restrict-and-contraction-9).
+Put rebuilds each node from the view and the complement, evaluates its predicate, and runs the transforms forward again. It compares every field that they write or remove with the edited view. A node that get had dropped need not start to survive. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-restrict-and-contraction-9).
 
 <a id="L-lenses-12"></a>
 
 **Table put writes a cell to the column it came from.** Table get places the source cells under their new column names first, and then lets each transform overwrite its own column. For a rename of `a` to `b` followed by `b := a + 1`, the view of `{a: 1}` is `{b: 2}`. For an edited view that meets the conditions, table put writes each changed cell through the last rename onto its column, or to the source column of the same name when there is no such rename. A cell with neither is computed, and an edit to it is refused.
 
-A row that you insert has no value for a dropped column. Table put checks its result against the conditions, and it does not run get again. [Proof](../proofs/lenses.md#P-lenses-12).
+A row that you insert has no value for a dropped column. Table put checks its result against the conditions, and it does not run get again. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-12).
 
 ## When put refuses
 
@@ -150,7 +150,7 @@ Values compare by content, with these conventions.
 - `Int(1)` differs from `Float(1.0)`.
 - In production, a value present as null equals a null value, and an edge that belongs to a hyper-edge is compared by its kind and name.
 
-This is an equivalence relation on indices without such clashes, since the matching is a bijection and the comparison of values is an equivalence. Complements are compared in the same way, with the id floor compared too and the identity left out. If two complements that both belong to the lens are equal in this sense, and put accepts a view with each, the restored values are equal. [Proof](../proofs/lenses.md#P-lenses-7).
+This is an equivalence relation on indices without such clashes, since the matching is a bijection and the comparison of values is an equivalence. Complements are compared in the same way, with the id floor compared too and the identity left out. If two complements that both belong to the lens are equal in this sense, and put accepts a view with each, the restored values are equal. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-7).
 
 ## The laws
 
@@ -170,11 +170,11 @@ GetPut holds for graphs because the pair $(v, c)$ determines $s$. PutGet holds f
 
 This leaves three gaps. The derivation assumes that production's comparison decides the [equality of views](#L-lenses-7) defined above, which is tested. Table put has no such last step, so PutGet for tables is only tested. The reference model's graph put has none either, and PutGet is false for it on the view shown in [When put refuses](#when-put-refuses).
 
-Totality and Congruence are tested and have no proof here. Totality is false without its condition, as the same view shows. The function [`check_laws_report`](https://docs.rs/panproto-lens/latest/panproto_lens/laws/fn.check_laws_report.html) runs all five on a source of yours, over every single edit from a fixed list, and returns the first law that fails. [Proof](../proofs/lenses.md#P-lenses-8).
+Totality and Congruence are tested and have no proof here. Totality is false without its condition, as the same view shows. The function [`check_laws_report`](https://docs.rs/panproto-lens/latest/panproto_lens/laws/fn.check_laws_report.html) runs all five on a source of yours, over every single edit from a fixed list, and returns the first law that fails. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-8).
 
 <a id="L-restrict-and-contraction-10"></a>
 
-**Restriction of a tree is the get of a tree lens**, so these five laws are the laws of tree restriction, with the conditions above, which for GetPut include those of [the next section](#L-lenses-5). [Proof](../proofs/lenses.md#P-restrict-and-contraction-10).
+**Restriction of a tree is the get of a tree lens**, so these five laws are the laws of tree restriction, with the conditions above, which for GetPut include those of [the next section](#L-lenses-5). [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-restrict-and-contraction-10).
 
 ## Fields that children hold, and JSON
 
@@ -190,7 +190,7 @@ A record read from JSON keeps each field in a child node. A program that rewrite
 
 If the program rewrites no field that a child holds, tree get and put give the results of graph get and put on the tree's graph form.
 
-Put proposes several readings of the view, in a fixed order, and rebuilds a source from each. It returns the first one whose get gives both the view and the complement back, and otherwise the first whose get shows the view. For an unedited view, $s$ is among the sources proposed, and this gives the first statement. The comparison in the last step gives the second. `check_put_domain` judges only one of these readings, the view as it stands. [Proof](../proofs/lenses-child-fields.md#P-lenses-5).
+Put proposes several readings of the view, in a fixed order, and rebuilds a source from each. It returns the first one whose get gives both the view and the complement back, and otherwise the first whose get shows the view. For an unedited view, $s$ is among the sources proposed, and this gives the first statement. The comparison in the last step gives the second. `check_put_domain` judges only one of these readings, the view as it stands. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses-child-fields.md#P-lenses-5).
 
 JSON carries no node ids. The JSON entry points find each node by its position: the key it sits under and its index among the children on that key. A node at a position that get recorded takes the recorded id, and any other node takes a fresh one. If you delete the first element of a list, the second takes its position and is read as an edit of the first.
 
@@ -202,7 +202,7 @@ JSON carries no node ids. The JSON entry points find each node by its position: 
 
 Each part of the merge is a union of maps or sets, or a maximum of two floors, and these operations have the three properties. If two complements disagree on an entry, merging refuses with `ComplementConflict`. The entries include the positions that the JSON entry points use, so two complements can agree on all the dropped data and still conflict there. A merge cannot be undone in general, since different complements can merge to the same one.
 
-Merging complements is a different operation from composing lenses, which [Composing lenses](./lens-composition.md) describes. [Proof](../proofs/lenses.md#P-lenses-6).
+Merging complements is a different operation from composing lenses, which [Composing lenses](./lens-composition.md) describes. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/lenses.md#P-lenses-6).
 
 ## How this is checked
 

@@ -57,11 +57,11 @@ The *signature* of a theory is its sorts and operations. A sort may have *parame
 | Every variable in an argument is bound earlier | `UnboundParamVar` |
 | Every argument has the sort that its parameter requires | `ParamIllTyped` |
 
-A sort with parameters may also be written without any arguments, and the check accepts this form. [Proof](../proofs/theories.md#P-theories-1).
+A sort with parameters may also be written without any arguments, and the check accepts this form. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-1).
 
 <a id="L-theories-2"></a>
 
-**The check reports every defect once, in a fixed order.** Duplicate names come first, by kind and then by name. The defects of sorts and of operations follow, each in declaration order. An unknown sort or a wrong number of arguments ends the check of that one expression, since its arguments cannot be typed. [Proof](../proofs/theories.md#P-theories-2).
+**The check reports every defect once, in a fixed order.** Duplicate names come first, by kind and then by name. The defects of sorts and of operations follow, each in declaration order. An unknown sort or a wrong number of arguments ends the check of that one expression, since its arguments cannot be typed. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-2).
 
 [`typecheck_theory`](https://docs.rs/panproto-gat/latest/panproto_gat/fn.typecheck_theory.html) checks the signature and then the undirected equations. It also requires that the value of each implicit input can be inferred, and that every other operation into a sort with listed constructors is defined by an equation.
 
@@ -94,11 +94,11 @@ The mode `ExplicitIdentity` omits the last rule.
 3. Each inclusion is a map of theories. For every edge from $n$ to $m$, the edge followed by the inclusion of $m$ equals the inclusion of $n$, so the square above commutes. An edge may send an operation to a term built from other operations. The two sides are then equal by an equation that `compose` adds to $R$.
 4. The result records one image for every sort, operation, equation, directed equation and policy of every node. Equations that differ only in the names of their variables or in the order of their two sides become one equation. A directed equation keeps its direction.
 
-The function forms the classes of $\sim$ and refuses if the members of a class have different signatures. All members can thus be replaced by one declaration, and the inclusions send each member to it. [Proof](../proofs/theories.md#P-theories-4).
+The function forms the classes of $\sim$ and refuses if the members of a class have different signatures. All members can thus be replaced by one declaration, and the inclusions send each member to it. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-4).
 
 <a id="L-theories-6"></a>
 
-The classes are computed with a union-find structure, which gives the classes of the smallest equivalence relation whatever the order of the pairs, and represents each class by its least member. [Proof](../proofs/theories.md#P-theories-6).
+The classes are computed with a union-find structure, which gives the classes of the smallest equivalence relation whatever the order of the pairs, and represents each class by its least member. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-6).
 
 This law does not say that $R$ is the most general theory that completes the square. That property, the *universal property* of a colimit, is not proved in general. [`Composition::verify_universal`](https://docs.rs/panproto-gat/latest/panproto_gat/compose/struct.Composition.html#method.verify_universal) checks it for one alternative theory and its maps, which you supply.
 
@@ -111,7 +111,7 @@ This law does not say that $R$ is the most general theory that completes the squ
 - `Reject` returns `NameClash`. Every class in a returned result has its most frequent name.
 - `Freshen` puts the least node label in front of the name, as in `graph.Vertex`. If names still collide, it appends `#1`, `#2` and so on. The final names differ from each other, and the report lists every class that was renamed.
 
-Freshening ends because two classes that receive different suffixes never collide again. [Proof](../proofs/theories.md#P-theories-3).
+Freshening ends because two classes that receive different suffixes never collide again. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-3).
 
 The functions `colimit`, `pushout_by_name` and `colimit_by_name` use `Amalgamate` and prefer the name that the first theory gives to a class, and then the name that the second gives.
 
@@ -119,7 +119,7 @@ The functions `colimit`, `pushout_by_name` and `colimit_by_name` use `Amalgamate
 
 <a id="L-theories-5"></a>
 
-**A returned theory is well typed.** Suppose `compose` returns $R$. If the result has no free names, $R$ is well formed. Otherwise, its only defects are uses of the free names. Every equation and directed equation of $R$ is well typed, and $R$ passes the other checks of `typecheck_theory`. Its declarations are sorted by name. This holds because `compose` runs these checks on $R$ and refuses if one fails. [Proof](../proofs/theories.md#P-theories-5).
+**A returned theory is well typed.** Suppose `compose` returns $R$. If the result has no free names, $R$ is well formed. Otherwise, its only defects are uses of the free names. Every equation and directed equation of $R$ is well typed, and $R$ passes the other checks of `typecheck_theory`. Its declarations are sorted by name. This holds because `compose` runs these checks on $R$ and refuses if one fails. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-5).
 
 `compose` returns the first of these refusals that applies.
 
@@ -141,7 +141,7 @@ A *recipe* ([`CompositionSpec`](https://docs.rs/panproto-gat/latest/panproto_gat
 
 <a id="L-theories-8"></a>
 
-**Replaying a recipe runs its steps in order.** `recompose` takes a recipe and a registry of theories. Each step reads theories from the registry, from the results of earlier steps or, in a diagram step, from theories stored in the step itself, which come first. A composing step uses its stored mode, clash policy and budget. A step that lists shared names always uses `Reject` and a budget of 512. The last step's theory is returned under the recipe's name. The first step that cannot be replayed ends the call with its error, and an empty recipe is refused. [Proof](../proofs/theories.md#P-theories-8).
+**Replaying a recipe runs its steps in order.** `recompose` takes a recipe and a registry of theories. Each step reads theories from the registry, from the results of earlier steps or, in a diagram step, from theories stored in the step itself, which come first. A composing step uses its stored mode, clash policy and budget. A step that lists shared names always uses `Reject` and a budget of 512. The last step's theory is returned under the recipe's name. The first step that cannot be replayed ends the call with its error, and an empty recipe is refused. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-8).
 
 ## The built-in theories
 
@@ -150,11 +150,11 @@ Each built-in protocol registers a theory of its schemas and a theory of its ins
 <a id="L-keys-and-registration-5"></a>
 <a id="L-keys-and-registration-7"></a>
 
-**The built-in theories compose, and their composition is deterministic.** Each instance theory uses only what it declares. For each registration group, composing its schema theory with its instance theory over their shared sorts and operations passes every check in the report. The canonical bytes of a theory do not depend on the order in which it lists its declarations, and those of a composition do not depend on the order of a hash map. Their digests are computed from these bytes. The first two claims concern a fixed list of theories and are established by [running the checks](../proofs/theories.md#P-keys-and-registration-5). The other two hold because the [canonical form](../proofs/theories.md#P-keys-and-registration-7) sorts whatever has no order of its own.
+**The built-in theories compose, and their composition is deterministic.** Each instance theory uses only what it declares. For each registration group, composing its schema theory with its instance theory over their shared sorts and operations passes every check in the report. The canonical bytes of a theory do not depend on the order in which it lists its declarations, and those of a composition do not depend on the order of a hash map. Their digests are computed from these bytes. The first two claims concern a fixed list of theories and are established by [running the checks](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-keys-and-registration-5). The other two hold because the [canonical form](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-keys-and-registration-7) sorts whatever has no order of its own.
 
 <a id="L-keys-and-registration-6"></a>
 
-**Every built-in protocol carries recipes that rebuild its two theories.** Replaying a recipe against the registry that the protocol fills, starting from an empty one, gives a theory with the same canonical bytes. [Proof](../proofs/theories.md#P-keys-and-registration-6).
+**Every built-in protocol carries recipes that rebuild its two theories.** Replaying a recipe against the registry that the protocol fills, starting from an empty one, gives a theory with the same canonical bytes. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-keys-and-registration-6).
 
 ## Content hash
 
@@ -169,7 +169,7 @@ Each built-in protocol registers a theory of its schemas and a theory of its ins
 - the order of the two sides of an undirected equation;
 - the order of the constructors of a sort, and of case branches for different constructors.
 
-The function first rewrites a theory to a standard form that removes these differences, and then hashes its canonical bytes. [Proof](../proofs/theories.md#P-theories-10). The object store uses a different function, `hash_theory`, which hashes the serialized theory as it stands.
+The function first rewrites a theory to a standard form that removes these differences, and then hashes its canonical bytes. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theories.md#P-theories-10). The object store uses a different function, `hash_theory`, which hashes the serialized theory as it stands.
 
 ## How this is checked
 

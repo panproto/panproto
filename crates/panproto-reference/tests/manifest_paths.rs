@@ -419,9 +419,17 @@ fn parse_test_line(line: &str) -> Option<NamedTest> {
         .then(|| (name.to_owned(), binary.to_owned()))
 }
 
+/// The id of a line that is exactly `<a id="P-..."></a>`.
+fn proof_anchor(line: &str) -> Option<&str> {
+    line.strip_prefix("<a id=\"")?
+        .strip_suffix("\"></a>")
+        .filter(|id| id.starts_with("P-"))
+}
+
 /// Every proof block, keyed by its `P-*` anchor, as the list of its lines.
-/// A block runs from the `## ` heading that carries the anchor to the next
-/// `## ` heading. Repeated anchors are reported in `problems`.
+/// A block runs from the `## ` heading that follows its anchor line and a
+/// blank line to the next `## ` heading. Repeated anchors are reported in
+/// `problems`.
 fn proof_blocks(
     proofs: &[(String, String)],
     problems: &mut Vec<String>,
@@ -429,12 +437,14 @@ fn proof_blocks(
     let mut blocks = std::collections::BTreeMap::new();
     for (path, text) in proofs {
         let mut current: Option<String> = None;
-        for line in text.lines() {
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, &line) in lines.iter().enumerate() {
             if line.starts_with("## ") {
-                current = line
-                    .split_once("{#P-")
-                    .and_then(|(_, tail)| tail.split_once('}'))
-                    .map(|(id, _)| format!("P-{id}"));
+                current = index
+                    .checked_sub(2)
+                    .filter(|_| lines[index - 1].is_empty())
+                    .and_then(|anchor_line| proof_anchor(lines[anchor_line]))
+                    .map(str::to_owned);
                 if let Some(anchor) = &current
                     && blocks.insert(anchor.clone(), Vec::new()).is_some()
                 {
@@ -497,7 +507,7 @@ fn binary_defines(workspace: &std::path::Path, binary: &str, test: &str) -> bool
 #[test]
 fn proof_blocks_list_exactly_the_manifest_consumers() {
     let workspace = workspace_root();
-    let proofs = markdown_below(&workspace.join("book/src/proofs"));
+    let proofs = markdown_below(&workspace.join("crates/panproto-reference/proofs"));
     let mut problems = Vec::new();
     let mut blocks = proof_blocks(&proofs, &mut problems);
     let laws = manifest_laws();
@@ -520,7 +530,7 @@ fn proof_blocks_list_exactly_the_manifest_consumers() {
             }
         }
         let Some(block) = blocks.remove(&anchor) else {
-            problems.push(format!("{id}: no block carries {{#{anchor}}}"));
+            problems.push(format!("{id}: no block carries the anchor {anchor}"));
             continue;
         };
         let named: std::collections::BTreeSet<NamedTest> =

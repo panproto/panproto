@@ -1,7 +1,7 @@
 # Restriction and contraction: proofs
 
-These are the proofs for [Restriction and contraction](../correctness/restrict-and-contraction.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Restriction and contraction](https://panproto.dev/book/correctness/restrict-and-contraction.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 Restriction removes instance data that a migration does not carry forward, while contraction reconnects surviving nodes across the removed part. The construction is delicate because the view may contain nodes and edges that have no single source element. The implementation thus compiles a schema-level plan first, evaluates that plan in a fixed stage order, and records enough residue to distinguish retained source data from synthesized presentation.
 
@@ -15,9 +15,11 @@ Cross-shape statements quantify only over the validated common conversion image.
 
 The reference operations live in the `restrict` and `lens` modules of [`panproto-reference`](https://github.com/panproto/panproto/tree/main/crates/panproto-reference). The blocks below name two finite carriers. The *graph carrier* ranges over every schema with three vertices and at most four edges between distinct vertices, every choice of drop, keep or conditional survival at each vertex, and every graph with at most one node per vertex and at most three edges. The *tree carrier* ranges over a root with one to three children, each child kept or expanded, and five choices of the id floor.
 
-## The edge image is total and endpoint coherent {#P-restrict-and-contraction-1}
+<a id="P-restrict-and-contraction-1"></a>
 
-Used at [The edge image is total and endpoint coherent](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-1).
+## The edge image is total and endpoint coherent
+
+Used at [The edge image is total and endpoint coherent](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-1).
 
 ### Statement
 
@@ -41,9 +43,11 @@ The *direct image* of $e$ is its explicit edge remap when present; otherwise it 
 - Differential test: `graph_get_and_covered_reachability_agree_on_three_node_carriers` in `panproto-inst::reference_restrict`
 - Differential test: `randomized_restriction_plan_and_graph_differential` in `panproto-inst::reference_restrict`
 
-## The contraction plan is the trimmed dropped-interior relation {#P-restrict-and-contraction-2}
+<a id="P-restrict-and-contraction-2"></a>
 
-Used at [The contraction plan is the trimmed dropped-interior relation](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-2).
+## The contraction plan is the trimmed dropped-interior relation
+
+Used at [The contraction plan is the trimmed dropped-interior relation](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-2).
 
 ### Statement
 
@@ -59,16 +63,18 @@ Endpoint-capable and interior-capable vertices are defined at the head of this p
 
 ### Proof
 
-The functions named in this proof are those of the reference. Production reaches the same result through a different control flow, so the argument covers production only through the comparison tests listed below. The forward search `reach(a, interior, succ)` computes $F_a$ by the usual visited-set fixed point. A pair is emitted only when an edge from $F_a$ enters $b$, which is equivalent to the required walk. The reverse search computes $B_b$. The filter used to build `region` is the formula in the Statement, so it retains exactly the edges that lie on an $a$-to-$b$ walk through the intersection of forward and backward interior reachability. `has_cycle` repeatedly removes a vertex with no live predecessor; a finite directed graph survives that elimination exactly when it contains a directed cycle. The differential checks the production and reference pair relation, region, and bounded bit, then derives the same region independently by explicit walk enumeration.
+The functions named in this proof are those of the reference. Production reaches the same result through a different control flow, so the argument covers production only through the comparison tests listed below. The forward search `reach(a, interior, succ)` computes $F_a$ by the usual visited-set fixed point. A pair is emitted only when an edge from $F_a$ enters $b$, which is equivalent to the required walk. The reverse search computes $B_b$. The filter used to build `region` is the formula in the Statement, so it retains exactly the edges that lie on an $a$-to-$`b`$ walk through the intersection of forward and backward interior reachability. `has_cycle` repeatedly removes a vertex with no live predecessor; a finite directed graph survives that elimination exactly when it contains a directed cycle. The differential checks the production and reference pair relation, region, and bounded bit, then derives the same region independently by explicit walk enumeration.
 
 ### Tests
 
 - Differential test: `edge_images_and_contraction_regions_agree_on_the_complete_release_scope` in `panproto-inst::reference_restrict`
 - Differential test: `randomized_restriction_plan_and_graph_differential` in `panproto-inst::reference_restrict`
 
-## Pair resolution has one fixed precedence order {#P-restrict-and-contraction-3}
+<a id="P-restrict-and-contraction-3"></a>
 
-Used at [Pair resolution has one fixed precedence order](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-3).
+## Pair resolution has one fixed precedence order
+
+Used at [Pair resolution has one fixed precedence order](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-3).
 
 ### Statement
 
@@ -91,9 +97,11 @@ The functions named in this proof are those of the reference. Production reaches
 - Differential test: `pair_resolution_precedence_and_first_failure_agree` in `panproto-inst::reference_restrict`
 - Differential test: `randomized_pair_resolution_differential` in `panproto-inst::reference_restrict`
 
-## Graph restriction is staged Delta followed by contraction {#P-restrict-and-contraction-4}
+<a id="P-restrict-and-contraction-4"></a>
 
-Used at [Graph restriction is staged Delta followed by contraction](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-4).
+## Graph restriction is staged Delta followed by contraction
+
+Used at [Graph restriction is staged Delta followed by contraction](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-4).
 
 ### Statement
 
@@ -123,9 +131,11 @@ The functions named in this proof are those of the reference. Production reaches
 - Reference test: `declaration_refusals_precede_structural_and_output_checks` in `panproto-reference::transform_declarations`
 - Differential test: `randomized_restriction_plan_and_graph_differential` in `panproto-inst::reference_restrict`
 
-## Tree restriction uses the compiled edge image {#P-restrict-and-contraction-5}
+<a id="P-restrict-and-contraction-5"></a>
 
-Used at [Tree restriction uses the compiled edge image](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-5).
+## Tree restriction uses the compiled edge image
+
+Used at [Tree restriction uses the compiled edge image](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-5).
 
 ### Statement
 
@@ -154,9 +164,11 @@ The differential builds both plans from the same schemas and migration and check
 - Differential test: `tree_get_uses_the_graph_plan_keys_floor_and_sibling_order` in `panproto-inst::reference_restrict`
 - Differential test: `randomized_tree_restriction_differential` in `panproto-inst::reference_restrict`
 
-## Column fate is derived from the schema plan {#P-restrict-and-contraction-6}
+<a id="P-restrict-and-contraction-6"></a>
 
-Used at [Column fate is derived from the schema plan](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-6).
+## Column fate is derived from the schema plan
+
+Used at [Column fate is derived from the schema plan](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-6).
 
 ### Statement
 
@@ -182,9 +194,11 @@ An *attribute arrow* is a schema edge from an entity vertex to its value vertex.
 - Differential test: `column_fates_are_derived_from_the_same_schema_plan` in `panproto-inst::reference_restrict`
 - Differential test: `randomized_column_fate_differential` in `panproto-inst::reference_restrict`
 
-## Repeated child names bind an ordered list {#P-restrict-and-contraction-7}
+<a id="P-restrict-and-contraction-7"></a>
 
-Used at [Repeated child names bind an ordered list](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-7).
+## Repeated child names bind an ordered list
+
+Used at [Repeated child names bind an ordered list](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-7).
 
 ### Statement
 
@@ -211,9 +225,11 @@ For graphs, *edge order* is `ordered_out_edges`, ordered by position with edge i
 - Differential test: `scalar_child_bindings_respect_independent_parent_field_shadows` in `panproto-inst::reference_restrict`
 - Differential test: `graph_scalar_child_bindings_follow_positions_then_edge_ids` in `panproto-inst::reference_restrict`
 
-## Tree synthesis uses the graph synthesis keys and floor {#P-restrict-and-contraction-8}
+<a id="P-restrict-and-contraction-8"></a>
 
-Used at [Tree synthesis uses the graph synthesis keys and floor](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-8).
+## Tree synthesis uses the graph synthesis keys and floor
+
+Used at [Tree synthesis uses the graph synthesis keys and floor](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-8).
 
 ### Statement
 
@@ -238,9 +254,11 @@ Reference graph allocation is proved in [L-restrict-and-contraction-4](#P-restri
 - Differential test: `tree_restrict_synth_index_covers_all_structural_keys_and_successful_floors` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_tree_restriction_differential` in `panproto-inst::reference_restrict`
 
-## Tree synthesis preserves source sibling order {#P-restrict-and-contraction-12}
+<a id="P-restrict-and-contraction-12"></a>
 
-Used at [Tree synthesis preserves source sibling order](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-12).
+## Tree synthesis preserves source sibling order
+
+Used at [Tree synthesis preserves source sibling order](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-12).
 
 ### Statement
 
@@ -265,13 +283,15 @@ For the re-encoding clause, graph encoding numbers a tree's arcs $0,1,\ldots$ in
 - Differential test: `tree_get_uses_the_graph_plan_keys_floor_and_sibling_order` in `panproto-inst::reference_restrict`
 - Differential test: `randomized_tree_restriction_differential` in `panproto-inst::reference_restrict`
 
-## Contraction preserves and reflects dropped-interior reachability {#P-restrict-and-contraction-13}
+<a id="P-restrict-and-contraction-13"></a>
 
-Used at [Contraction preserves and reflects dropped-interior reachability](../correctness/restrict-and-contraction.md#L-restrict-and-contraction-13).
+## Contraction preserves and reflects dropped-interior reachability
+
+Used at [Contraction preserves and reflects dropped-interior reachability](https://panproto.dev/book/correctness/restrict-and-contraction.html#L-restrict-and-contraction-13).
 
 ### Statement
 
-Fix a successful get and ignore fan edges. For every pair of surviving source nodes $x$ and $y$, the view contains the label or expansion path synthesized for $(x,y)$ exactly when the source has a nonempty $x$-to-$y$ walk with at least one internal node whose internal nodes are all dropped non-fan nodes. The anchors of such a pair are then a pair of the contraction plan. Thus contraction preserves and reflects dropped-interior reachability among all survivors. The statement concerns the contraction stage; a direct source edge with no dropped interior is governed by its edge fate and does not by itself witness the premise. A path synthesized for a direct edge whose fate is an expansion has its own synthesis keys and is not a route of $(x,y)$ in this statement.
+Fix a successful get and ignore fan edges. For every pair of surviving source nodes $x$ and $y$, the view contains the label or expansion path synthesized for $(x,y)$ exactly when the source has a nonempty $x$-to-$`y`$ walk with at least one internal node whose internal nodes are all dropped non-fan nodes. The anchors of such a pair are then a pair of the contraction plan. Thus contraction preserves and reflects dropped-interior reachability among all survivors. The statement concerns the contraction stage; a direct source edge with no dropped interior is governed by its edge fate and does not by itself witness the premise. A path synthesized for a direct edge whose fate is an expansion has its own synthesis keys and is not a route of $(x,y)$ in this statement.
 
 ### Outside the domain
 

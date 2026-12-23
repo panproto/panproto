@@ -1,7 +1,7 @@
 # Lens laws: proofs
 
-These are the proofs for [Lens laws](../correctness/lenses.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Lens laws](https://panproto.dev/book/correctness/lenses.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 This page proves laws of panproto's asymmetric lenses in their three instance shapes: graphs, tables and trees. [Fields that children hold](lenses-child-fields.md) proves the fifth law, [Lenses across shapes](lenses-across-shapes.md) the squares that relate the shapes, and [Lens composition](lens-composition.md) the laws of lens paths and of protolenses. All of them use the definitions below. Each block states a law with its domain, proves it from the definitions below, and identifies the executable reference semantics and the differential tests that compare the production code with it.
 
@@ -27,9 +27,11 @@ Every finite claim below is checked by an exhaustive differential test over a st
 
 The twenty laws proceed in five groups: L1–L4 fix lens identity, graph complements, graph operations and the graph put domain; L5–L12 extend these results to trees, tables, complement merging and the five law gates; L13–L16 establish the lens path category and fusion; L17–L18 state the graph/tree and graph/table commuting squares; and L19–L20 cover protolens instantiation and application.
 
-## Tree put checks predicates and transforms before restoration {#P-restrict-and-contraction-9}
+<a id="P-restrict-and-contraction-9"></a>
 
-Used at [Tree put checks predicates and transforms before restoration](../correctness/lenses.md#L-restrict-and-contraction-9).
+## Tree put checks predicates and transforms before restoration
+
+Used at [Tree put checks predicates and transforms before restoration](https://panproto.dev/book/correctness/lenses.html#L-restrict-and-contraction-9).
 
 ### Statement
 
@@ -60,9 +62,11 @@ The *restored node* is the source candidate obtained from the view node plus rec
 - Differential test: `declared_transform_conditional_defaults_track_actual_writes` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_graph_square_differential` in `panproto-lens::reference_lenses`
 
-## Tree restriction participates in the complete lens-law gates {#P-restrict-and-contraction-10}
+<a id="P-restrict-and-contraction-10"></a>
 
-Used at [Tree restriction participates in the complete lens-law gates](../correctness/lenses.md#L-restrict-and-contraction-10).
+## Tree restriction participates in the complete lens-law gates
+
+Used at [Tree restriction participates in the complete lens-law gates](https://panproto.dev/book/correctness/lenses.html#L-restrict-and-contraction-10).
 
 ### Statement
 
@@ -87,13 +91,15 @@ Tree get is tree restriction followed by the stamping of the identity envelope, 
 - Differential test: `declared_transform_atomic_laws_agree_with_the_reference` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_lens_law_differential` in `panproto-lens::reference_lenses`
 
-## The graph complement records exactly what get forgets {#P-lenses-2}
+<a id="P-lenses-2"></a>
 
-Used at [The graph complement records exactly what get forgets](../correctness/lenses.md#L-lenses-2).
+## The graph complement records exactly what get forgets
+
+Used at [The graph complement records exactly what get forgets](https://panproto.dev/book/correctness/lenses.html#L-lenses-2).
 
 ### Statement
 
-Let $\ell$ be a lens whose plan compiles and $s$ a schema-valid source graph on which graph get succeeds, with $\operatorname{get}_\ell(s) = (v, c)$. Then $c$ holds the following information, field for field. The `dropped_nodes` field contains the nodes of $s$ absent from $v$, while `dropped_edges` contains the edges of $s$ absent from $v$ (expanded source edges included). The `original_edges` field contains exactly the surviving edges whose source label the preimage rule of [L-lenses-4](#P-lenses-4) would not return from their view label and endpoints. The `original_anchors` field contains exactly the surviving nodes whose source anchor the unique reverse vertex map would not return. The `original_extra_fields` field contains exactly the surviving nodes whose view fields differ from their source fields, with the source fields; `original_values` contains exactly the surviving nodes whose view value differs from its source value, with the source value. The `synthesized_nodes` and `synthesized_edges` fields contain the objects get created, each under its synthesis key. The remaining fields hold the id floor of $s$ and the identity envelope $\iota(\ell, \text{graph})$. The pair $(v, c)$ determines $s$: get paired with its complement is injective on the schema-valid sources where it succeeds. A source that violates its schema's declarations lies outside this injectivity claim: put may refuse even its unedited view, for instance with `DuplicateKey`, so the restoration argument of step 6 does not reach it.
+Let $\ell$ be a lens whose plan compiles and $s$ a schema-valid source graph on which graph get succeeds, with $\mathrm{get}_\ell(s) = (v, c)$. Then $c$ holds the following information, field for field. The `dropped_nodes` field contains the nodes of $s$ absent from $v$, while `dropped_edges` contains the edges of $s$ absent from $v$ (expanded source edges included). The `original_edges` field contains exactly the surviving edges whose source label the preimage rule of [L-lenses-4](#P-lenses-4) would not return from their view label and endpoints. The `original_anchors` field contains exactly the surviving nodes whose source anchor the unique reverse vertex map would not return. The `original_extra_fields` field contains exactly the surviving nodes whose view fields differ from their source fields, with the source fields; `original_values` contains exactly the surviving nodes whose view value differs from its source value, with the source value. The `synthesized_nodes` and `synthesized_edges` fields contain the objects get created, each under its synthesis key. The remaining fields hold the id floor of $s$ and the identity envelope $\iota(\ell, \text{graph})$. The pair $(v, c)$ determines $s$: get paired with its complement is injective on the schema-valid sources where it succeeds. A source that violates its schema's declarations lies outside this injectivity claim: put may refuse even its unedited view, for instance with `DuplicateKey`, so the restoration argument of step 6 does not reach it.
 
 ### Outside the domain
 
@@ -110,20 +116,22 @@ Lens, plan, get, complement and identity envelope are defined at the head of thi
 3. For a surviving node, get records the source anchor when the reverse remap does not recover it, the source fields when they differ from the view fields as maps, and the source value when the presences differ (definition of stage 0). These are the iff conditions of the statement.
 4. Steps 1 to 3 assign every node and edge of $s$ either to the view or to a dropped map, and every coordinate the view changes to an `original_*` map, so the fields hold exactly the listed contents.
 5. The unedited view lies in the put domain. Its ids are disjoint from the dropped ids; every synthesized object and chain is present with the content get assigned; every surviving edge has either its recorded source label or the unique preimage get used; and every surviving node has either its recorded source anchor or the unique reverse anchor. Restoring its recorded fields and values yields the corresponding source node, so predicates and transforms receive exactly their original inputs. Finally, the restored source is $s$, which is schema-valid and so already satisfies its key, required-cell and fan declarations. Thus none of the put-domain clauses reports a violation.
-6. Put now restores every dropped node and edge, every recorded label, anchor, field and value, and removes every synthesized object, so it returns $s$ by the restoration definition. In production the last step of put runs get on this result, which is $\operatorname{get}_\ell(s) = (v, c)$, so its view is the one put was given and the step refuses nothing. If $s'$ is another schema-valid source with $\operatorname{get}_\ell(s) = \operatorname{get}_\ell(s')$, applying this same deterministic restoration to their common pair gives both $s$ and $s'$. Hence $s=s'$.
+6. Put now restores every dropped node and edge, every recorded label, anchor, field and value, and removes every synthesized object, so it returns $s$ by the restoration definition. In production the last step of put runs get on this result, which is $`\mathrm{get}_\ell(s) = (v, c)`$, so its view is the one put was given and the step refuses nothing. If $`s'`$ is another schema-valid source with $`\mathrm{get}_\ell(s) = \mathrm{get}_\ell(s')`$, applying this same deterministic restoration to their common pair gives both $s$ and $s'$. Hence $s=s'$.
 
 ### Tests
 
 - Differential test: `lens_equivalence_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_lens_law_differential` in `panproto-lens::reference_lenses`
 
-## Graph get is stamped restriction and graph put is checked restoration {#P-lenses-3}
+<a id="P-lenses-3"></a>
 
-Used at [Graph get is stamped restriction and graph put is checked restoration](../correctness/lenses.md#L-lenses-3).
+## Graph get is stamped restriction and graph put is checked restoration
+
+Used at [Graph get is stamped restriction and graph put is checked restoration](https://panproto.dev/book/correctness/lenses.html#L-lenses-3).
 
 ### Statement
 
-For every lens $\ell$ and source graph $s$: $\operatorname{get}_\ell(s)$ is the restriction of $s$ along the plan compiled from $(S, T, m)$, with its complement stamped with $\iota(\ell, \text{graph})$. For every view $v$ and complement $c$: put first verifies the envelope of $c$ (a matching envelope is accepted, an empty unstamped complement is accepted as unbound, anything else is refused), then evaluates the put-domain predicate and returns its first violation when there is one, and otherwise restores a source. Production then runs get on the restored source and returns that source exactly when its view is equivalent to $v$; otherwise it refuses. The reference returns the restored source without this last step, so the two are claimed to agree on the inputs the tests compare and not on every view. Plan compilation is a domain clause: a compilation failure yields `PlanCompilation`. Restoration is total on $D_\ell(c)$. Production's put is not, since a view in $D_\ell(c)$ can fail the last step (step 4). The complement-free put of an isomorphism stamps an empty complement and puts; for a lens that is not an isomorphism it refuses. For an allocation floor $f$, let $K$ contain the view ids, the ids reserved by dropped residue and the synthesized presentation ids of the relevant kind. The fresh view id is $f$ when no member of $K$ lies at or above $f$, and $\max(f, 1 + \max K)$ otherwise. The allocator refuses when this value would be the reserved top id, which it never returns.
+For every lens $\ell$ and source graph $s$: $`\mathrm{get}_\ell(s)`$ is the restriction of $`s`$ along the plan compiled from $`(S, T, m)`$, with its complement stamped with $`\iota(\ell, \text{graph})`$. For every view $`v`$ and complement $`c`$: put first verifies the envelope of $`c`$ (a matching envelope is accepted, an empty unstamped complement is accepted as unbound, anything else is refused), then evaluates the put-domain predicate and returns its first violation when there is one, and otherwise restores a source. Production then runs get on the restored source and returns that source exactly when its view is equivalent to $`v`$; otherwise it refuses. The reference returns the restored source without this last step, so the two are claimed to agree on the inputs the tests compare and not on every view. Plan compilation is a domain clause: a compilation failure yields `PlanCompilation`. Restoration is total on $`D_\ell(c)`$. Production's put is not, since a view in $D_\ell(c)$ can fail the last step (step 4). The complement-free put of an isomorphism stamps an empty complement and puts; for a lens that is not an isomorphism it refuses. For an allocation floor $f$, let $K$ contain the view ids, the ids reserved by dropped residue and the synthesized presentation ids of the relevant kind. The fresh view id is $f$ when no member of $K$ lies at or above $f$, and $\max(f, 1 + \max K)$ otherwise. The allocator refuses when this value would be the reserved top id, which it never returns.
 
 ### Outside the domain
 
@@ -147,13 +155,15 @@ Lens, plan, get, put, put domain, report order and identity envelope are defined
 - Differential test: `graph_put_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_graph_put_law_differential` in `panproto-lens::reference_lenses`
 
-## The graph put domain and restoration, and the cascade on the Delta fragment {#P-lenses-4}
+<a id="P-lenses-4"></a>
 
-Used at [The graph put domain and restoration, and the cascade on the Delta fragment](../correctness/lenses.md#L-lenses-4).
+## The graph put domain and restoration, and the cascade on the Delta fragment
+
+Used at [The graph put domain and restoration, and the cascade on the Delta fragment](https://panproto.dev/book/correctness/lenses.html#L-lenses-4).
 
 ### Statement
 
-For a lens $\ell$, a complement $c$ produced by $\operatorname{get}_\ell$ and a view $v$, the put-domain predicate returns every violation of the following clauses, sorted by report order, and $v \in D_\ell(c)$ exactly when it returns none:
+For a lens $\ell$, a complement $c$ produced by $`\mathrm{get}_\ell`$ and a view $`v`$, the put-domain predicate returns every violation of the following clauses, sorted by report order, and $`v \in D_\ell(c)`$ exactly when it returns none:
 
 1. `IdCollision`, a view node or edge whose id is a dropped id;
 2. `SynthesizedEdited`, a synthesized object missing from the view or changed, unless an endpoint of its chain was removed;
@@ -165,7 +175,7 @@ For a lens $\ell$, a complement $c$ produced by $\operatorname{get}_\ell$ and a 
 8. `MalformedFan`;
 9. `KeyRefused`, a uniqueness key whose keying the kernel refuses at some bucketed element, for instance a value that is, or contains, a temporal without canonical bytes. The reason is the refusal at the least such element, at its first refused part, and the key then reports no `DuplicateKey`, since its equality is undefined. On a table lens a named SQL collation is not a `KeyRefused`: table restoration reports it as unresolved named-collation evidence.
 
-The structural clauses read the original view and complement. We call the filtered state read by the later clauses the **restorable counterfactual**. It retains what put can still restore without erasing the structural violations already found. In particular, a colliding view object is treated as the source representative at its reused id; [L-lenses-5](lenses-child-fields.md#P-lenses-5) specifies the tree counterfactual needed to realize that rule without retaining shadowed source residue. On the domain, put restores the following, and in production returns it only when get of it shows $v$ ([L-lenses-3](#P-lenses-3), step 2): the non-synthesized view nodes with their recorded anchors (when the recorded anchor's image is the view anchor), fields and values, the dropped nodes, the view edges with their mapped-back labels, and the dropped edges minus the cascade, which removes the dropped edges incident to a surviving source node absent from the view. On the Delta fragment, for every source $s$ with $\operatorname{get}_\ell(s) = (v, c)$ and every endpoint-closed $v' \subseteq v$ that lies in $D_\ell(c)$, $r = \operatorname{put}_\ell(v', c)$ is the largest endpoint-closed subinstance of $s$ whose view is $v'$, and every endpoint-closed subinstance $t \subseteq s$ whose view is a subinstance of $v'$ is a subinstance of $r$.
+The structural clauses read the original view and complement. We call the filtered state read by the later clauses the **restorable counterfactual**. It retains what put can still restore without erasing the structural violations already found. In particular, a colliding view object is treated as the source representative at its reused id; [L-lenses-5](lenses-child-fields.md#P-lenses-5) specifies the tree counterfactual needed to realize that rule without retaining shadowed source residue. On the domain, put restores the following, and in production returns it only when get of it shows $v$ ([L-lenses-3](#P-lenses-3), step 2): the non-synthesized view nodes with their recorded anchors (when the recorded anchor's image is the view anchor), fields and values, the dropped nodes, the view edges with their mapped-back labels, and the dropped edges minus the cascade, which removes the dropped edges incident to a surviving source node absent from the view. On the Delta fragment, for every source $s$ with $`\mathrm{get}_\ell(s) = (v, c)`$ and every endpoint-closed $`v' \subseteq v`$ that lies in $`D_\ell(c)`$, $r = \mathrm{put}_\ell(v', c)$ is the largest endpoint-closed subinstance of $s$ whose view is $v'$, and every endpoint-closed subinstance $t \subseteq s$ whose view is a subinstance of $v'$ is a subinstance of $r$.
 
 Field restoration follows the **baseline-and-pullback rule (BPR)**. Put first reconstructs a baseline source from the view and complement, then evaluates the transforms at each restored source anchor. Only the selected branch of a `Case` contributes operations. A default that finds its field already present and a rename whose source field is absent make no write; edits to these coordinates remain independent unless another executed operation affects them. Put preserves the edited presence and value of independent coordinates and carries edits with registered inverses back through the executed operations. It then recomputes the forward result and checks every coordinate written or erased by either the baseline run or this replay, including fields removed by `DropField` or `KeepFields`. A branch change that prevents the replay from reproducing an edited coordinate is thus a typed refusal. A node's own value and an ordinary field named `__value__` remain separate coordinates throughout.
 
@@ -177,14 +187,14 @@ A view with any violation of clauses (1) to (9) is outside $D_\ell(c)$; put refu
 
 ### Definitions used
 
-Lens, put domain, report order, subinstance, endpoint closed and the Delta fragment are defined at the head of this page. The view of $t$ means the first component of $\operatorname{get}_\ell(t)$.
+Lens, put domain, report order, subinstance, endpoint closed and the Delta fragment are defined at the head of this page. The view of $t$ means the first component of $\mathrm{get}_\ell(t)$.
 
 ### Proof
 
 1. The predicate evaluates the structural clauses over every view element, evaluates the remaining clauses on the restorable counterfactual, and collects all violations before checked put makes a decision. It then applies the report comparator from the head of this page with a stable sort and removes exact repeats within each comparator-equivalent run. This includes a repeat separated before sorting by another violation with the same comparator keys. Restoration by checked put runs only when the resulting report is empty (definition of the predicate and of checked put). An empty report does not imply that production's put returns the restored source, since its last step can still refuse ([L-lenses-3](#P-lenses-3), step 4). The clauses are exactly (1) to (9).
 2. Graph restoration keeps a colliding view node in the restorable part, so the visible node occupies the dropped node's id when the later clauses inspect the counterfactual source. It removes only a node with no single source anchor, together with its incident edges, or an edge with no single source label. Restoration then builds the source from the remaining view nodes, the dropped nodes, the mapped-back view edges and the dropped edges, and removes the cascade (definition of restoration). Each mapped-back label exists because clause (3) admitted the edge. The native tree implementation realizes the same collision rule by the residue transformation proved in [L-lenses-5](lenses-child-fields.md#P-lenses-5). For payload coordinates, clause (6) compares presence and value on the union of the baseline and replayed writes and erasures. Coordinates outside that union retain the view's edited presence and value, and replay leaves them unchanged. Thus an admitted branch change discards no field or own-value edit unnoticed.
 3. Now let $\ell$ be on the Delta fragment. Then get keeps a node exactly when its anchor is a surviving vertex, keeps an edge exactly when both endpoints are kept and its label is a surviving edge, changes no anchor, field, value or label, and synthesizes nothing (definition of get with no remap, resolver, expansion, fan resolver, predicate or transform). So $c$ records no `original_*` entry, `dropped_nodes` is the set of nodes with a non-surviving anchor, and `dropped_edges` is the set of edges not kept.
-4. Let $v' \subseteq v$ be endpoint closed and suppose $v' \in D_\ell(c)$. This premise includes the key, required-cell and fan clauses, which a deletion can violate even when $s$ is valid. The structural clauses can also be read directly: $v'$ uses only ids of $v$, no synthesized object exists on the Delta fragment, and every edge maps back to its own uniquely surviving label. Thus, put defines $r = \operatorname{put}_\ell(v', c)$.
+4. Let $v' \subseteq v$ be endpoint closed and suppose $v' \in D_\ell(c)$. This premise includes the key, required-cell and fan clauses, which a deletion can violate even when $s$ is valid. The structural clauses can also be read directly: $v'$ uses only ids of $v$, no synthesized object exists on the Delta fragment, and every edge maps back to its own uniquely surviving label. Thus, put defines $r = \mathrm{put}_\ell(v', c)$.
 5. By step 2, $r$ consists of the nodes of $v'$, the dropped nodes, the edges of $v'$, and the dropped edges not incident to a node of $v$ absent from $v'$. Every element of $r$ is an element of $s$ with the same content (step 3), and $r$ is endpoint closed: a kept dropped edge has no endpoint among the removed surviving nodes, and its other endpoints are dropped nodes or nodes of $v'$.
 6. The view of $r$ is $v'$: the kept nodes of $r$ are those with a surviving anchor, which are the nodes of $v'$ (dropped nodes have non-surviving anchors by step 3); the kept edges of $r$ are those with both endpoints kept and a surviving label, which are the edges of $v'$ together with any dropped edge between two nodes of $v'$ with a surviving label. Such a dropped edge would have been kept by get on $s$ (its endpoints are in $v \supseteq v'$ and its label survives), contradicting step 3, so there is none. Get of $r$ thus shows $v'$, and the last step of production's put accepts $r$.
 7. Universal property: let $t \subseteq s$ be endpoint closed with view $w \subseteq v'$. A node $x$ of $t$ with a surviving anchor is in $w$, hence in $v'$, hence in $r$; a node with a non-surviving anchor is a dropped node, hence in $r$. An edge $e$ of $t$ kept by get on $t$ is in $w \subseteq v'$, hence in $r$. An edge $e$ of $t$ not kept is a dropped edge of $s$ (a non-surviving label or a non-surviving endpoint gives the same verdict in $s$); it is missing from $r$ only if it is incident to a node $y$ of $v$ absent from $v'$. But $y$ is an endpoint of $e$, so $y$ is in $t$ (endpoint closure) with a surviving anchor, so $y \in w \subseteq v'$, a contradiction. Hence $t \subseteq r$.
@@ -200,9 +210,11 @@ Lens, put domain, report order, subinstance, endpoint closed and the Delta fragm
 - Differential test: `declared_transform_wrappers_preserve_their_active_field_domain` in `panproto-lens::reference_lenses`
 - Differential test: `declared_transform_conditional_defaults_track_actual_writes` in `panproto-lens::reference_lenses`
 
-## Complements of one lens merge as a partial commutative monoid, and composition is a path {#P-lenses-6}
+<a id="P-lenses-6"></a>
 
-Used at [Complements of one lens merge as a partial commutative monoid, and composition is a path](../correctness/lenses.md#L-lenses-6).
+## Complements of one lens merge as a partial commutative monoid, and composition is a path
+
+Used at [Complements of one lens merge as a partial commutative monoid, and composition is a path](https://panproto.dev/book/correctness/lenses.html#L-lenses-6).
 
 ### Statement
 
@@ -230,9 +242,11 @@ Complement is defined at the head of this page. Agreement on a shared key means 
 - Differential test: `complement_partial_monoid_law_certificate` in `panproto-lens::reference_complement_monoid`
 - Differential test: `randomized_complement_partial_monoid_differential` in `panproto-lens::reference_complement_monoid`
 
-## Law equivalence is equality modulo synthesized presentation ids {#P-lenses-7}
+<a id="P-lenses-7"></a>
 
-Used at [Law equivalence is equality modulo synthesized presentation ids](../correctness/lenses.md#L-lenses-7).
+## Law equivalence is equality modulo synthesized presentation ids
+
+Used at [Law equivalence is equality modulo synthesized presentation ids](https://panproto.dev/book/correctness/lenses.html#L-lenses-7).
 
 ### Statement
 
@@ -253,28 +267,32 @@ Complement and synthesis key are defined at the head of this page and in [L-lens
 3. After renaming, the comparison checks the two graphs' node and edge maps coordinate by coordinate: exact equality on anchors, discriminators, positions, shapes, endpoints and labels, and value equivalence on values, fields and annotations (definition). Value equivalence is itself an equivalence relation: IEEE numeric equality restricted to non-NaN floats is reflexive, symmetric and transitive, the NaNs form one further class, and the list and keyed clauses preserve the three properties entrywise.
 4. On coherent indices, equivalence is thus an equivalence relation: reflexive (equal key sets, identity renaming), symmetric (the inverse bijection), and transitive (composition of bijections preserves key sets). Table embedding is deterministic and tree normalization uses the same bijection, so the argument applies to all three shapes.
 5. The complement comparison normalizes synthesized presentation ids to keys in the dropped and original maps, including the tree arc-order and arc-label coordinates, then compares every restoration field and the id floor (definition). The graph floor has separate node and edge components, and the corresponding writers read them as the lower bounds for fresh node and edge allocation. A tree complement inherits the graph node floor, which its fresh-node writer reads. The table floor is both the lower bound for fresh-row allocation and the threshold by which put distinguishes source rows from newly inserted view rows before applying inverse field transforms. The graph and table witnesses compare floors zero and one: the graph writers choose node and edge ids zero and one, and the table writer chooses row ids zero and one. The tree witness compares floors 0 and 12 with view node 10, which makes the fresh-node writer choose ids 11 and 12. The table put witness also restores the same row-zero view differently across that threshold. Exact floor equality thus supplies one conservative contract for every view. For a fixed occupied view, a coarser quotient may identify unequal floors that happen to choose the same next id. Suppose both complements have first verified against the same lens and source schema. Their excluded source fingerprint and identity envelope then have the same required meaning. Thus observationally equivalent complements give equal restored values on every view for which both puts pass their domain checks ([L-lenses-4](#P-lenses-4)) and make the same deterministic writer allocation. Without that common-binding premise, the relation makes no claim about put success.
-6. The certificate's float family fixes six witnesses: $+0$, $-0$, the canonical quiet NaN, a quiet NaN with payload one, the negative quiet NaN and $1$. It places a witness in the first leaf's value and in its `measure` field (a cell for tables) and compares every ordered pair of witnesses at every shape, the two sides under disjoint presentations. An independent normalization, which calls no lens-shape code, sends $-0$ to $+0$ and every NaN to one class, so value equivalence has exactly the classes $\{+0, -0\}$, the three NaNs and $\{1\}$. The $3 \cdot 36 = 108$ float comparisons and the 151 presentation, incoherence and floor cases give the 259 cases of the bound.
+6. The certificate's float family fixes six witnesses: $+0$, $-0$, the canonical quiet NaN, a quiet NaN with payload one, the negative quiet NaN and $1$. It places a witness in the first leaf's value and in its `measure` field (a cell for tables) and compares every ordered pair of witnesses at every shape, the two sides under disjoint presentations. An independent normalization, which calls no lens-shape code, sends $-0$ to $+0$ and every NaN to one class, so value equivalence has exactly the classes $`\{+0, -0\}`$, the three NaNs and $`\{1\}`$. The $3 \cdot 36 = 108$ float comparisons and the 151 presentation, incoherence and floor cases give the 259 cases of the bound.
 
 ### Tests
 
 - Differential test: `lens_equivalence_normalization_certificate` in `panproto-lens::reference_lens_equivalence`
 - Differential test: `randomized_lens_equivalence_normalization` in `panproto-lens::reference_lens_equivalence`
 
-## The five law gates {#P-lenses-8}
+<a id="P-lenses-8"></a>
 
-Used at [The five law gates](../correctness/lenses.md#L-lenses-8).
+## The five law gates
+
+Used at [The five law gates](https://panproto.dev/book/correctness/lenses.html#L-lenses-8).
 
 ### Statement
 
-Let $\operatorname{get}_\ell(s) = (v, c)$, and let $B$ be the ordered Single-Step Basis of $v$. Partition $B$ into positive cases $B^+$ and deliberately refused cases $B^-$, and write $v_b$ for the view carried by case $b$. The admitted positive cases are
+Let $\mathrm{get}_\ell(s) = (v, c)$, and let $B$ be the ordered Single-Step Basis of $v$. Partition $B$ into positive cases $B^+$ and deliberately refused cases $B^-$, and write $v_b$ for the view carried by case $b$. The admitted positive cases are
 
-$$A_c = \{b \in B^+ \mid v_b \in D_\ell(c)\}.$$
+```math
+A_c = \{b \in B^+ \mid v_b \in D_\ell(c)\}.
+```
 
-A case in $B^+ \setminus A_c$ remains in the generated-basis counts, but PutGet, Totality and PutTwice omit it. Each $b \in B^-$ carries a **negative certificate** $\nu_b$: a nonempty complete ordered put-domain report constructed without consulting either the domain predicate or $\operatorname{put}_\ell$. A tree certificate uses native `Arc { parent, child }` coordinates. The public graph/tree square instead applies the durable-embedding graph projection and reports `Edge(id)`, so the two APIs do not compare a literal arc value with a literal edge value.
+A case in $B^+ \setminus A_c$ remains in the generated-basis counts, but PutGet, Totality and PutTwice omit it. Each $b \in B^-$ carries a **negative certificate** $\nu_b$: a nonempty complete ordered put-domain report constructed without consulting either the domain predicate or $\mathrm{put}_\ell$. A tree certificate uses native `Arc { parent, child }` coordinates. The public graph/tree square instead applies the durable-embedding graph projection and reports `Edge(id)`, so the two APIs do not compare a literal arc value with a literal edge value.
 
 The differential retains each implementation's native basis report and also forms a **common family basis**. For each mutation family, this basis is the exact-presentation union of the candidates generated independently by production and reference code, with duplicates removed only within that family. Both complete five-gate checkers then run on that same basis. The certificate fixes the resulting count for every family and compares the two exact domain partitions before comparing the gate outcomes. A candidate outside the common put domain is still presented to both checkers; the exact predicate excludes it from the three positive gates as the definition of $A_c$ requires.
 
-The law report runs five gates in order and returns the first violation. GetPut is first and requires $\operatorname{put}_\ell(\operatorname{get}_\ell(s)) = s$. PutGet follows, strict on every coordinate in every contraction mode: for every $b \in A_c$ on which put succeeds, the view of $\operatorname{put}_\ell(v_b, c)$ is equivalent to $v_b$ under [L-lenses-7](#P-lenses-7). The Totality gate requires every view in $A_c$ to put without error. This is a condition the checker tests on the finite basis, and it does not hold for every view in the domain: [L-lenses-3](#P-lenses-3), step 4, gives a view that the predicate accepts and production's graph and tree put refuse. For each $b \in B^-$, the domain predicate evaluated at $(v_b, c)$ must return $\nu_b$, and $\operatorname{put}_\ell(v_b, c)$ must return the first violation in $\nu_b$. For each $b \in A_c$, PutTwice then requires $\operatorname{put}_\ell(v_b, \rho(c')) = s'$ for $s' = \operatorname{put}_\ell(v_b, c)$ and $(v', c') = \operatorname{get}_\ell(s')$, with $\rho$ the coherent rekeying from the index of $v'$ to that of $v_b$. Congruence is last: coherently renumbered view and complement pairs have equal domain verdicts and equivalent puts. Shapes skip what they cannot express. GetPut and WeakPutGet together do not imply PutTwice; GetPut at the once-put source together with exact PutGet does.
+The law report runs five gates in order and returns the first violation. GetPut is first and requires $`\mathrm{put}_\ell(\mathrm{get}_\ell(s)) = s`$. PutGet follows, strict on every coordinate in every contraction mode: for every $b \in A_c$ on which put succeeds, the view of $`\mathrm{put}_\ell(v_b, c)`$ is equivalent to $`v_b`$ under [L-lenses-7](#P-lenses-7). The Totality gate requires every view in $`A_c`$ to put without error. This is a condition the checker tests on the finite basis, and it does not hold for every view in the domain: [L-lenses-3](#P-lenses-3), step 4, gives a view that the predicate accepts and production's graph and tree put refuse. For each $`b \in B^-`$, the domain predicate evaluated at $`(v_b, c)`$ must return $`\nu_b`$, and $`\mathrm{put}_\ell(v_b, c)`$ must return the first violation in $\nu_b$. For each $b \in A_c$, PutTwice then requires $`\mathrm{put}_\ell(v_b, \rho(c')) = s'`$ for $`s' = \mathrm{put}_\ell(v_b, c)`$ and $(v', c') = \mathrm{get}_\ell(s')$, with $\rho$ the coherent rekeying from the index of $v'$ to that of $v_b$. Congruence is last: coherently renumbered view and complement pairs have equal domain verdicts and equivalent puts. Shapes skip what they cannot express. GetPut and WeakPutGet together do not imply PutTwice; GetPut at the once-put source together with exact PutGet does.
 
 The gates are checks on one source. Beyond the finite basis, the following is claimed.
 
@@ -285,19 +303,19 @@ The gates are checks on one source. Beyond the finite basis, the following is cl
 
 ### Outside the domain
 
-A get that refuses makes the report a refusal before any gate runs. The domain predicate may exclude a positive proposal before PutGet, Totality and PutTwice; this exclusion is a domain classification, not a law failure. A refusal during GetPut, during re-get in PutGet, or during either operation in PutTwice is reported at that gate. If $\operatorname{put}_\ell(v_b, c)$ refuses for some $b \in A_c$, PutGet skips the case and Totality reports the refusal. A negative basis view whose complete ordered put-domain report differs from its negative certificate, or for which put itself does not return the negative certificate's first violation, fails Totality.
+A get that refuses makes the report a refusal before any gate runs. The domain predicate may exclude a positive proposal before PutGet, Totality and PutTwice; this exclusion is a domain classification, not a law failure. A refusal during GetPut, during re-get in PutGet, or during either operation in PutTwice is reported at that gate. If $\mathrm{put}_\ell(v_b, c)$ refuses for some $b \in A_c$, PutGet skips the case and Totality reports the refusal. A negative basis view whose complete ordered put-domain report differs from its negative certificate, or for which put itself does not return the negative certificate's first violation, fails Totality.
 
 ### Definitions used
 
-Single-Step Basis, law report and equivalence are defined at the head of this page and in [L-lenses-7](#P-lenses-7). A finite partial lens has two sources, two views and three complements, an injective total get and a partial put. **WeakPutGet** is the named, non-gating checker that puts the re-got view against the original complement: for every view $v$ and complement $c$ with $s' = \operatorname{put}_\ell(v, c)$ defined and $(v'', c'') = \operatorname{get}_\ell(s')$, it requires $\operatorname{put}_\ell(v'', c) = s'$. It is not a gate, because exact PutGet gives $v'' = v$ and so implies it.
+Single-Step Basis, law report and equivalence are defined at the head of this page and in [L-lenses-7](#P-lenses-7). A finite partial lens has two sources, two views and three complements, an injective total get and a partial put. **WeakPutGet** is the named, non-gating checker that puts the re-got view against the original complement: for every view $v$ and complement $c$ with $`s' = \mathrm{put}_\ell(v, c)`$ defined and $`(v'', c'') = \mathrm{get}_\ell(s')`$, it requires $\mathrm{put}_\ell(v'', c) = s'$. It is not a gate, because exact PutGet gives $v'' = v$ and so implies it.
 
 ### Proof
 
 1. The report runs the gates in the stated order and returns at the first failure (definition of the checker).
-2. The checker constructs $A_c$ by retaining exactly those positive cases whose views the domain predicate admits. PutGet skips $b \in A_c$ if $\operatorname{put}_\ell(v_b, c)$ refuses, and Totality reports that refusal. For a negative basis view, both the independent certificate and the observed report use the canonical stable sort and exact-repeat removal from the head of this page. Totality compares those complete reports, then checks the violation returned by put itself against the certificate's first violation (definition of PutGet and Totality). It thus requires equality in report length and order and equality of each violation, including its variant, shape-native element coordinate and variant-specific payload. The tree checker keeps native arc provenance here; conversion to a public graph-edge coordinate belongs to the representation square, not to this equality.
-3. PutTwice not implied: on the partial lens with $\operatorname{get}(s_0) = (a, x)$, $\operatorname{get}(s_1) = (a, y)$, $\operatorname{put}(a, x) = s_0$, $\operatorname{put}(a, y) = s_1$, $\operatorname{put}(a, z) = s_0$, $\operatorname{put}(b, y) = s_1$, $\operatorname{put}(b, z) = s_0$ and $\operatorname{put}(b, x)$ undefined, GetPut holds (the first two equations); WeakPutGet holds because every defined put returns a source whose view is $a$ and $\operatorname{put}(a, \cdot)$ returns the same source on each complement where it was defined; PutTwice fails at $(b, z)$: $s' = s_0$, $\operatorname{get}(s_0) = (a, x)$ and $\operatorname{put}(b, x)$ is undefined.
-4. For production's graph and tree put, PutGet holds on every view that put accepts, because put returns a source only after running get on it and comparing the view with the given one ([L-lenses-3](#P-lenses-3), step 2, and [L-lenses-5](lenses-child-fields.md#P-lenses-5), step 16). This is a property of production by construction, and it assumes that production's comparison decides the equivalence of [L-lenses-7](#P-lenses-7). The certificate of that law tests the assumption, and no proof covers it. The reference's graph put makes no such comparison, and [L-lenses-3](#P-lenses-3), step 4, gives a view on which PutGet fails for it. Table put makes none either, and this page gives no proof of PutGet for it; the tests below check it. The PutTwice implication is as follows: let $s' = \operatorname{put}(v, c)$ be defined with $\operatorname{get}(s') = (v', c')$. Exact PutGet gives $v' = v$; GetPut at $s'$ gives $\operatorname{put}(v', c') = s'$; substituting, $\operatorname{put}(v, c') = s'$, which is PutTwice.
-5. With synthesized carriers the rekeyed form follows in the same way: indexed PutGet gives equal key sets, so $\rho$ is a bijection on synthesized ids with $\operatorname{index}(v, \rho(c')) = \operatorname{index}(v)$, the states $(v, \rho(c'))$ and $(v', c')$ are coherently congruent, Congruence transports put across them, and GetPut at $s'$ identifies the result with $s'$. Congruence is a premise of this step and is not proved here; the tests below check it on finite sets of renamings.
+2. The checker constructs $A_c$ by retaining exactly those positive cases whose views the domain predicate admits. PutGet skips $b \in A_c$ if $\mathrm{put}_\ell(v_b, c)$ refuses, and Totality reports that refusal. For a negative basis view, both the independent certificate and the observed report use the canonical stable sort and exact-repeat removal from the head of this page. Totality compares those complete reports, then checks the violation returned by put itself against the certificate's first violation (definition of PutGet and Totality). It thus requires equality in report length and order and equality of each violation, including its variant, shape-native element coordinate and variant-specific payload. The tree checker keeps native arc provenance here; conversion to a public graph-edge coordinate belongs to the representation square, not to this equality.
+3. PutTwice not implied: on the partial lens with $\mathrm{get}(s_0) = (a, x)$, $\mathrm{get}(s_1) = (a, y)$, $\mathrm{put}(a, x) = s_0$, $\mathrm{put}(a, y) = s_1$, $\mathrm{put}(a, z) = s_0$, $\mathrm{put}(b, y) = s_1$, $\mathrm{put}(b, z) = s_0$ and $\mathrm{put}(b, x)$ undefined, GetPut holds (the first two equations); WeakPutGet holds because every defined put returns a source whose view is $a$ and $\mathrm{put}(a, \cdot)$ returns the same source on each complement where it was defined; PutTwice fails at $(b, z)$: $s' = s_0$, $\mathrm{get}(s_0) = (a, x)$ and $\mathrm{put}(b, x)$ is undefined.
+4. For production's graph and tree put, PutGet holds on every view that put accepts, because put returns a source only after running get on it and comparing the view with the given one ([L-lenses-3](#P-lenses-3), step 2, and [L-lenses-5](lenses-child-fields.md#P-lenses-5), step 16). This is a property of production by construction, and it assumes that production's comparison decides the equivalence of [L-lenses-7](#P-lenses-7). The certificate of that law tests the assumption, and no proof covers it. The reference's graph put makes no such comparison, and [L-lenses-3](#P-lenses-3), step 4, gives a view on which PutGet fails for it. Table put makes none either, and this page gives no proof of PutGet for it; the tests below check it. The PutTwice implication is as follows: let $s' = \mathrm{put}(v, c)$ be defined with $\mathrm{get}(s') = (v', c')$. Exact PutGet gives $v' = v$; GetPut at $s'$ gives $\mathrm{put}(v', c') = s'$; substituting, $\mathrm{put}(v, c') = s'$, which is PutTwice.
+5. With synthesized carriers the rekeyed form follows in the same way: indexed PutGet gives equal key sets, so $\rho$ is a bijection on synthesized ids with $\mathrm{index}(v, \rho(c')) = \mathrm{index}(v)$, the states $(v, \rho(c'))$ and $(v', c')$ are coherently congruent, Congruence transports put across them, and GetPut at $s'$ identifies the result with $s'$. Congruence is a premise of this step and is not proved here; the tests below check it on finite sets of renamings.
 6. For the cross-implementation check, familywise union removes a possible basis-selection confound. Each common candidate receives a production verdict and an independent reference verdict before either outcome is compared. Equality of the complete partitions establishes that both checkers run PutGet, Totality and PutTwice over the same admitted subset, while the shared candidate count establishes that neither checker omits a refused proposal unnoticed. The native reports remain a separate comparison, so replacing the native generator with the common basis cannot conceal a generator defect.
 7. GetPut under the hypotheses of the statement. For graphs it is steps 5 and 6 of [L-lenses-2](#P-lenses-2), and for trees it is step 16 of [L-lenses-5](lenses-child-fields.md#P-lenses-5). For tables, the baseline that put reconstructs from an unedited view is the source, and an unedited output is not read as an edit ([L-lenses-12](#P-lenses-12), step 3). The predicates and transforms thus receive their original inputs, and the source satisfies its key and required-cell declarations by hypothesis, so no clause of the put domain reports a violation and put returns the baseline.
 
@@ -309,9 +327,11 @@ Single-Step Basis, law report and equivalence are defined at the head of this pa
 - Differential test: `relabel_edge_laws_agree_with_the_reference` in `panproto-lens::reference_lenses`
 - Reference test: `a_refused_positive_candidate_is_out_of_the_domain` in `panproto-reference::enumerate_lenses`
 
-## The table complement records exactly what table get forgets {#P-lenses-11}
+<a id="P-lenses-11"></a>
 
-Used at [The table complement records exactly what table get forgets](../correctness/lenses.md#L-lenses-11).
+## The table complement records exactly what table get forgets
+
+Used at [The table complement records exactly what table get forgets](https://panproto.dev/book/correctness/lenses.html#L-lenses-11).
 
 ### Statement
 
@@ -339,9 +359,11 @@ Complement, identity envelope and the preimage rule are defined at the head of t
 - Differential test: `table_complement_law_certificate` in `panproto-lens::reference_lenses`
 - Differential test: `randomized_table_complement_law_differential` in `panproto-lens::reference_lenses`
 
-## Table get and put, with put writing through the last writer {#P-lenses-12}
+<a id="P-lenses-12"></a>
 
-Used at [Table get and put, with put writing through the last writer](../correctness/lenses.md#L-lenses-12).
+## Table get and put, with put writing through the last writer
+
+Used at [Table get and put, with put writing through the last writer](https://panproto.dev/book/correctness/lenses.html#L-lenses-12).
 
 ### Statement
 

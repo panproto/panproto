@@ -35,15 +35,15 @@ To *compose* `a` with `b`, written $a ; b$, combine the two actions at each elem
 
 For a tree with its graph encoding, applying the composed delta of a list of steps to the graph gives the encoding of the edited tree.
 
-Both hypotheses are needed. For three deltas, one bracketing can be defined and the other refused: with $p \ne q$, `Add(q);Del(q)` is none and composes with `Del(p)`, but `Del(q);Del(p)` is refused. A table is well formed when both rows of every foreign-key pair are in the tables that the key names, and production tables always are. Proofs: [inverses and tables](../proofs/edits.md#P-edits-2), [composition and trees](../proofs/edits.md#P-edits-3).
+Both hypotheses are needed. For three deltas, one bracketing can be defined and the other refused: with $p \ne q$, `Add(q);Del(q)` is none and composes with `Del(p)`, but `Del(q);Del(p)` is refused. A table is well formed when both rows of every foreign-key pair are in the tables that the key names, and production tables always are. Proofs: [inverses and tables](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-2), [composition and trees](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-3).
 
 <a id="L-edits-4"></a>
-Each delta and each tree edit has one [canonical byte encoding](../proofs/edits.md#P-edits-4), in which nested lists of steps are flattened, provided that every node a step inserts carries the id that the step states.
+Each delta and each tree edit has one [canonical byte encoding](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-4), in which nested lists of steps are flattened, provided that every node a step inserts carries the id that the step states.
 
 <a id="L-edits-7"></a>
 **Replacement is an action.** Deleting an element and then adding one under the same id composes to a replacement, even when the two payloads are equal. The result is never the identity.
 
-A replacement ends the old element and starts a new one. Edges that pointed to the old node must be deleted, and a merge treats the element as deleted and added. Dropping `Repl(p,p)` would lose that information. [Proof](../proofs/edits.md#P-edits-7).
+A replacement ends the old element and starts a new one. Edges that pointed to the old node must be deleted, and a merge treats the element as deleted and added. Dropping `Repl(p,p)` would lose that information. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-7).
 
 ## Applying and merging
 
@@ -58,14 +58,14 @@ Two deltas made from the same graph *conflict* at an element when one deletes so
 - If $a$ applies to $G$ and gives $G'$, then $a^{-1}$ applies to $G'$ and gives $G$.
 - Two graph deltas merge exactly when they are independent. Suppose also that both apply to $G$, and that at most one of them relabels an edge to or from a reserved kind, which includes renaming a member of a fan. Then applying them in either order and applying the merged delta give the same graph.
 
-Conflicts are found from the two deltas alone, so two deltas may be reported as conflicting though they would commute on this particular graph. A table edit is first written as a delta without reading the table, so a [`TableEdit`](https://docs.rs/panproto-inst/latest/panproto_inst/table_edit/enum.TableEdit.html) has the same guarantees. Proofs: [graphs](../proofs/edits.md#P-edits-1), [tables](../proofs/edits.md#P-edits-5).
+Conflicts are found from the two deltas alone, so two deltas may be reported as conflicting though they would commute on this particular graph. A table edit is first written as a delta without reading the table, so a [`TableEdit`](https://docs.rs/panproto-inst/latest/panproto_inst/table_edit/enum.TableEdit.html) has the same guarantees. Proofs: [graphs](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-1), [tables](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-5).
 
 ## Joining features
 
 <a id="L-edits-6"></a>
 **Joining.** `JoinFeatures` merges several tree nodes into one *primary* node. It gives the primary its new payload, deletes the other nodes, and moves their children to the end of the primary's children, in the order in which the nodes were listed. Fans that name a deleted node are deleted. The edit applies when the listed nodes exist and are distinct, and none of them is the primary, the root or an ancestor of the primary. Otherwise it is refused and the tree is unchanged.
 
-No listed node lies between the root and the primary, so moving the children cannot create a cycle. [Proof](../proofs/edits.md#P-edits-6).
+No listed node lies between the root and the primary, so moving the children cannot create a cycle. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-6).
 
 ## Translating an edit through a lens
 
@@ -77,11 +77,11 @@ A [lens](./lenses.md) has a *get*, which computes a view $v$ and a complement $c
 
 $$e' \cdot \operatorname{get}(s) = \operatorname{get}(e \cdot s), \qquad e' \cdot s = \operatorname{put}(e \cdot v,\, c).$$
 
-If the translation is refused, the lens keeps its source and complement. The law does not say that translation respects composition. Translating a list of steps at once and translating its steps one by one can give different deltas that reach the same state. The two are equal on a finite set of cases: one tree with a root and two leaves, the lists of at most two leaf insertions and deletions that the [proof page](../proofs/edits.md#P-restrict-and-contraction-11) enumerates, and two lenses, one that keeps both kinds of leaf and one that drops one kind.
+If the translation is refused, the lens keeps its source and complement. The law does not say that translation respects composition. Translating a list of steps at once and translating its steps one by one can give different deltas that reach the same state. The two are equal on a finite set of cases: one tree with a root and two leaves, the lists of at most two leaf insertions and deletions that the [proof page](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-restrict-and-contraction-11) enumerates, and two lenses, one that keeps both kinds of leaf and one that drops one kind.
 
 Production translates the edit, computes the whole-state get or put, compares the two results, and refuses when they differ. The cost of a translation thus grows with the size of the record.
 
-Composition fails when a node survives under a predicate. Let one step make the predicate false and a second step undo the first. Translated one by one, the steps delete the view's node and add it again, which is a replacement. Translated together, they are the identity. An edit can also touch more of the view than it names, since replacing a node replaces the [synthesized edges](./restrict-and-contraction.md) at that node. Proofs: [graph deltas](../proofs/edits.md#P-edits-8), [tree edits](../proofs/edits.md#P-restrict-and-contraction-11).
+Composition fails when a node survives under a predicate. Let one step make the predicate false and a second step undo the first. Translated one by one, the steps delete the view's node and add it again, which is a replacement. Translated together, they are the identity. An edit can also touch more of the view than it names, since replacing a node replaces the [synthesized edges](./restrict-and-contraction.md) at that node. Proofs: [graph deltas](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-edits-8), [tree edits](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/edits.md#P-restrict-and-contraction-11).
 
 ## How this is checked
 

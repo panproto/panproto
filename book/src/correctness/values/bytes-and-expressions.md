@@ -60,7 +60,7 @@ In the Latin-1 form, each byte is the character whose code point is that number.
 <a id="L-values-41"></a>
 **Latin-1 text and byte strings correspond one to one.** Every byte string has one Latin-1 text, and reading that text gives the byte string back. A text is accepted exactly when all of its characters have code points up to U+00FF. The bytes read from an accepted text, written as Latin-1, give the text back.
 
-The code points from 0 to 255 are the values of one byte, and the text is read character by character. Proofs: [bytes first](../../proofs/bytes-and-expressions.md#P-values-24), [text first](../../proofs/bytes-and-expressions.md#P-values-41).
+The code points from 0 to 255 are the values of one byte, and the text is read character by character. Proofs: [bytes first](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-24), [text first](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-41).
 
 Base64 writes three bytes as four characters. A byte string whose length is not a multiple of three leaves a last group of two or three characters, which is filled with `=` to four. This filling is the *padding*. The last character of such a group also has two or four bits that carry no data. The *canonical encoding* of a byte string has the padding and has zeros in those bits.
 
@@ -82,7 +82,7 @@ Base64 writes three bytes as four characters. A byte string whose length is not 
 3. The two other forms also read the encoding of $b$ without its padding as $b$.
 4. Let $u$ be a text without `=`, whose length in bytes does not leave the remainder 1 when divided by 4. In the forms `Base64` and `Base64Url`, the text $u$ and the text $u$ with its padding completed give the same bytes, or both are refused.
 
-Four characters carry 24 bits, which is three bytes, so complete groups can be decoded one at a time. A reader without required padding first completes the padding and then decodes, which gives items 3 and 4. It refuses a last group whose unused bits are not zero. The accepted text with its padding completed is thus always the canonical encoding, and this gives item 2 when the padding is required. A text whose length leaves the remainder 1 is refused by every form, because one character carries only six bits. Proofs: [item 1](../../proofs/bytes-and-expressions.md#P-values-42), [item 2](../../proofs/bytes-and-expressions.md#P-values-25), [item 3](../../proofs/bytes-and-expressions.md#P-values-26), [item 4](../../proofs/bytes-and-expressions.md#P-values-27).
+Four characters carry 24 bits, which is three bytes, so complete groups can be decoded one at a time. A reader without required padding first completes the padding and then decodes, which gives items 3 and 4. It refuses a last group whose unused bits are not zero. The accepted text with its padding completed is thus always the canonical encoding, and this gives item 2 when the padding is required. A text whose length leaves the remainder 1 is refused by every form, because one character carries only six bits. Proofs: [item 1](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-42), [item 2](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-25), [item 3](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-26), [item 4](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-27).
 
 For instance, `/x==` is refused, though a lenient decoder would read it as the byte `ff` as well: the last bits of `x` are not zero. The forms with the URL alphabet refuse `+` and `/`. Every refusal has the reason `InvalidEncoding`.
 
@@ -108,7 +108,7 @@ Three kinds of value are called *exact*: decimals, integers outside the 64-bit r
 
 An evaluation that does not terminate has no outcome. In that case item 1 says that neither environment gives one.
 
-The proof of item 1 uses induction on the tree of nested evaluations. A function is stored together with the environment in which it was written, and applying it extends that stored environment. Two environments that agree on the free variables of an expression still agree on the free variables of each part, after each binder has added its name. The other items are read from the definition of each operation. [Proof](../../proofs/bytes-and-expressions.md#P-values-14).
+The proof of item 1 uses induction on the tree of nested evaluations. A function is stored together with the environment in which it was written, and applying it extends that stored environment. Two environments that agree on the free variables of an expression still agree on the free variables of each part, after each binder has added its name. The other items are read from the definition of each operation. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/bytes-and-expressions.md#P-values-14).
 
 For instance, `let x = 1 in let f = \y -> x in let x = 2 in f 0` gives 1. The variable `x` in the function refers to the binding that surrounds the function.
 

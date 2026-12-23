@@ -1,15 +1,17 @@
 # Keys: proofs
 
-These are the proofs for [Keys and registration](../correctness/keys-and-registration.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Keys and registration](https://panproto.dev/book/correctness/keys-and-registration.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 A key declaration says how to read a tuple, which equality each part uses, and where equal tuples collide; a reference declaration names a key that can resolve such a tuple. The proofs on this page cover how a key is read and compared, which declarations are valid, and how declarations are encoded and classified. The proofs about registered theories are on [Theories: proofs](./theories.md).
 
 A key has an id, an ordered sequence of parts, a role, a scope, and either an empty equality vector or one equality declaration per part. An empty vector means representation equality at every part. A path part is a finite sequence of schema-edge labels. A position part names an ordered edge. Key roles are `Primary`, `Unique`, `Identifier`, `SortKey`, and `Index`; the first three are resolvable uniqueness roles, `SortKey` imposes order without uniqueness, and `Index` imposes neither. Scopes are document-wide, global, or relative to the nearest ancestor of a named vertex.
 
-## Key parts read the declared value or return NULL {#P-keys-and-registration-1}
+<a id="P-keys-and-registration-1"></a>
 
-Used at [Key parts read the declared value or return NULL](../correctness/keys-and-registration.md#L-keys-and-registration-1).
+## Key parts read the declared value or return NULL
+
+Used at [Key parts read the declared value or return NULL](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-1).
 
 ### Statement
 
@@ -39,9 +41,11 @@ An *own value* is `Presence::Present(v)` with $v$ unequal to the value variant `
 - Differential test: `randomized::key_values_and_scoped_buckets_match_on_generated_twin_graphs` in `panproto-inst::reference_keys`
 - Differential test: `randomized::position_key_values_and_buckets_match_on_generated_sibling_orders` in `panproto-inst::reference_keys`
 
-## Key buckets implement declared equality and scope {#P-keys-and-registration-2}
+<a id="P-keys-and-registration-2"></a>
 
-Used at [Key buckets implement declared equality and scope](../correctness/keys-and-registration.md#L-keys-and-registration-2).
+## Key buckets implement declared equality and scope
+
+Used at [Key buckets implement declared equality and scope](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-2).
 
 ### Statement
 
@@ -72,9 +76,11 @@ The *nearest ancestor* is found breadth-first by reversing ordinary edges one le
 - Differential test: `randomized::position_key_values_and_buckets_match_on_generated_sibling_orders` in `panproto-inst::reference_keys`
 - Differential test: `production_refuses_values_without_canonical_bytes_as_the_reference_does` in `panproto-inst::reference_keys`
 
-## Canonical schema bytes separate the finite declaration carrier {#P-keys-and-registration-3}
+<a id="P-keys-and-registration-3"></a>
 
-Used at [Canonical schema bytes separate the finite declaration carrier](../correctness/keys-and-registration.md#L-keys-and-registration-3).
+## Canonical schema bytes separate the finite declaration carrier
+
+Used at [Canonical schema bytes separate the finite declaration carrier](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-3).
 
 ### Statement
 
@@ -91,7 +97,7 @@ A *self-delimiting field* has either fixed width or a length prefix. A tagged su
 ### Proof
 
 1. Fixed order separates top-level fields, and a count separates every variable-length collection. Map and set order is canonical; within a collection, primitive encodings and distinct tags separate keys, variants, and payloads. A fixed-width field and a length-prefixed string are prefix-free, since a reader knows each one's extent before reading its content, and a tagged sum is prefix-free when each variant's payload is.
-2. An optional extension is the one place where the reader decides presence from the bytes rather than from a tag. Where an extension inside a reference is absent, the next bytes are a `u64` length (the target vertex's name after a variable or standoff source, the next reference's id after a reference), the target-set byte `0xff`, or the end of the bytes. A length is the length of an allocated Rust string, which is at most `isize::MAX` $< 2^{63}$, so it never equals the marker; the marker's first byte is `0x00`, never `0xff`; and the marker has eight bytes where the end of the bytes has none. The trailing target-set byte is followed by nothing when absent. Presence is thus decided by whether the next eight bytes are the marker, or for target sets whether any byte remains. This lookahead gives the extension layout a unique parse. The complete schema encodings need not be prefix-free: omitting a trailing target-set extension can leave a proper prefix of the encoding with that extension.
+2. An optional extension is the one place where the reader decides presence from the bytes rather than from a tag. Where an extension inside a reference is absent, the next bytes are a `u64` length (the target vertex's name after a variable or standoff source, the next reference's id after a reference), the target-set byte `0xff`, or the end of the bytes. A length is the length of an allocated Rust string, which is at most `isize::MAX` $\lt 2^{63}$, so it never equals the marker; the marker's first byte is `0x00`, never `0xff`; and the marker has eight bytes where the end of the bytes has none. The trailing target-set byte is followed by nothing when absent. Presence is thus decided by whether the next eight bytes are the marker, or for target sets whether any byte remains. This lookahead gives the extension layout a unique parse. The complete schema encodings need not be prefix-free: omitting a trailing target-set extension can leave a proper prefix of the encoding with that extension.
 3. Reading equal byte streams from the beginning thus gives equal counts and equal fields by induction over the layout. Applying this argument to every top-level field yields schema equality; determinism gives the converse.
 4. There are 1, 2, 15, and 130 structural graphs at vertex counts zero through three. At positive $n$, there are $D_n=30n(n+2)$ owner/key descriptors, hence $(D_n+1)^2$ labelled two-slot declaration contexts per graph.
 5. The injectivity on the whole carrier rests on steps 1 to 3. The test executes production and the reference on representatives only: all 148 graphs without keys; at each positive vertex count, on the first graph, every descriptor in both slots and every directed one-axis transition with the other slot empty; and one representative of each class of graph, transition, slot, and absent, same-owner or different-owner second key. The extension of the executed comparisons to every schema of the carrier is an argument and is not executed: graph fields precede declaration fields and the untouched slot is encoded unchanged, so equality of complete byte strings factors through equality of the graph component and the declaration components.
@@ -109,9 +115,11 @@ A *self-delimiting field* has either fixed width or a length prefix. A tagged su
 
 The extension decoding test inverts the declaration bytes with a decoder written from the grammar of proof step 2, over every combination of the three in-reference extensions and the target-set extension with neighbouring names whose length prefix begins with `0xff`, 194 declarations in all.
 
-## Change classification is the stated backward-compatibility decision {#P-keys-and-registration-4}
+<a id="P-keys-and-registration-4"></a>
 
-Used at [Change classification is the stated backward-compatibility decision](../correctness/keys-and-registration.md#L-keys-and-registration-4).
+## Change classification is the stated backward-compatibility decision
+
+Used at [Change classification is the stated backward-compatibility decision](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-4).
 
 ### Statement
 
@@ -144,9 +152,11 @@ The five roles make different uniqueness, identity, ordering, and resolution pro
 - Differential test: `randomized_stored_key_sequence_classification` in `panproto-check::reference_classify`
 - Production test: `isolated_primary_selection_metadata_is_classified_and_rendered` in `panproto-check::reference_classify`
 
-## Declared key equality is exactly its canonical kernel {#P-keys-and-registration-8}
+<a id="P-keys-and-registration-8"></a>
 
-Used at [Declared key equality is exactly its canonical kernel](../correctness/keys-and-registration.md#L-keys-and-registration-8).
+## Declared key equality is exactly its canonical kernel
+
+Used at [Declared key equality is exactly its canonical kernel](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-8).
 
 ### Statement
 
@@ -172,9 +182,11 @@ Finite numerics are normalized to a sign, a base-ten natural significand without
 - Differential test: `equality_carrier_executes_all_pairs_and_triples` in `panproto-inst::reference_keys`
 - Differential test: `randomized::key_kernels_and_typed_refusals_match_on_generated_pairs` in `panproto-inst::reference_keys`
 
-## Representation equality refines every computable declared equality {#P-keys-and-registration-9}
+<a id="P-keys-and-registration-9"></a>
 
-Used at [Representation equality refines every computable declared equality](../correctness/keys-and-registration.md#L-keys-and-registration-9).
+## Representation equality refines every computable declared equality
+
+Used at [Representation equality refines every computable declared equality](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-9).
 
 ### Statement
 
@@ -200,9 +212,11 @@ For propositions $P$ and $Q$, implication $P \Rightarrow Q$ is $\neg P \lor Q$. 
 - Production test: `named_collation_has_the_exact_typed_refusal_boundary` in `panproto-inst::reference_keys`
 - Differential test: `randomized::key_kernels_and_typed_refusals_match_on_generated_pairs` in `panproto-inst::reference_keys`
 
-## Equality declarations have an injective canonical byte layout {#P-keys-and-registration-10}
+<a id="P-keys-and-registration-10"></a>
 
-Used at [Equality declarations have an injective canonical byte layout](../correctness/keys-and-registration.md#L-keys-and-registration-10).
+## Equality declarations have an injective canonical byte layout
+
+Used at [Equality declarations have an injective canonical byte layout](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-10).
 
 ### Statement
 
@@ -227,9 +241,11 @@ The role tags are 0 for primary, 1 for unique, 2 for identifier, 3 for sort key,
 - Differential test: `extended_declaration_bytes_match_reference_on_every_sum_variant` in `panproto-schema::reference_keys`
 - Differential test: `randomized::equality_declaration_words_match_and_decode` in `panproto-schema::reference_keys`
 
-## Sort-key comparison is a total preorder on each declared family {#P-keys-and-registration-11}
+<a id="P-keys-and-registration-11"></a>
 
-Used at [Sort-key comparison is a total preorder on each declared family](../correctness/keys-and-registration.md#L-keys-and-registration-11).
+## Sort-key comparison is a total preorder on each declared family
+
+Used at [Sort-key comparison is a total preorder on each declared family](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-11).
 
 ### Statement
 
@@ -255,9 +271,11 @@ A total preorder is reflexive, transitive, and total; antisymmetry is not requir
 - Differential test: `sort_preorder_and_adjacent_descent_match_the_reference` in `panproto-inst::reference_keys`
 - Differential test: `randomized::sort_order_and_adjacent_descent_match_on_generated_words` in `panproto-inst::reference_keys`
 
-## A sort-key sequence is ordered exactly when no adjacent pair descends {#P-keys-and-registration-12}
+<a id="P-keys-and-registration-12"></a>
 
-Used at [A sort-key sequence is ordered exactly when no adjacent pair descends](../correctness/keys-and-registration.md#L-keys-and-registration-12).
+## A sort-key sequence is ordered exactly when no adjacent pair descends
+
+Used at [A sort-key sequence is ordered exactly when no adjacent pair descends](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-12).
 
 ### Statement
 
@@ -282,9 +300,11 @@ An *adjacent descent* is an index $i$ with `sort_order(x_i, x_{i+1}) = Greater`.
 - Differential test: `sort_preorder_and_adjacent_descent_match_the_reference` in `panproto-inst::reference_keys`
 - Differential test: `randomized::sort_order_and_adjacent_descent_match_on_generated_words` in `panproto-inst::reference_keys`
 
-## Target sets are nonempty, distinct, and signature-compatible {#P-keys-and-registration-13}
+<a id="P-keys-and-registration-13"></a>
 
-Used at [Target sets are nonempty, distinct, and signature-compatible](../correctness/keys-and-registration.md#L-keys-and-registration-13).
+## Target sets are nonempty, distinct, and signature-compatible
+
+Used at [Target sets are nonempty, distinct, and signature-compatible](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-13).
 
 ### Statement
 
@@ -311,9 +331,11 @@ The *signature* of a member key is its part count and effective equality vector.
 - Differential test: `target_set_members_need_a_well_formed_equality_and_a_resolving_role` in `panproto-schema::reference_keys`
 - Differential test: `randomized::target_set_admission_matches_on_generated_member_words` in `panproto-schema::reference_keys`
 
-## XML non-CDATA equality has one normalization kernel {#P-keys-and-registration-14}
+<a id="P-keys-and-registration-14"></a>
 
-Used at [XML non-CDATA equality has one normalization kernel](../correctness/keys-and-registration.md#L-keys-and-registration-14).
+## XML non-CDATA equality has one normalization kernel
+
+Used at [XML non-CDATA equality has one normalization kernel](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-14).
 
 ### Statement
 
@@ -339,9 +361,11 @@ The implementation splits on U+0020, removes empty pieces, and joins the remaini
 - Differential test: `xml_kernel_executes_the_exact_key_carrier` in `panproto-inst::reference_keys`
 - Differential test: `randomized::key_kernels_and_typed_refusals_match_on_generated_pairs` in `panproto-inst::reference_keys`
 
-## Valid declarations satisfy every rule and encode without collisions {#P-keys-and-registration-15}
+<a id="P-keys-and-registration-15"></a>
 
-Used at [Accepted declarations](../correctness/keys-and-registration.md#L-keys-and-registration-15).
+## Valid declarations satisfy every rule and encode without collisions
+
+Used at [Accepted declarations](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-15).
 
 ### Statement
 
@@ -374,9 +398,11 @@ The independent declaration errors are `EqualityArity`, `DuplicateKeyId`, `Targe
 - Differential test: `independent_named_key_binder_and_target_set_defects_preserve_multiplicity` in `panproto-schema::reference_keys`
 - Differential test: `canonical_declaration_bytes_preserve_raw_key_order_and_primary_selection` in `panproto-schema::reference_keys`
 
-## Index keys never resolve references, and null-match mode determines occurrences {#P-keys-and-registration-16}
+<a id="P-keys-and-registration-16"></a>
 
-Used at [Index keys never resolve references, and null-match mode determines occurrences](../correctness/keys-and-registration.md#L-keys-and-registration-16).
+## Index keys never resolve references, and null-match mode determines occurrences
+
+Used at [Index keys never resolve references, and null-match mode determines occurrences](https://panproto.dev/book/correctness/keys-and-registration.html#L-keys-and-registration-16).
 
 ### Statement
 

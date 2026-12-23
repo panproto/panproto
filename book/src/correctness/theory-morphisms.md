@@ -50,7 +50,7 @@ Let $S$ and $T$ be theories and let $F$ send each sort name of $S$ to a sort nam
 | For every equation $l = r$ of $S$, the image $F(l) = F(r)$ is shown to hold in $T$ by the test in the next section | `EquationNotPreserved`, `EquationPreservationUnknown` |
 | For every directed equation $l \to r$ of $S$, $T$ has the directed equation $F(l) \to F(r)$, up to the names of variables | `DirectedEquationNotPreserved` |
 
-Sorts are compared up to the names of parameters and inputs. Operations are visited in declaration order, so the second and third rows are one pass. The proof follows the function through its passes and shows that each returns an error exactly when its condition fails. [Proof](../proofs/theory-morphisms.md#P-theories-7).
+Sorts are compared up to the names of parameters and inputs. Operations are visited in declaration order, so the second and third rows are one pass. The proof follows the function through its passes and shows that each returns an error exactly when its condition fails. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theory-morphisms.md#P-theories-7).
 
 A directed equation must have a matching directed equation in $T$. It is not enough that the two sides are equal in $T$, since a rewrite rule also says which side to compute.
 
@@ -92,7 +92,7 @@ A *homomorphism* between two models of a theory is a function on each carrier th
    $$\mathrm{Hom}_T(N, \Pi_F M) \cong \mathrm{Hom}_S(\Delta_F N, M).$$
    It sends $k$ to $\varepsilon \circ \Delta_F(k)$, where the *counit* $\varepsilon : \Delta_F \Pi_F M \to M$ reads off the element chosen for $x$.
 
-These bijections determine both results up to isomorphism. For the first, a homomorphism out of $\Sigma_F M$ is fixed by its values on the copies of $M$'s elements, and any homomorphism from $M$ to $\Delta_F N$ gives such values, because the construction identifies only what holds in $N$ as well. For the second, a theory whose operations all have one input is a category, its models are functors to sets, and the elements of $\Pi_F M$ are those that the Yoneda lemma requires. [Proof](../proofs/theory-morphisms.md#P-theories-9).
+These bijections determine both results up to isomorphism. For the first, a homomorphism out of $\Sigma_F M$ is fixed by its values on the copies of $M$'s elements, and any homomorphism from $M$ to $\Delta_F N$ gives such values, because the construction identifies only what holds in $N$ as well. For the second, a theory whose operations all have one input is a category, its models are functors to sets, and the elements of $\Pi_F M$ are those that the Yoneda lemma requires. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/theory-morphisms.md#P-theories-9).
 
 Both functions check the two theories first and return `ModelConstructionUnsupported` for the excluded forms, except for directed equations (see the limits below). They return `ModelBudgetExhausted` when the result does not close within a budget, by default 10,000 elements and 1,000,000 assignments of values to the variables of one equation or the inputs of one operation. An infinite free extension is thus always refused. The same constructions on tables and graphs are described in [Moving data along a schema map](./kan-extensions.md).
 

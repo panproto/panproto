@@ -31,7 +31,7 @@ A page opens with a question and an example. The sections after it define the te
 
 "Limits" lists the inputs that the laws leave out and the known restrictions and defects of production.
 
-The proofs are in the last part of the book. [About the proofs](../proofs/index.md) gives their notation and assumptions and shows how to run the tests that each one names.
+The proofs are in the `panproto-reference` crate, beside the model they concern. [About the proofs](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/README.md) gives their notation and assumptions and shows how to run the tests that each one names.
 
 ## The pages
 

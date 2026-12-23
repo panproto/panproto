@@ -1,7 +1,7 @@
 # Representation: proofs
 
-These are the proofs for [Trees, tables and graphs](../correctness/representation.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Trees, tables and graphs](https://panproto.dev/book/correctness/representation.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 The representation boundary relates the tree, graph, and table carriers without identifying shapes that carry different information. Eight laws fix that boundary. [L-representation-1](#P-representation-1) gives the graph form of a tree; [L-representation-2](#P-representation-2) decides when a graph has a tree form; [L-representation-3](#P-representation-3) records their common image. [L-representation-4](#P-representation-4) gives canonical bytes and their partial inverses, and [L-representation-5](#P-representation-5) fixes the complement identity envelope. The final three laws cover the corresponding points for tables and reified hyper-edges.
 
@@ -9,9 +9,11 @@ A graph has nodes and edges indexed by `u32`. Fresh-id allocation reserves `u32:
 
 The exhaustive scopes of this page are small: the two labelled trees with two nodes and no fan, the eight labelled graphs with at most two nodes and one edge, and the two tables with at most one row and one column. Named cases add refusals, fans and schema-relative checks, and random tests cover trees of up to six nodes, graphs of up to five nodes and eleven edges, and tables of up to six rows. The proofs establish the general statements for the reference functions.
 
-## Every admissible tree has the specified graph form or one typed refusal {#P-representation-1}
+<a id="P-representation-1"></a>
 
-Used at [Every admissible tree has the specified graph form or one typed refusal](../correctness/representation.md#L-representation-1).
+## Every admissible tree has the specified graph form or one typed refusal
+
+Used at [Every admissible tree has the specified graph form or one typed refusal](https://panproto.dev/book/correctness/representation.html#L-representation-1).
 
 ### Statement
 
@@ -40,9 +42,11 @@ The reserved fan kinds are `hyper_parent` and `hyper_label`. The *node floor* is
 - Differential test: `tree_to_graph_matches_production_on_the_exact_carrier_and_refusals` in `panproto-inst::reference_representation`
 - Differential test: `randomized_tree_representation_differential` in `panproto-inst::reference_representation`
 
-## A graph has a tree form exactly under the stated decision procedure {#P-representation-2}
+<a id="P-representation-2"></a>
 
-Used at [A graph has a tree form exactly under the stated decision procedure](../correctness/representation.md#L-representation-2).
+## A graph has a tree form exactly under the stated decision procedure
+
+Used at [A graph has a tree form exactly under the stated decision procedure](https://panproto.dev/book/correctness/representation.html#L-representation-2).
 
 ### Statement
 
@@ -74,9 +78,11 @@ A tree is *rooted at its stored root* when the root is a node, no arc enters it,
 - Differential test: `graph_to_tree_decision_matches_production_on_the_exact_carrier` in `panproto-inst::reference_representation`
 - Differential test: `randomized_graph_representation_decisions` in `panproto-inst::reference_representation`
 
-## Reification is exactly the common tree-graph image round trip {#P-representation-3}
+<a id="P-representation-3"></a>
 
-Used at [Reification is exactly the common tree-graph image round trip](../correctness/representation.md#L-representation-3).
+## Reification is exactly the common tree-graph image round trip
+
+Used at [Reification is exactly the common tree-graph image round trip](https://panproto.dev/book/correctness/representation.html#L-representation-3).
 
 ### Statement
 
@@ -102,9 +108,11 @@ The schema-induced parent-name function returns a declared hyper-edge's `parent_
 - Differential test: `reification_round_trip_matches_production_on_the_exact_image` in `panproto-inst::reference_representation`
 - Differential test: `randomized_tree_representation_differential` in `panproto-inst::reference_representation`
 
-## Canonical bytes are injective and decode exactly on their image {#P-representation-4}
+<a id="P-representation-4"></a>
 
-Used at [Canonical bytes are injective and decode exactly on their image](../correctness/representation.md#L-representation-4).
+## Canonical bytes are injective and decode exactly on their image
+
+Used at [Canonical bytes are injective and decode exactly on their image](https://panproto.dev/book/correctness/representation.html#L-representation-4).
 
 ### Statement
 
@@ -135,9 +143,11 @@ Every variable-length sequence begins with its `u64` length. Strings, optional v
 - Differential test: `randomized_graph_representation_decisions` in `panproto-inst::reference_representation`
 - Differential test: `randomized_table_representation_differential` in `panproto-inst::reference_representation`
 
-## The identity envelope has one injective version-two layout {#P-representation-5}
+<a id="P-representation-5"></a>
 
-Used at [The identity envelope has one injective version-two layout](../correctness/representation.md#L-representation-5).
+## The identity envelope has one injective version-two layout
+
+Used at [The identity envelope has one injective version-two layout](https://panproto.dev/book/correctness/representation.html#L-representation-5).
 
 ### Statement
 
@@ -162,9 +172,11 @@ A digest is a 32-byte array. Little-endian `u16` writes the low byte before the 
 - Differential test: `identity_envelope_layout_matches_the_production_manifest_writer` in `panproto-inst::reference_representation`
 - Differential test: `randomized_identity_envelope_differential` in `panproto-inst::reference_representation`
 
-## Every well-formed table has the specified graph form or one typed refusal {#P-representation-6}
+<a id="P-representation-6"></a>
 
-Used at [Every well-formed table has the specified graph form or one typed refusal](../correctness/representation.md#L-representation-6).
+## Every well-formed table has the specified graph form or one typed refusal
+
+Used at [Every well-formed table has the specified graph form or one typed refusal](https://panproto.dev/book/correctness/representation.html#L-representation-6).
 
 ### Statement
 
@@ -190,9 +202,11 @@ A table is *coherent* when every pair's source row belongs to its label's source
 - Differential test: `table_to_graph_matches_production_on_the_exact_carrier_and_refusals` in `panproto-inst::reference_representation`
 - Differential test: `randomized_table_representation_differential` in `panproto-inst::reference_representation`
 
-## A graph has a table form exactly when it is table-shaped {#P-representation-7}
+<a id="P-representation-7"></a>
 
-Used at [A graph has a table form exactly when it is table-shaped](../correctness/representation.md#L-representation-7).
+## A graph has a table form exactly when it is table-shaped
+
+Used at [A graph has a table form exactly when it is table-shaped](https://panproto.dev/book/correctness/representation.html#L-representation-7).
 
 ### Statement
 
@@ -219,9 +233,11 @@ A well-formed graph has node-map keys equal to the stored node ids and has both 
 - Differential test: `graph_to_table_decision_matches_production_on_the_exact_carrier` in `panproto-inst::reference_representation`
 - Differential test: `randomized_graph_representation_decisions` in `panproto-inst::reference_representation`
 
-## Fan-domain violations are complete and deterministically ordered {#P-representation-8}
+<a id="P-representation-8"></a>
 
-Used at [Fan-domain violations are complete and deterministically ordered](../correctness/representation.md#L-representation-8).
+## Fan-domain violations are complete and deterministically ordered
+
+Used at [Fan-domain violations are complete and deterministically ordered](https://panproto.dev/book/correctness/representation.html#L-representation-8).
 
 ### Statement
 

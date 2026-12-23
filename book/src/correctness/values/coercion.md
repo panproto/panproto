@@ -53,7 +53,7 @@ The four numeric kinds accept the classes number and string, so the JSON string 
 
 Under `Any` the class decides. A numeral without a point or an exponent becomes `Int`, or `BigInt` outside the 64-bit range. Another numeral becomes `Float` if the shortest text of the nearest 64-bit float denotes the same number, and `Decimal` if not. Thus `0.10` becomes `Float(0.1)`, and `1e400`, which no 64-bit float can hold, becomes a decimal. A string becomes `Str`, a date or time `Temporal`, a boolean `Bool`, and bytes are read as base64.
 
-The law holds because `coerce` tests first for a null, then for a tag, then for a dialect, and then branches on the kind, and each branch reads only the parameters in its row. [Proof](../../proofs/coercion.md#P-values-2).
+The law holds because `coerce` tests first for a null, then for a tag, then for a dialect, and then branches on the kind, and each branch reads only the parameters in its row. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/coercion.md#P-values-2).
 
 ## What each kind keeps
 
@@ -73,7 +73,7 @@ The law holds because `coerce` tests first for a null, then for a tag, then for 
 | `Bytes`, in base64 with optional padding | the bytes | whether padding was written |
 | `Any` | as for the kind that the lexeme's class or tag selects | the same |
 
-For the kinds that keep the whole text, the reason is that each reader records every character that can vary. A temporal, for instance, records its separator, the letter case of `Z` and the form of its offset, and printing it returns the text. For base64 the length of the byte string determines the length of the text, and panproto refuses text whose unused final bits are not zero, so two texts with the same padding cannot decode to the same bytes. [Proof](../../proofs/coercion.md#P-values-4).
+For the kinds that keep the whole text, the reason is that each reader records every character that can vary. A temporal, for instance, records its separator, the letter case of `Z` and the form of its offset, and printing it returns the text. For base64 the length of the byte string determines the length of the text, and panproto refuses text whose unused final bits are not zero, so two texts with the same padding cannot decode to the same bytes. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/coercion.md#P-values-4).
 
 ## Numerals read as floats
 
@@ -82,12 +82,12 @@ A float specification has one of two readings. The *exact* reading is the defaul
 <a id="L-values-34"></a>
 **The exact reading accepts a numeral only if the float stands for it.** For the widths 16, 32 and 64, a numeral $t$ gives $L(t)$ if $L(t)$ equals $t$, or if the shortest text of $L(t)$ denotes the same number as $t$. If $t$ lies beyond the largest finite float, so that it rounds to an infinity, it is refused with `Overflow`. Every other numeral is refused with `PrecisionExceeded`, which reports 5, 9 or 17 digits according to the width.
 
-Thus `0.1` is accepted at 64 bits though no binary float equals one tenth, and `16777216` is accepted at 32 bits because the float equals it. The numeral `9007199254740993`, which is $2^{53} + 1$, is refused at 64 bits. When two decimals are both shortest and equally near the float, only the one with an even last digit is its shortest text: `1125899906842624.2` is accepted and `1125899906842624.3` is refused, though both round to the same float. [Proof](../../proofs/numerals.md#P-values-34).
+Thus `0.1` is accepted at 64 bits though no binary float equals one tenth, and `16777216` is accepted at 32 bits because the float equals it. The numeral `9007199254740993`, which is $2^{53} + 1$, is refused at 64 bits. When two decimals are both shortest and equally near the float, only the one with an even last digit is its shortest text: `1125899906842624.2` is accepted and `1125899906842624.3` is refused, though both round to the same float. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/numerals.md#P-values-34).
 
 <a id="L-values-31"></a>
 **The nearest reading accepts every numeral.** For the widths 16, 32 and 64, and a lexeme of class number or string without a dialect, a numeral $t$ gives $L(t)$ with the sign of $t$, and a numeral that rounds beyond the largest finite float gives the infinity of its sign. Text that is neither a numeral nor a spelling of a NaN or infinity is refused with `NotANumber`.
 
-This reading loses information: `16777217` at 32 bits gives the same value as `16777216`. A parser that uses it must keep the source text itself. [Proof](../../proofs/numerals.md#P-values-31).
+This reading loses information: `16777217` at 32 bits gives the same value as `16777216`. A parser that uses it must keep the source text itself. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/numerals.md#P-values-31).
 
 ## Converting a value to another kind
 
@@ -114,7 +114,7 @@ This reading loses information: `16777217` at 32 bits gives the same value as `1
 
 The last row means that `coerce_value` does not check the type of a value that has no scalar text. Validation does that. Note also that `Int(5)` is not accepted into a string field, whereas `Str("5")` is accepted into an integer field.
 
-For an exact number the function writes the number out in full, with an exponent, and reads it back in the target kind. The proof shows that this text denotes the same number and that each target compares it with its range, precision and scale without rounding. For a finite float the shortest text need not equal the float, so the law makes no claim that `Float(0.1)` and the decimal 0.1 are the same number. [Proof](../../proofs/coercion.md#P-values-3).
+For an exact number the function writes the number out in full, with an exponent, and reads it back in the target kind. The proof shows that this text denotes the same number and that each target compares it with its range, precision and scale without rounding. For a finite float the shortest text need not equal the float, so the law makes no claim that `Float(0.1)` and the decimal 0.1 are the same number. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/coercion.md#P-values-3).
 
 ## Converting twice
 
@@ -124,7 +124,7 @@ For an exact number the function writes the number out in full, with an exponent
 
 For a kind other than `Any` and the floats, the values that conversion leaves unchanged are exactly those that `coerce` can return for the specification without its dialect, together with the values that have no scalar text, such as lists. Under `Any` every value is left unchanged. Under a float kind the unchanged values are the finite floats that the width holds, the infinities, the NaNs whose payload fits, null, and the values without scalar text.
 
-As an instance, the string `0.1` becomes the 32-bit float nearest to 0.1, and a second conversion finds a float that 32 bits hold. The general reason is that $w$ is already in the form that the kind produces, and its text is read back as $w$. A dialect does not interfere, since `coerce_value` applies it only to strings and tokens, which are source text. If it also applied to numbers, the decimal `1e3` would be refused by the YAML 1.1 dialect, which requires a point in a number with an exponent. [Proof of the first statement](../../proofs/coercion.md#P-values-5) and [of the characterization](../../proofs/coercion.md#P-values-6).
+As an instance, the string `0.1` becomes the 32-bit float nearest to 0.1, and a second conversion finds a float that 32 bits hold. The general reason is that $w$ is already in the form that the kind produces, and its text is read back as $w$. A dialect does not interfere, since `coerce_value` applies it only to strings and tokens, which are source text. If it also applied to numbers, the decimal `1e3` would be refused by the YAML 1.1 dialect, which requires a point in a number with an exponent. [Proof of the first statement](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/coercion.md#P-values-5) and [of the characterization](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/coercion.md#P-values-6).
 
 ## Type tags
 
@@ -151,7 +151,7 @@ Some formats write the type of a scalar beside it. YAML has tags such as `!!int`
 | `timestamp`, `datetime`, `date-time` | `DateTime` |
 | `date`, `time` | `Date`, `Time` |
 
-The law follows by cases on whether there is a tag, a table and an entry. [Proof](../../proofs/numerals.md#P-values-22).
+The law follows by cases on whether there is a tag, a table and an entry. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/numerals.md#P-values-22).
 
 ## Numeral dialects
 
@@ -171,7 +171,7 @@ The text `017` is 15 in YAML 1.1, 17 in YAML 1.2, and no number at all in JSON. 
 | `Yaml12` | as `Java`; unsigned `0x` and `0o` integers | `.inf` with an optional sign, `.nan`, `-.nan`, and two capitalized forms of each | `1_000`, `0b101` |
 | `Yaml11` | a leading `+`, `.5`, `5.`; `_` after the first digit; `0x` and `0b` integers; octal with a leading `0`; base 60, such as `190:20:30` | as `Yaml12` | `0o17`, and `1e3`, since a float needs a point and a signed exponent |
 
-`Yaml11` also refuses the JSON numeral `1.0e3`, and accepts `1.0e+3`. `Xsd` accepts the spelling `-NaN`, which the XML Schema grammar does not contain. The proof page gives each grammar in full with its source, and shows for each rewriting that it preserves the number. [Proof](../../proofs/numerals.md#P-values-23).
+`Yaml11` also refuses the JSON numeral `1.0e3`, and accepts `1.0e+3`. `Xsd` accepts the spelling `-NaN`, which the XML Schema grammar does not contain. The proof page gives each grammar in full with its source, and shows for each rewriting that it preserves the number. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/numerals.md#P-values-23).
 
 ## How this is checked
 
@@ -192,4 +192,4 @@ The columns are those of [What a value keeps](../values.md#how-this-is-checked).
 - An integer width of 0 is read as 1, and a float width other than 16, 32 or 64 is read as 64. The laws do not cover these specifications.
 - `coerce_value` accepts a specification with the nearest reading, but no law describes it. It converts numbers exactly, as under the exact reading, and reads strings with the nearest reading.
 - `coerce` does not check a maximum length, a vocabulary of tokens, or whether null is allowed. [Validation](../validation.md) checks these.
-- The proofs assume that a number's digits fit in memory and that their count fits in a machine word. [About the proofs](../../proofs/index.md) lists these assumptions.
+- The proofs assume that a number's digits fit in memory and that their count fits in a machine word. [About the proofs](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/README.md) lists these assumptions.

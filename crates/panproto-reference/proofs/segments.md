@@ -1,17 +1,19 @@
 # Segments: proofs
 
-These are the proofs for [Segments](../correctness/segments.md). They concern the
-functions in `panproto-reference`. [About the proofs](./index.md) gives the notation.
+These are the proofs for [Segments](https://panproto.dev/book/correctness/segments.html). They concern the
+functions in `panproto-reference`. [About the proofs](./README.md) gives the notation.
 
 A large instance may need to be stored in pieces without changing the instance it denotes. Segment correctness fixes the conditions under which this is possible: identifiers remain global, each node has one owner, boundary records describe every crossing edge, and assembling the pieces recovers the original value. These conditions form the *segment agreement*.
 
-Let $I$ be a finite tree, table, or graph instance, and let $P$ be a partition for the same shape. We write $P(n)$ for the segment that owns node or row identifier $n$, $\operatorname{split}_P(I)$ for partitioning, and $\operatorname{glue}_P$ for checked assembly. An edge is owned by the owner of its source endpoint. The finite differential carrier contains 25 labelled graphs and all 290 assignments of their nodes to two or three labelled segments, together with two fan-bearing trees and all 40 assignments of their tree and fan nodes to two segments; one crossing-boundary witness for each instance shape, and one for each fan-bearing tree, checks the shape-specific representation.
+Let $I$ be a finite tree, table, or graph instance, and let $P$ be a partition for the same shape. We write $P(n)$ for the segment that owns node or row identifier $n$, $\mathrm{split}_P(I)$ for partitioning, and $\mathrm{glue}_P$ for checked assembly. An edge is owned by the owner of its source endpoint. The finite differential carrier contains 25 labelled graphs and all 290 assignments of their nodes to two or three labelled segments, together with two fan-bearing trees and all 40 assignments of their tree and fan nodes to two segments; one crossing-boundary witness for each instance shape, and one for each fan-bearing tree, checks the shape-specific representation.
 
 First, the page establishes ownership, boundary, and assembly laws. Second, it fixes canonical artifacts, the storage vocabulary, and typed refusals. Third, it states the validation and allocation boundaries that the segment core must preserve.
 
-## Every id in a declared range has exactly one owner {#P-segments-1}
+<a id="P-segments-1"></a>
 
-Used at [Ownership](../correctness/segments.md#L-segments-1).
+## Every id in a declared range has exactly one owner
+
+Used at [Ownership](https://panproto.dev/book/correctness/segments.html#L-segments-1).
 
 ### Statement
 
@@ -34,9 +36,11 @@ Partition validation sorts all ranges by their lower endpoint and rejects the fi
 - Differential test: `bounded_graph_partition_glue_and_segment_bytes_agree_exhaustively` in `panproto-inst::reference_segments`
 - Differential test: `randomized::boundary_cut_matches_the_reference_on_generated_shape_choices` in `panproto-inst::reference_segments`
 
-## A boundary is the exact cut of the owned edge relation {#P-segments-2}
+<a id="P-segments-2"></a>
 
-Used at [A boundary is the exact cut of the owned edge relation](../correctness/segments.md#L-segments-2).
+## A boundary is the exact cut of the owned edge relation
+
+Used at [A boundary is the exact cut of the owned edge relation](https://panproto.dev/book/correctness/segments.html#L-segments-2).
 
 ### Statement
 
@@ -59,15 +63,17 @@ Partitioning visits each edge once. A crossing edge inserts its target into the 
 - Differential test: `graph_table_and_tree_artifacts_match_the_reference_exactly` in `panproto-inst::reference_segments`
 - Differential test: `randomized::boundary_cut_matches_the_reference_on_generated_shape_choices` in `panproto-inst::reference_segments`
 
-## Partitioning and assembly are inverse on valid inputs {#P-segments-3}
+<a id="P-segments-3"></a>
 
-Used at [Partitioning and assembly are inverse on valid inputs](../correctness/segments.md#L-segments-3).
+## Partitioning and assembly are inverse on valid inputs
+
+Used at [Partitioning and assembly are inverse on valid inputs](https://panproto.dev/book/correctness/segments.html#L-segments-3).
 
 ### Statement
 
 For every valid $I$ and $P$ of the same shape,
 
-$$\operatorname{glue}_P(\operatorname{split}_P(I)) = I.$$
+$$\mathrm{glue}_P(\mathrm{split}_P(I)) = I.$$
 
 Equality is exact for graph and table instances. For trees it also includes the root, arc order, fan order, embedding identifiers, and the two monotone embedding counters.
 
@@ -92,9 +98,11 @@ Fan order needs its own argument, because a segment lists its fans by fan node i
 - Differential test: `bounded_graph_and_fan_tree_partitions_glue_and_agree_exhaustively` in `panproto-inst::reference_segments`
 - Differential test: `randomized::boundary_cut_matches_the_reference_on_generated_shape_choices` in `panproto-inst::reference_segments`
 
-## Canonical segment artifacts bind all semantic inputs {#P-segments-4}
+<a id="P-segments-4"></a>
 
-Used at [Canonical segment artifacts bind all semantic inputs](../correctness/segments.md#L-segments-4).
+## Canonical segment artifacts bind all semantic inputs
+
+Used at [Canonical segment artifacts bind all semantic inputs](https://panproto.dev/book/correctness/segments.html#L-segments-4).
 
 ### Statement
 
@@ -123,9 +131,11 @@ Every byte writer traverses fields in declaration order and ordered collections 
 - Differential test: `randomized::boundary_cut_matches_the_reference_on_generated_shape_choices` in `panproto-inst::reference_segments`
 - Differential test: `randomized::manifest_refusals_match_on_generated_structural_mutations` in `panproto-inst::reference_segments`
 
-## The storage vocabulary has one stable typed layout {#P-segments-5}
+<a id="P-segments-5"></a>
 
-Used at [The storage vocabulary has one stable typed layout](../correctness/segments.md#L-segments-5).
+## The storage vocabulary has one stable typed layout
+
+Used at [The storage vocabulary has one stable typed layout](https://panproto.dev/book/correctness/segments.html#L-segments-5).
 
 ### Statement
 
@@ -149,9 +159,11 @@ The Rust declarations determine the serde tags. `TaskKey` carries an optional se
 - Differential test: `bounded_task_input_digest_and_journal_reuse_match_the_reference` in `panproto-inst::reference_segments`
 - Differential test: `randomized::task_digest_and_reuse_match_the_reference_on_generated_carrier_choices` in `panproto-inst::reference_segments`
 
-## Segment refusals preserve variant and witness data {#P-segments-6}
+<a id="P-segments-6"></a>
 
-Used at [Segment refusals preserve variant and witness data](../correctness/segments.md#L-segments-6).
+## Segment refusals preserve variant and witness data
+
+Used at [Segment refusals preserve variant and witness data](https://panproto.dev/book/correctness/segments.html#L-segments-6).
 
 ### Statement
 
@@ -175,9 +187,11 @@ Partition and segment checks traverse ordered carriers, accumulate local violati
 - Differential test: `malformed_manifests_preserve_the_complete_structural_refusal_order` in `panproto-inst::reference_segments`
 - Differential test: `randomized::typed_refusals_match_the_reference_on_generated_carrier_choices` in `panproto-inst::reference_segments`
 
-## Local validation retains node identity {#P-segments-7}
+<a id="P-segments-7"></a>
 
-Used at [Local validation retains node identity](../correctness/segments.md#L-segments-7).
+## Local validation retains node identity
+
+Used at [Local validation retains node identity](https://panproto.dev/book/correctness/segments.html#L-segments-7).
 
 ### Statement
 
@@ -200,9 +214,11 @@ The contract check compares every ordered node-map key with `Node.id` before loc
 - Differential test: `partition_and_decoder_refusals_preserve_typed_error_precedence` in `panproto-inst::reference_segments`
 - Differential test: `randomized::node_identity_refusals_match_the_reference_on_generated_identifiers` in `panproto-inst::reference_segments`
 
-## Validation-view capacity is checked before construction {#P-segments-8}
+<a id="P-segments-8"></a>
 
-Used at [Validation-view capacity is checked before construction](../correctness/segments.md#L-segments-8).
+## Validation-view capacity is checked before construction
+
+Used at [Validation-view capacity is checked before construction](https://panproto.dev/book/correctness/segments.html#L-segments-8).
 
 ### Statement
 
@@ -228,17 +244,19 @@ There are exactly $C$ distinct `u32` edge identifiers. Assigning one identifier 
 - Differential test: `segment::tests::validation::validation_view_capacity_preserves_contract_error_precedence` in `panproto-inst`
 - Production test: `segment::tests::validation::validation_view_capacity_reaches_only_valid_contracts` in `panproto-inst`
 
-## A function of the whole instance gives the same result on the glued segments {#P-segments-9}
+<a id="P-segments-9"></a>
 
-Used at [Joining restores the instance](../correctness/segments.md#L-segments-9).
+## A function of the whole instance gives the same result on the glued segments
+
+Used at [Joining restores the instance](https://panproto.dev/book/correctness/segments.html#L-segments-9).
 
 ### Statement
 
 For every valid segment family $S$ under $P$ that seals, and every deterministic whole-instance observation $f$,
 
-$$\operatorname{segmented}(S,P,f) = f(\operatorname{glue}_P(S)).$$
+$$\mathrm{segmented}(S,P,f) = f(\mathrm{glue}_P(S)).$$
 
-A family *seals* when every declared edge allocation range of $P$ starts above the greatest edge identifier the family owns. The equation is a corollary of [L-segments-3](#P-segments-3), because `segmented` glues the family before it applies $f$. For $S=\operatorname{split}_P(I)$ under the hypotheses of [L-segments-3](#P-segments-3), it gives $f(\operatorname{glue}_P(S)) = f(I)$, and this last equation does not need the family to seal. The law says nothing about an execution that never glues the segments.
+A family *seals* when every declared edge allocation range of $P$ starts above the greatest edge identifier the family owns. The equation is a corollary of [L-segments-3](#P-segments-3), because `segmented` glues the family before it applies $f$. For $S=\mathrm{split}_P(I)$ under the hypotheses of [L-segments-3](#P-segments-3), it gives $f(\mathrm{glue}_P(S)) = f(I)$, and this last equation does not need the family to seal. The law says nothing about an execution that never glues the segments.
 
 ### Outside the domain
 
@@ -257,9 +275,11 @@ The reference run validates every segment, assembles the family by checked glue,
 - Differential test: `segmented_observation_is_the_glued_observation_or_the_seal_floor_refusal` in `panproto-inst::reference_segments`
 - Differential test: `randomized::segmented_observation_matches_on_generated_allocated_partitions` in `panproto-inst::reference_segments`
 
-## Allocation is append-only within each declared range {#P-segments-10}
+<a id="P-segments-10"></a>
 
-Used at [Allocation is append-only within each declared range](../correctness/segments.md#L-segments-10).
+## Allocation is append-only within each declared range
+
+Used at [Allocation is append-only within each declared range](https://panproto.dev/book/correctness/segments.html#L-segments-10).
 
 ### Statement
 

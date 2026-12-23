@@ -21,7 +21,7 @@ A partition is valid when its ranges do not overlap, its segments are numbered f
 <a id="L-segments-1"></a>
 **Ownership.** In a valid partition, every node id in a declared range has exactly one owner, and an id outside all the ranges has none. An edge belongs to the owner of its source. For tables, the same holds with rows for nodes and foreign-key pairs for edges.
 
-Splitting an instance that contains a node without an owner is refused with `Unowned`. [Proof](../proofs/segments.md#P-segments-1).
+Splitting an instance that contains a node without an owner is refused with `Unowned`. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-1).
 
 <a id="L-segments-2"></a>
 **The boundary is the cut.** Write $P(n)$ for the owner of node $n$. In segments produced by a split, the edges with an incoming stub are
@@ -30,7 +30,7 @@ $$\{\, x \to y \;:\; P(x) \ne P(y) \,\},$$
 
 each held in the segment $P(y)$. The ghosts of segment $i$ are the targets of its own crossing edges.
 
-A segment can thus be read on its own: it says where each of its edges leads, and which edges arrive from elsewhere. [Proof](../proofs/segments.md#P-segments-2).
+A segment can thus be read on its own: it says where each of its edges leads, and which edges arrive from elsewhere. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-2).
 
 ## Splitting, then joining
 
@@ -42,7 +42,7 @@ $$\operatorname{join}_P(\operatorname{split}_P(I)) = I.$$
 
 It follows that any function of the whole instance gives the same result on the joined segments as on $I$.
 
-The equality is exact. For a tree it covers the root, the order of children and of fans (nodes that stand for hyper-edges), and the ids that the encoding uses. The encoding that panproto builds for a tree has ascending ids, and tree edits keep them so. A tree with an encoding that does not agree is refused with `NotEmbedded`. Joining refuses duplicate elements and boundaries that do not match. The second sentence is only a corollary. It says nothing about a program that computes on the segments separately and never joins them. Proofs: [joining](../proofs/segments.md#P-segments-3), [functions of the whole](../proofs/segments.md#P-segments-9).
+The equality is exact. For a tree it covers the root, the order of children and of fans (nodes that stand for hyper-edges), and the ids that the encoding uses. The encoding that panproto builds for a tree has ascending ids, and tree edits keep them so. A tree with an encoding that does not agree is refused with `NotEmbedded`. Joining refuses duplicate elements and boundaries that do not match. The second sentence is only a corollary. It says nothing about a program that computes on the segments separately and never joins them. Proofs: [joining](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-3), [functions of the whole](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-9).
 
 ## A sealed manifest
 
@@ -58,14 +58,14 @@ A [`SegmentManifest`](https://docs.rs/panproto-inst/latest/panproto_inst/segment
 <a id="L-segments-4"></a>
 **Sealed manifests.** Let the digest of the original manifest be known from a trusted source, and assume that no two different inputs have the same digest. Then a manifest that verifies against this digest is the original one, and a segment that verifies against that manifest has the original content.
 
-A change to the schema digest in the header is detected even when every record is unchanged. The trusted digest must come from outside: hashing the manifest under test proves nothing about its origin. Verifying one segment does not require the others. [Proof](../proofs/segments.md#P-segments-4).
+A change to the schema digest in the header is detected even when every record is unchanged. The trusted digest must come from outside: hashing the manifest under test proves nothing about its origin. Verifying one segment does not require the others. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-4).
 
 ## New ids
 
 <a id="L-segments-10"></a>
 **Allocation.** Let a segment have the range $R$ for new ids. The next id is one more than the largest id of $R$ that the source holds or that is already in use, or the lower end of $R$ if there is none. If that id is outside $R$ or equal to `u32::MAX`, allocation fails.
 
-An operation thus never reuses an id of its source, even when the element that had it is dropped. Two segments with disjoint ranges can allocate without consulting each other. [Proof](../proofs/segments.md#P-segments-10).
+An operation thus never reuses an id of its source, even when the element that had it is dropped. Two segments with disjoint ranges can allocate without consulting each other. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-10).
 
 ## How this is checked
 
@@ -87,7 +87,7 @@ The proofs are about the reference model, [`panproto-reference`](https://github.
 
 | Topic | Guarantee | Proof |
 |---|---|---|
-| <a id="L-segments-5"></a>Task records | The names of phases and artifacts in stored files are fixed. A stored result is reusable exactly when its task, input digest and output digest all match. Nothing is claimed about a particular storage backend. | [5](../proofs/segments.md#P-segments-5) |
-| <a id="L-segments-6"></a>Errors | The same invalid input always gives the same typed error with the same details. A segment that breaks its contract is reported with every violation. | [6](../proofs/segments.md#P-segments-6) |
-| <a id="L-segments-7"></a>Node ids | Validating a graph or tree segment refuses a node stored under an id other than its own. | [7](../proofs/segments.md#P-segments-7) |
-| <a id="L-segments-8"></a>Size | A graph or tree segment can be validated on its own only if its edges and incoming stubs number at most $2^{32}$. A larger one is refused before validation starts. | [8](../proofs/segments.md#P-segments-8) |
+| <a id="L-segments-5"></a>Task records | The names of phases and artifacts in stored files are fixed. A stored result is reusable exactly when its task, input digest and output digest all match. Nothing is claimed about a particular storage backend. | [5](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-5) |
+| <a id="L-segments-6"></a>Errors | The same invalid input always gives the same typed error with the same details. A segment that breaks its contract is reported with every violation. | [6](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-6) |
+| <a id="L-segments-7"></a>Node ids | Validating a graph or tree segment refuses a node stored under an id other than its own. | [7](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-7) |
+| <a id="L-segments-8"></a>Size | A graph or tree segment can be validated on its own only if its edges and incoming stubs number at most $2^{32}$. A larger one is refused before validation starts. | [8](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/segments.md#P-segments-8) |

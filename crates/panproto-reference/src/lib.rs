@@ -9,6 +9,10 @@
 //! runs [`harness::agree`] over an exhaustive scope from [`enumerate`].
 //! The crate is test-only and never published.
 //!
+//! The proofs of the laws are in `crates/panproto-reference/proofs/`, one page
+//! per chapter of the book's correctness part, and `tests/manifest_paths.rs`
+//! checks their test lists against the correctness manifest.
+//!
 //! The inventory assigns each definition to a page family of the book's
 //! correctness part (`book/src/correctness/`): the Page column names a family,
 //! which may span several pages. Table membership records that assignment;

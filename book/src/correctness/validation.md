@@ -73,12 +73,12 @@ A [`ValidationReport`](https://docs.rs/panproto-inst/latest/panproto_inst/valida
 <a id="L-validation-1"></a>
 **Status.** A report is failed when it has a required diagnostic. It is incomplete when it has a required incomplete entry and no required diagnostic. Otherwise it is passed.
 
-A passed report thus means that every required check ran and found nothing. Advisory entries stay in the report and never affect the status. The status is computed from the entries, and decoding a stored report refuses one whose status disagrees with them. [Proof](../proofs/validation.md#P-validation-1).
+A passed report thus means that every required check ran and found nothing. Advisory entries stay in the report and never affect the status. The status is computed from the entries, and decoding a stored report refuses one whose status disagrees with them. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-1).
 
 <a id="L-validation-2"></a>
 **Determinism.** Validating the same instance with the same plan, budget and external judgments gives a byte-identical report, in the same process or in another run of the same build. The same holds for the state and the witness that an edit produces, when the starting state, the edit, the admission policy and the witness options are also the same.
 
-Checks run in one fixed order, and every collection whose order reaches the output is sorted. Reports can thus be stored and compared by digest. [Proof](../proofs/validation.md#P-validation-2).
+Checks run in one fixed order, and every collection whose order reaches the output is sorted. Reports can thus be stored and compared by digest. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-2).
 
 ## Validating with a budget
 
@@ -91,7 +91,7 @@ A [`ValidationBudget`](https://docs.rs/panproto-inst/latest/panproto_inst/valida
 2. If the budget is at least the number of reads that all the checks need, the report is the unlimited one.
 3. The skipped checks are a suffix of the fixed order. Every check before the cut has its unlimited outcome.
 
-A check runs with all the elements it reads or it does not run, so a budget cannot change an outcome. A skipped required check leaves a required entry, which keeps the report from passing. [Proof](../proofs/validation.md#P-validation-7).
+A check runs with all the elements it reads or it does not run, so a budget cannot change an outcome. A skipped required check leaves a required entry, which keeps the report from passing. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-7).
 
 ## Checking again after an edit
 
@@ -159,17 +159,17 @@ An edit changes the *footprint* of checks: some checks appear because the edit a
 <a id="L-validation-3"></a>
 **The footprint is large enough.** Under conditions 1, 2 and 4, the footprint lists the checks that appear and the checks that disappear, with none missing and none extra. A check that exists both before and after, and that the footprint does not rerun, has the same outcome and reads the same elements in both. The footprint always reruns the checks that an earlier budget skipped and the checks whose external judgment changed.
 
-The footprint may rerun a check that would have given the same outcome. This costs time and does not change the report. [Argument](../proofs/validation.md#P-validation-3).
+The footprint may rerun a check that would have given the same outcome. This costs time and does not change the report. [Argument](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-3).
 
 <a id="L-validation-4"></a>
 **One edit.** Under all four conditions, the report after an edit equals the report of validating the edited instance from the start, except for the field that says the report came from an edit.
 
-By the previous result, an outcome that is carried over is the outcome that a new run would find. Every other outcome was computed on the edited instance. [Argument](../proofs/validation.md#P-validation-4).
+By the previous result, an outcome that is carried over is the outcome that a new run would find. Every other outcome was computed on the edited instance. [Argument](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-4).
 
 <a id="L-validation-5"></a>
 **A sequence of edits.** Under all four conditions at every step, the stored report after each admitted edit equals the report of validating the current instance from the start with that step's external judgments. An edit that is refused changes neither the instance nor the stored state.
 
-This follows by induction on the number of edits. [Argument](../proofs/validation.md#P-validation-5).
+This follows by induction on the number of edits. [Argument](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-5).
 
 The third condition is needed. Suppose the instance has passed and an edit makes one check run again with a budget of zero reads. The run after the edit skips that one check and keeps the other outcomes. A full validation with a budget of zero reads skips every check that reads an element. The two reports differ, and both differ from the unlimited report.
 
@@ -180,14 +180,14 @@ The admission policy decides what to do with the report after an edit. [`Require
 <a id="L-validation-12"></a>
 **Admission.** `RequirePassed` admits an edit when the new report is passed, and refuses it otherwise. `NoNewFailures` admits an edit when each check that has required entries after the edit had the same required entries before it, byte for byte, and refuses it otherwise. A required check that a budget skipped counts as having one required entry, the budget refusal.
 
-Under `NoNewFailures`, a name that was too long may stay as it was, and it may be shortened to ten characters. Changing it to a different name that is also too long is refused, because the entry records the value. Advisory entries are not compared. [Proof](../proofs/validation.md#P-validation-12).
+Under `NoNewFailures`, a name that was too long may stay as it was, and it may be shortened to ten characters. Changing it to a different name that is also too long is refused, because the entry records the value. Advisory entries are not compared. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-12).
 
 An admitted edit returns an [`EditWitness`](https://docs.rs/panproto-inst/latest/panproto_inst/validation/struct.EditWitness.html), a record of the checks that ran, the elements each one read and what each one found.
 
 <a id="L-validation-6"></a>
 **Witnesses.** Given the state and the instance before the edit, a produced witness verifies against the same plan, edit, policy, budget, external judgments and witness options. If one of these inputs or a recorded field is changed so that the replay computes something different, verification returns an error that gives the field that disagrees.
 
-Verification repeats the edit from the state before it. It uses the same code that produced the witness. It thus detects a witness that was altered or matched with the wrong edit, and it would not detect a mistake in a check. [Argument](../proofs/validation.md#P-validation-6).
+Verification repeats the edit from the state before it. It uses the same code that produced the witness. It thus detects a witness that was altered or matched with the wrong edit, and it would not detect a mistake in a check. [Argument](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-6).
 
 ## Trees, tables and graphs
 
@@ -198,7 +198,7 @@ Trees, tables and graphs each have their own validator. A tree or a table can al
 
 A *fan* is the instance of a hyper-edge, that is, one parent joined to several labelled children. For fans the two sides agree on which fans are faulty and why, and they may differ in how often each fault is listed: a tree with two equal faulty fans gives one diagnostic, and its graph gives two.
 
-The conversion keeps anchors, labels, values and connections, and the shared checks read nothing else. The checks on a tree's root, parents and reachability have no counterpart in a graph and are not compared. A tree that uses panproto's reserved names, or that has a fan which refers to an absent node, does not convert. [Argument](../proofs/validation.md#P-validation-8).
+The conversion keeps anchors, labels, values and connections, and the shared checks read nothing else. The checks on a tree's root, parents and reachability have no counterpart in a graph and are not compared. A tree that uses panproto's reserved names, or that has a fan which refers to an absent node, does not convert. [Argument](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-8).
 
 ## Validation around a restriction
 
@@ -211,7 +211,7 @@ A restriction takes data from a source schema to a target schema by dropping wha
 <a id="L-validation-9"></a>
 **Validated restriction.** For the functions listed above, a successful result has a passed report under the target schema. If the input does not pass under the source schema, the function returns [`RestrictError::Validation`](https://docs.rs/panproto-inst/latest/panproto_inst/error/enum.RestrictError.html) with the side `Input` and the report. If the input passes and the restriction runs but its output does not pass, the error has the side `Output`. An error of the restriction itself keeps its own type.
 
-Each function validates the input, restricts and validates the output, and it stops at the first step that does not succeed. [Proof](../proofs/validation.md#P-validation-9).
+Each function validates the input, restricts and validates the output, and it stops at the first step that does not succeed. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-9).
 
 The functions whose names end in `_with_plan` or `_engine`, and [`restrict_with_complement`](https://docs.rs/panproto-inst/latest/panproto_inst/poly/fn.restrict_with_complement.html) for trees, do not validate. If you call one of them, validate the data yourself.
 
@@ -222,17 +222,17 @@ A *key* says which values identify an element, and a *reference* says how a valu
 <a id="L-validation-11"></a>
 **Keys and references.** The check on a key reports each group of two or more elements that have equal key values in the same scope. An element is left out when a key part is absent or null. When the scope is "within an ancestor", the scope is the nearest ancestor of the declared kind, and an element without such an ancestor is reported as outside the scope. The check on a reference looks for elements with the referenced key value in the scope of the element that holds the reference. It reports a dangling reference when it finds none and an ambiguous reference when it finds more than one.
 
-The statement assumes that every key part can be read and compared. A part that cannot be compared leaves the check incomplete. [Argument](../proofs/validation.md#P-validation-11).
+The statement assumes that every key part can be read and compared. A part that cannot be compared leaves the check incomplete. [Argument](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-11).
 
 <a id="L-validation-13"></a>
 **One comparison for keys.** Validation and [reference resolution](resolution.md) compare key values in the same way: two values match when the declared equality assigns both of them a key and the two keys are equal. When the declaration specifies a database collation, text has no key. The check on the key is then incomplete, and resolution returns an error. Neither compares the bytes of the text as a substitute.
 
-Both call one function, [`canonical_key_bytes`](https://docs.rs/panproto-inst/latest/panproto_inst/key/fn.canonical_key_bytes.html), and index elements by its result. [Proof](../proofs/validation.md#P-validation-13).
+Both call one function, [`canonical_key_bytes`](https://docs.rs/panproto-inst/latest/panproto_inst/key/fn.canonical_key_bytes.html), and index elements by its result. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-13).
 
 <a id="L-validation-14"></a>
 **Variables.** A reference can mean "the definition of this name that comes earlier in the document". With `FirstDefines` it binds to the earliest definition of the name that comes before the occurrence, and with `NearestPreceding` to the latest one that comes before it. If there is none, the occurrence is left unbound. Definitions of the name in another scope are not considered. Names are compared by the equality of the key that defines them, so under numeric equality `1` and `1.0` are one name.
 
-Resolution makes this choice in one pass in document order. [Proof](../proofs/validation.md#P-validation-14).
+Resolution makes this choice in one pass in document order. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-14).
 
 <a id="L-validation-16"></a>
 **Index keys and partly null references.** A schema whose reference goes through a key with the role `Index` is refused with [`KeyRefError::KeyNotResolvable`](https://docs.rs/panproto-schema/latest/panproto_schema/keys/enum.KeyRefError.html), whether or not the reference tolerates unresolved values. When a reference has several nullable parts, resolution treats null parts as follows.
@@ -243,7 +243,7 @@ Resolution makes this choice in one pass in document order. [Proof](../proofs/va
 | `("a", null)` | ignored | recorded as unresolved |
 | `(null, null)` | ignored | ignored |
 
-An index key does not promise that its values are unique, so it cannot say which element is meant. A target element with a null key part is never matched, which is why a partly null reference cannot resolve. [Proof](../proofs/validation.md#P-validation-16). [Reference resolution](resolution.md#L-resolution-12) describes what happens to the unresolved values.
+An index key does not promise that its values are unique, so it cannot say which element is meant. A target element with a null key part is never matched, which is why a partly null reference cannot resolve. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-16). [Reference resolution](resolution.md#L-resolution-12) describes what happens to the unresolved values.
 
 ## Formats and lexical spaces
 
@@ -251,12 +251,12 @@ Some schema languages attach a type or a format to a value without refusing data
 
 | Declaration | What is checked | Effect on the status |
 |---|---|---|
-| <a id="L-keys-and-registration-17"></a>The datatype of a literal | The text is reported when it is outside the XSD lexical space of the datatype, or when it does not convert to the kind that the protocol gives for the datatype. A datatype that the protocol does not list gives an incomplete entry. | Advisory. [Proof](../proofs/validation.md#P-keys-and-registration-17) |
-| <a id="L-validation-17"></a>The datatype, when an edge of the data names it | The datatype is read from the edge that the constraint specifies. The checks are then those of the row above. An edge that is missing, repeated or not text gives an incomplete entry. | Advisory. [Proof](../proofs/validation.md#P-validation-17) |
-| <a id="L-keys-and-registration-18"></a>A format as an annotation | A text that a named format such as `uuid` rejects is reported. A format that panproto does not know is ignored. | Advisory. [Proof](../proofs/validation.md#P-keys-and-registration-18) |
-| <a id="L-validation-19"></a>A width format as an annotation (`int32`, `double` and similar) | The value is reported when it does not convert exactly to that width. | Advisory. [Proof](../proofs/validation.md#P-validation-19) |
-| <a id="L-validation-18"></a>A format as an annotation, when the data is parsed | Nothing. Parsing gives the same value, or the same refusal, as it would without the format. | None. [Proof](../proofs/validation.md#P-validation-18) |
-| <a id="L-validation-20"></a>A format as an assertion | Parsing refuses a number that does not fit an asserted integer width, so `2147483648` is refused under `int32`. A text that a named format rejects is reported. | Required. [Proof](../proofs/validation.md#P-validation-20) |
+| <a id="L-keys-and-registration-17"></a>The datatype of a literal | The text is reported when it is outside the XSD lexical space of the datatype, or when it does not convert to the kind that the protocol gives for the datatype. A datatype that the protocol does not list gives an incomplete entry. | Advisory. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-keys-and-registration-17) |
+| <a id="L-validation-17"></a>The datatype, when an edge of the data names it | The datatype is read from the edge that the constraint specifies. The checks are then those of the row above. An edge that is missing, repeated or not text gives an incomplete entry. | Advisory. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-17) |
+| <a id="L-keys-and-registration-18"></a>A format as an annotation | A text that a named format such as `uuid` rejects is reported. A format that panproto does not know is ignored. | Advisory. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-keys-and-registration-18) |
+| <a id="L-validation-19"></a>A width format as an annotation (`int32`, `double` and similar) | The value is reported when it does not convert exactly to that width. | Advisory. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-19) |
+| <a id="L-validation-18"></a>A format as an annotation, when the data is parsed | Nothing. Parsing gives the same value, or the same refusal, as it would without the format. | None. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-18) |
+| <a id="L-validation-20"></a>A format as an assertion | Parsing refuses a number that does not fit an asserted integer width, so `2147483648` is refused under `int32`. A text that a named format rejects is reported. | Required. [Proof](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-20) |
 
 XSD lexical spaces are checked for nine datatypes: `integer`, `decimal`, `double`, `float`, `boolean`, `date`, `dateTime`, `time` and `gYear`. The check is stricter than conversion in some cases. The year `01999`, for instance, converts to a year and is still reported, because XSD does not allow the leading zero. For any other datatype only the conversion decides.
 
@@ -289,8 +289,8 @@ Two more comparisons are test coverage and state no law of their own.
 
 | Coverage | What is compared | When |
 |---|---|---|
-| <a id="L-validation-10"></a>Edges join the right kinds of node | The diagnostics for edges whose ends have the wrong anchor agree with the endpoint equations of the graph theory. This is checked on every graph of at most four nodes and four edges over one schema, and on every graph of at most three nodes and three edges over two others. [Details](../proofs/validation.md#P-validation-10) | every change |
-| <a id="L-validation-15"></a>Refused declarations | The production check of declarations and the model refuse the same faulty keys, sort keys, target sets, guards and references, on a fixed list of declarations and on random variations. [Details](../proofs/validation.md#P-validation-15) | every change |
+| <a id="L-validation-10"></a>Edges join the right kinds of node | The diagnostics for edges whose ends have the wrong anchor agree with the endpoint equations of the graph theory. This is checked on every graph of at most four nodes and four edges over one schema, and on every graph of at most three nodes and three edges over two others. [Details](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-10) | every change |
+| <a id="L-validation-15"></a>Refused declarations | The production check of declarations and the model refuse the same faulty keys, sort keys, target sets, guards and references, on a fixed list of declarations and on random variations. [Details](https://github.com/panproto/panproto/blob/main/crates/panproto-reference/proofs/validation.md#P-validation-15) | every change |
 
 ## Limits
 
