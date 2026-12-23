@@ -9,8 +9,9 @@
 //! runs [`harness::agree`] over an exhaustive scope from [`enumerate`].
 //! The crate is test-only and never published.
 //!
-//! The inventory assigns each definition to a page of the book's correctness
-//! part (`book/src/correctness/`). Table membership records that assignment;
+//! The inventory assigns each definition to a page family of the book's
+//! correctness part (`book/src/correctness/`): the Page column names a family,
+//! which may span several pages. Table membership records that assignment;
 //! it does not by itself claim that the page's proof and verification scope
 //! are complete. Each function's documentation states the definition and
 //! exact domain it implements. Where a function covers only part of an
@@ -107,7 +108,7 @@
 //! | Lens construction obstructions and span compatibility | [`lens::construction_obstruction`], [`lens::span_has_shared_middle`] | `lenses.md` |
 //! | Table isomorphism and complement-free put | [`table::is_isomorphism`], [`table::obstruction_to_isomorphism`], [`table::put_without_complement`] | `lenses.md` |
 //! | Theory morphisms (equations decided by bounded saturation and refuted by finite counter-models), quotients and recomposition | [`theory::check_morphism`], [`theory::quotient`], [`theory::recompose`] | `theories.md` |
-//! | Declared resolution observables | [`resolution::declared_key_equality`], [`resolution::guarded_partition`], [`resolution::inherited_base`], [`resolution::preserving_registry`], [`resolution::text_identity`], [`resolution::uri_environment`] | `resolution.md` |
+//! | Declared resolution observables | [`resolution::declared_key_equality`], [`resolution::guarded_partition`], [`resolution::inherited_base`], [`resolution::text_identity`], [`resolution::uri_environment`] | `resolution.md` |
 //! | Validation observables for new declarations | [`validation::annotated_format_advisory`], [`validation::annotated_format_parse`], [`validation::classify_selector`], [`validation::format_assertion_acceptance`], [`validation::lexical_space`] | `validation.md` |
 //! | Canonical theory and composition bytes | [`theory::canonical_theory_bytes`], [`theory::canonical_composition_bytes`] | `keys-and-registration.md` |
 //! | Generic parse, emit and route agreement | [`value_io::parse`], [`value_io::emit`], [`value_io::bytes`], [`value_io::blob_writer`], [`value_io::decimal`], [`value_io::temporal`], [`value_io::raw_numeric`] | `value-io.md` |

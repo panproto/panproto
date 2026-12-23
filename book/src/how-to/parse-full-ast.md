@@ -1,37 +1,34 @@
-# Parse full ASTs
+# Parse source code
 
-Full-AST parsing converts source code into a panproto `Schema` derived from its tree-sitter syntax tree. The available languages are the grammars compiled into the current binary or SDK package.
+Use a full-AST parser to turn a source file into a panproto [schema](../glossary.md#schema) that mirrors its [tree-sitter](https://tree-sitter.github.io/tree-sitter/) syntax tree. The languages available are the grammars built into your binary or package. Crates from crates.io carry none. The release installers, Homebrew, the Python package and a Cargo dependency on the Git repository include them.
 
-## Prerequisites
-
-The `schema` CLI or the Rust SDK with `full-parse`. The default `panproto-parse` build enables the eleven-language core grammar group. Feature groups and companion Python packages can add more, up to the full grammar catalog.
-
-## Inspect a file from the CLI
+## Parse from the command line
 
 ```sh
 schema parse file src/main.rs
-```
-
-The command prints a summary containing the detected language and the vertex and edge counts. It does not serialize the AST schema to stdout.
-
-To inspect a directory:
-
-```sh
 schema parse project .
 ```
 
-This command builds a project schema and prints aggregate counts plus the detected protocol for each recognized path. It also does not emit project-schema JSON. Use the Rust or Python API when the caller needs the `Schema` value itself.
-
-## Check source replay
-
-```sh
-schema parse emit src/main.rs > /tmp/main.replayed.rs
-cmp src/main.rs /tmp/main.replayed.rs
+```text
+Parsed src/main.rs (rust): 11 vertices, 10 edges
+Project schema: 3 files, 21 vertices, 18 edges
+  ./src/app.py: python
+  ./src/main.rs: rust
+  ./src/notes.zzz: raw_file
 ```
 
-`parse emit` parses the file and calls the parse-side emitter on the resulting schema. It writes only the emitted bytes to stdout, which makes the `cmp` check reliable.
+Both commands print summaries and do not write the schema out. Use Rust or Python when you need the schema itself. A file with no grammar is kept as `raw_file`.
 
-## Parse from Rust
+## Check that a file replays
+
+```sh
+schema parse emit src/main.rs > replayed.rs
+cmp src/main.rs replayed.rs
+```
+
+`parse emit` parses the file and writes it back from the schema, including its original layout. `cmp` prints nothing when the bytes agree.
+
+## Parse from Rust or Python
 
 ```rust,no_run
 use std::path::Path;
@@ -54,43 +51,103 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`parse_file(path, content)` detects the protocol from the path extension and returns `ParseError::UnknownLanguage` for an unregistered extension. `parse_with_protocol(protocol, content, file_path)` bypasses extension detection but still requires a registered protocol.
-
-## Parse from Python
+`parse_file` picks the grammar from the file extension and returns `ParseError::UnknownLanguage` for an unknown one. In Python:
 
 ```python
 from pathlib import Path
 import panproto
 
-source = Path("src/app.py").read_bytes()
 registry = panproto.AstParserRegistry()
-schema = registry.parse_file("src/app.py", source)
-
-print(len(schema.vertices), len(schema.edges))
+schema = registry.parse_file("src/app.py", Path("src/app.py").read_bytes())
 print(registry.protocol_names())
 ```
 
-The core Python wheel discovers installed `panproto-grammars-*` companion packages when `panproto.AstParserRegistry()` is constructed. Install the group that contains the required language before creating the registry. For instance, `panproto-grammars-functional` adds Haskell, OCaml, and related grammars.
+The core wheel includes eleven languages: Bash, C, C++, C#, Go, Java, JavaScript, PHP, Python, Rust and TypeScript. Companion packages such as `panproto-grammars-functional` add more when installed before you create the registry, and `panproto-grammars-all` brings the total to 261. In Rust, choose grammars with [feature flags](../reference/sdk-rust.md#feature-flags).
 
-## Read anonymous-token fields
-
-Named tree-sitter children appear as schema edges. When a grammar attaches a field name to an unnamed token alternative, the walker stores the token text as a `field:<name>` constraint on the parent. The following QVR example requires `panproto-grammars-all`, which registers the `qvr` grammar. Use `Schema.field_text` to read the constraint:
+A tree-sitter field that holds a punctuation or keyword token, such as the operator in `a + b`, is stored on the parent vertex and read with `field_text`:
 
 ```python
-schema = registry.parse_with_protocol(
-    "qvr",
-    b"let y = log(x)",
-    "demo.qvr",
-)
-let_call = next(v.id for v in schema.vertices if v.kind == "let_call")
-assert schema.field_text(let_call, "func") == "log"
+schema = registry.parse_with_protocol("python", b"total = a + b\n", "demo.py")
+node = next(v.id for v in schema.vertices if v.kind == "binary_operator")
+print(schema.field_text(node, "operator"))  # +
 ```
 
-The Rust accessor is `Schema::field_text(vertex_id, field_name) -> Option<&str>`.
+Parsing does not resolve names or check types. Malformed input can yield `ERROR` vertices or fail, so handle both.
 
-## Verify pretty emission before relying on it
+## Render an abstract schema
 
-`emit_pretty_with_protocol` renders a schema without replaying its original layout. Query the protocol's verification tier first:
+An [`AbstractSchema`](https://docs.rs/panproto-schema/latest/panproto_schema/struct.AbstractSchema.html) has no layout: no byte positions or original whitespace. `SchemaBuilder::build_abstract` builds one by hand. Its `protocol` must be the name of the grammar that renders it, so a schema built for `atproto` cannot be rendered as JSON or Rust.
+
+`decorate` renders the schema and parses the bytes again, which gives a schema that carries layout. This example gets an abstract schema by dropping the layout from a parsed one:
+
+```rust,no_run
+use panproto_core::parse::{LayoutPolicy, ParserRegistry};
+use panproto_core::schema::DecoratedSchema;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let registry = ParserRegistry::new();
+    let parsed = registry.parse_with_protocol(
+        "json",
+        br#"{"k": 1}"#,
+        "input.json",
+    )?;
+    let abstract_schema = DecoratedSchema::wrap_unchecked(parsed).forget_layout();
+
+    let decorated = registry.decorate(
+        "json",
+        &abstract_schema,
+        &LayoutPolicy::default(),
+    )?;
+    let bytes = registry.emit_pretty_with_protocol(
+        "json",
+        decorated.as_schema(),
+    )?;
+
+    println!("{}", String::from_utf8(bytes)?);
+    Ok(())
+}
+```
+
+The result has new vertex ids. To get only the bytes, with your own [`LayoutPolicy`](https://docs.rs/panproto-parse/latest/panproto_parse/layout_policy/type.LayoutPolicy.html), use `pretty_with_protocol`:
+
+```rust,no_run
+use panproto_core::parse::{LayoutPolicy, ParserRegistry};
+use panproto_core::schema::AbstractSchema;
+
+fn render(
+    registry: &ParserRegistry,
+    schema: &AbstractSchema,
+) -> Result<Vec<u8>, panproto_core::parse::ParseError> {
+    let policy = LayoutPolicy {
+        indent_width: 4,
+        newline: "\r\n".into(),
+        ..LayoutPolicy::default()
+    };
+    registry.pretty_with_protocol(schema.protocol(), schema, &policy)
+}
+```
+
+The test of a rendering is that dropping the layout again gives the same multisets of vertex kinds and edge shapes:
+
+```rust,no_run
+use panproto_core::schema::{edge_multiset, kind_multiset};
+# use panproto_core::schema::{AbstractSchema, DecoratedSchema};
+# fn check(input: &AbstractSchema, output: &DecoratedSchema) {
+let round_trip = output.forget_layout();
+assert_eq!(
+    kind_multiset(input.as_schema()),
+    kind_multiset(round_trip.as_schema()),
+);
+assert_eq!(
+    edge_multiset(input.as_schema()),
+    edge_multiset(round_trip.as_schema()),
+);
+# }
+```
+
+## Check how far emission is tested
+
+Rendering without stored layout depends on each grammar. Ask before relying on it:
 
 ```rust,no_run
 use panproto_core::parse::{EmitVerificationStatus, ParserRegistry};
@@ -107,17 +164,4 @@ match registry.emit_verification_status("rust") {
 }
 ```
 
-`Verified` records coverage by repository tests on representative input or a protocol corpus. It is not a proof over every byte sequence. Use `schema parse emit` on the actual files that enter a pipeline.
-
-## Limitations
-
-- The AST schema contains syntactic structure. It does not add type checking, name resolution, or control-flow information.
-- The CLI parse-inspection commands print summaries, not serializable schema values.
-- Tree-sitter may include error nodes for malformed source, and panproto's schema construction can still fail. Do not treat parsing as an unconditional total operation.
-- Language availability depends on build features and installed grammar packs. Query `protocol_names()` rather than relying on the maximum catalog size.
-
-## See also
-
-- [Decorate an abstract schema](./decorate-schemas.md) for rendering a layout-free schema.
-- [Source-code emission](../explanation/emit-pretty.md) for replay and pretty-emission paths.
-- [Rust SDK](../reference/sdk-rust.md#feature-flags) for feature selection.
+`Verified` means that panproto's tests check the protocol on sample or corpus input, which does not cover every input. `Generic` means that the renderer applies but no test is specific to the language. Run your own files through the round trip in either case. [Parsing and emitting source code](../explanation/emit-pretty.md) explains the two emission paths.

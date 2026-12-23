@@ -296,7 +296,7 @@ enum Command {
         #[arg(long)]
         oneline: bool,
 
-        /// Show an ASCII graph of the branch structure.
+        /// Accepted, but currently has no effect.
         #[arg(long)]
         graph: bool,
 
@@ -1076,7 +1076,7 @@ enum LensAction {
         #[arg(long)]
         chain: bool,
     },
-    /// Verify lens laws on test data.
+    /// Check the lens laws of the identity lens on a schema against one data file.
     Verify {
         /// Path to test data file.
         data: PathBuf,

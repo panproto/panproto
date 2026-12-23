@@ -1,97 +1,75 @@
-# Rust SDK reference
+# Rust SDK
 
-The [Rust](https://www.rust-lang.org/) entry point is the [`panproto-core`](https://docs.rs/panproto-core/latest/panproto_core/) facade. Version 0.77 requires Rust 1.97 or later.
+This page lists the modules and main signatures of [`panproto-core`](https://docs.rs/panproto-core/latest/panproto_core/) 0.79, which needs Rust 1.97 or later. [Install panproto](../how-to/install/index.md#rust) covers setup, and [Language bindings](./bindings.md) covers what all libraries share.
 
-```toml
-[dependencies]
-panproto-core = "0.77"
-```
-
-The facade re-exports each component crate as a module. For instance, `panproto_core::schema::Schema` is the `Schema` type from `panproto-schema`. Depending on `panproto-schema` directly exposes the same type without the facade.
+`panproto-core` re-exports the component crates as modules, so `panproto_core::schema::Schema` is the `Schema` of `panproto-schema`.
 
 ## Modules
 
-| Module | Re-exported crate | Principal surface |
+| Module | Crate | Contents |
 |---|---|---|
-| `check` | `panproto-check` | Structural diffs, compatibility classification, and validation |
-| `gat` | `panproto-gat` | Theories, models, theory morphisms, and colimits |
-| `schema` | `panproto-schema` | Protocols, schemas, builders, morphisms, and pushouts |
-| `inst` | `panproto-inst` | Tree, relational, and graph instance representations |
-| `mig` | `panproto-mig` | Migration compilation, lifting, composition, and morphism search |
-| `lens` | `panproto-lens` | Lenses, protolenses, complements, and law checks |
-| `protocols` | `panproto-protocols` | Built-in protocol definitions |
-| `io` | `panproto-io` | Instance parsing and emission |
-| `vcs` | `panproto-vcs` | Schema and data version control |
-| `expr`, `expr_parser` | `panproto-expr`, `panproto-expr-parser` | Expression values, evaluation, parsing, and formatting |
-| `lens_dsl`, `theory_dsl` | `panproto-lens-dsl`, `panproto-theory-dsl` | Declarative lens and theory front ends |
-
-The [crate map](./crate-map.md) lists lower-level workspace crates that are not re-exported from `panproto-core`.
+| `check` | `panproto-check` | Diffs and compatibility classification |
+| `gat` | `panproto-gat` | Theories, models, morphisms, and colimits |
+| `schema` | `panproto-schema` | Protocols, schemas, builders, and validation |
+| `inst` | `panproto-inst` | Instances and instance queries |
+| `mig` | `panproto-mig` | Migrations, lifting, and search |
+| `lens` | `panproto-lens` | Lenses, protolenses, and law checks |
+| `protocols` | `panproto-protocols` | Protocol definitions and schema parsers |
+| `io` | `panproto-io` | Data parsing and emission |
+| `vcs` | `panproto-vcs` | Version control |
+| `expr`, `expr_parser` | `panproto-expr`, `panproto-expr-parser` | Expressions |
+| `lens_dsl`, `theory_dsl` | `panproto-lens-dsl`, `panproto-theory-dsl` | Lens and theory documents |
 
 ## Feature flags
 
-`panproto-core` has no default features.
+There are no default features.
 
-| Feature | Additional module or behavior | Implied features |
+| Feature | Adds | Implies |
 |---|---|---|
-| `full-parse` | Re-exports `panproto-parse` as `parse` | none |
-| `project` | Re-exports `panproto-project` as `project` | `full-parse` |
-| `git` | Re-exports `panproto-git` as `git` | `project`, hence `full-parse` |
-| `tree-sitter` | Enables the `panproto-io/tree-sitter` implementation | none |
+| `full-parse` | `parse`, source-code parsing with tree-sitter | |
+| `project` | `project`, multi-file projects | `full-parse` |
+| `git` | `git`, the git bridge | `project` |
+| `tree-sitter` | Format-preserving codecs in `io` | |
 
-`full-parse` adds the tree-sitter grammar build dependencies described in the crate manifest. It is separate from the `tree-sitter` feature on `panproto-io`.
+The crates published on crates.io contain no tree-sitter grammars. Depend on the Git repository when `full-parse` or `tree-sitter` needs the bundled grammars.
 
-## Instance transport and direction
+## Lifting
 
-Let a compiled migration have schema direction \(F:S\to T\). The functorial data-migration names \(\Sigma_F\) and \(\Delta_F\) follow the usual source and target directions [@spivak2012functorial], but the plain `lift` API is a separate operation:
+For a compiled migration from $S$ to $T$:
 
-| Rust API | Instance direction | Implemented operation |
+| Function | Data moves | Result |
 |---|---|---|
-| [`lift_wtype`](https://docs.rs/panproto-mig/latest/panproto_mig/fn.lift_wtype.html), `lift_functor` | \(S\to T\) | Runs the restrict pipeline. It retains the source fragment that survives the compiled mapping, remaps it into the target schema, and may prune data. |
-| [`lift_wtype_sigma`](https://docs.rs/panproto-mig/latest/panproto_mig/fn.lift_wtype_sigma.html), `lift_functor_sigma` | \(S\to T\) | Runs the total extension path. The W-type form computes the left Kan extension \(\Sigma_F\) through it. The functor form calls [`functor_extend`](https://docs.rs/panproto-inst/latest/panproto_inst/functor/fn.functor_extend.html), which moves each row to its image table and pads missing cells with `Value::Null`, and may then run the supplied chase dependencies. The table \(\Sigma_F\), which fills a column outside the image with fresh labeled nulls, is [`f_sigma`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.f_sigma.html). |
-| [`lift_wtype_pi`](https://docs.rs/panproto-mig/latest/panproto_mig/fn.lift_wtype_pi.html) | \(S\to T\) | Runs the `pi`-named W-type path. It accepts only vertex-injective maps and relabels the tree rather than constructing a general right Kan extension. Its `max_product_nodes` parameter is retained for signature compatibility and is unused. |
-| [`lift_functor_pi`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_functor_pi.html), [`lift_functor_pi_with_provenance`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_functor_pi_with_provenance.html) | \(S\to T\) | Computes the table right Kan extension \(\Pi_F\) along the [`MigrationFunctor`](https://docs.rs/panproto-inst/latest/panproto_inst/migration_functor/struct.MigrationFunctor.html) built from both schemas and both protocols. At each target table it is the natural join of the fiber's tables: a row is a tuple of fiber rows whose values agree at the preimages of each target column, with that shared value as its cell. At each target relation it keeps the pairs that every relation carried there relates. It refuses a functor that is not surjective on attributes, and `max_product_size` bounds the product it searches. The provenance form also returns the tuple behind each row. |
-| [`w_delta`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.w_delta.html), [`f_delta`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.f_delta.html) | \(T\to S\) | Computes precomposition \(\Delta_F\). The W-type form is defined only for injective vertex and edge maps and for anchors in the image. The table form copies each row of an image table to every kept source table sent there, so it also handles table-merging functors; [`f_delta_with_provenance`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.f_delta_with_provenance.html) records each copy's origin. |
+| [`lift_wtype`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_wtype.html), `lift_functor` | $S$ to $T$ | Surviving data, renamed into $T$ |
+| [`lift_wtype_sigma`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_wtype_sigma.html), `lift_functor_sigma` | $S$ to $T$ | Total extension ($\Sigma$ for trees; table rows padded with nulls) |
+| [`lift_wtype_pi`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_wtype_pi.html) | $S$ to $T$ | Relabeled tree; vertex-injective maps only, and `max_product_nodes` is unused |
+| [`lift_functor_pi`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_functor_pi.html) | $S$ to $T$ | Tables joined over each fiber ($\Pi$); refuses a map not surjective on columns |
+| [`w_delta`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.w_delta.html), [`f_delta`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.f_delta.html) | $T$ to $S$ | Precomposition ($\Delta$); the tree form needs injective maps |
 
-Thus `panproto_mig::lift_wtype` is not \(\Delta_F\), despite its delegation to `wtype_restrict`. [`Instance::restrict`](https://docs.rs/panproto-inst/latest/panproto_inst/enum.Instance.html#method.restrict) has the same source-to-target surviving-fragment direction. [`Instance::extend`](https://docs.rs/panproto-inst/latest/panproto_inst/enum.Instance.html#method.extend) is a total source-to-target extension path. The W-type \(\Sigma_F\) implementation delegates to that path, but the generic method does not establish an adjunction for every `Instance` variant.
+[`f_sigma`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/fn.f_sigma.html) is the table $\Sigma$ that fills new columns with labeled nulls. [Lift directions](../explanation/migrations-as-morphisms.md#lift-directions) defines the three operations.
 
-## Morphism search
+## Search signatures
 
-The [`panproto_core::mig::hom_search`](https://docs.rs/panproto-mig/latest/panproto_mig/hom_search/) module distinguishes partial overlap from total morphisms. A returned [`SchemaSpan`](https://docs.rs/panproto-mig/latest/panproto_mig/span/struct.SchemaSpan.html) has shape \(S\leftarrow A\to T\): \(A\) is the sub-schema of \(S\) induced by mapped source vertices, the left leg includes \(A\) into \(S\), and the right leg maps \(A\) into \(T\).
+The functions are in [`mig::hom_search`](https://docs.rs/panproto-mig/latest/panproto_mig/hom_search/):
 
 ```text
-find_span(
-    src: &Schema,
-    tgt: &Schema,
-    protocol: &Protocol,
-    opts: &SearchOptions,
-) -> Result<SchemaSpan, SpanError>
-
-find_morphisms(
-    src: &Schema,
-    tgt: &Schema,
-    opts: &SearchOptions,
-) -> Result<MorphismList, SpanError>
-
-find_best_morphism(
-    src: &Schema,
-    tgt: &Schema,
-    opts: &SearchOptions,
-) -> Result<Option<FoundMorphism>, SpanError>
+find_span(src: &Schema, tgt: &Schema, protocol: &Protocol, opts: &SearchOptions)
+    -> Result<SchemaSpan, SpanError>
+find_morphisms(src: &Schema, tgt: &Schema, opts: &SearchOptions)
+    -> Result<MorphismList, SpanError>
+find_best_morphism(src: &Schema, tgt: &Schema, opts: &SearchOptions)
+    -> Result<Option<FoundMorphism>, SpanError>
 ```
 
-`find_span` may return an empty apex when the schemas share no vertices. The protocol argument is used to validate the induced apex. Setting `SearchOptions::epic` is invalid for this partial search and returns `SpanError::EpicIsNotASpanProperty`.
+`SearchOptions::default()` sets no shape requirement or pins, and `max_results` 0 means every optimum up to the engine's cap. To set a budget, use `find_morphisms_budgeted` or [`SpanSearch`](https://docs.rs/panproto-mig/latest/panproto_mig/span/struct.SpanSearch.html).
 
-`find_morphisms` returns total morphisms that attain the optimum, rather than every morphism or a sequence of lower-quality alternatives. `MorphismList::truncated` records whether enumeration of tied optima stopped at the engine cap. An empty `morphisms` vector means that no total morphism exists. A search that could not run returns `Err`.
+## Query errors
 
-`SearchOptions::default()` leaves `monic`, `epic`, and `iso` false, uses no hard pins, and sets `max_results` to zero. Here zero requests all optima the implementation will enumerate, subject to its safety cap. Use `find_morphisms_budgeted` or [`SpanSearch`](https://docs.rs/panproto-mig/latest/panproto_mig/span/struct.SpanSearch.html) when the caller must supply a `SearchBudget`.
+`inst::execute_query` returns `QueryError` when a predicate cannot be evaluated faithfully at a node:
 
-## Ownership and errors
+| Variant | Cause |
+|---|---|
+| `AmbiguousChildField` | Two or more children carry the child name that the predicate reads |
+| `StructuralChildNotATree` | A structural child's subgraph is not a tree |
+| `ValueNotExpressible` | A value has no expression literal |
 
-Rust values follow ordinary ownership and drop semantics. The Rust API does not expose the opaque-handle lifecycle used by foreign-language bindings. Fallible operations return the error type declared by their component crate. `panproto-core` does not replace those errors with a facade-wide error enum.
-
-## See also
-
-- [Install the Rust SDK](../how-to/install/rust.md)
-- [Define a schema from Rust](../how-to/define-schema/rust.md)
-- [Find a span between two schemas](../how-to/spans.md)
-- [Searching for a morphism](../explanation/morphism-search.md)
+Any other predicate that fails or is not `true` excludes the node. Queries use the default evaluation limits, which the caller cannot change.

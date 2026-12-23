@@ -1,41 +1,106 @@
 # Translate across protocols
 
-panproto distinguishes an explicit SDK map from a general bridge. The TypeScript SDK can apply an explicit vertex-and-edge mapping between two protocol-tagged schema handles. It does not construct a shared theory or emit a complete target-language document. The CLI does not expose that limited two-protocol path: each `--protocol` argument selects one registered protocol for both schemas.
+Use this guide when the source and target schemas belong to different [protocols](../glossary.md#protocol) and you can say how their parts correspond. panproto can convert records along such a mapping. It does not write target-language documents such as a complete OpenAPI file, and it has no automatic translation between the constraint systems of two protocols.
 
-## Decide whether the task is supported
+## Map two schemas in TypeScript
 
-Use [Convert data between schemas](./convert-data.md) when both schemas use the same registered protocol and are already stored as panproto schema JSON. For a small explicit map in TypeScript, build both schema handles, map every relevant vertex and edge, and compile the migration as shown in [Cross-protocol translation](../tutorials/cross-protocol-translation.md). `checkExistence` selects the source schema's registered protocol, so that report does not establish validity under both protocols. The result of `liftJson` is target-shaped JSON, not a complete OpenAPI, Protobuf, or other target document.
+This program maps a [JSON Schema](https://json-schema.org/) document to a hand-built [OpenAPI](https://www.openapis.org/) schema graph. It runs in the project from [Your first schema](../tutorials/your-first-schema.md).
 
-A general bridge requires repository-level implementation: a shared protocol theory, explicit source and target translations into that theory, and format-specific parsing and emission at the boundaries.
+```ts
+import assert from 'node:assert/strict';
+import { Panproto } from '@panproto/core';
 
-The theory DSL can compile a colimit of building-block theories, but compilation alone does not register a runtime protocol or translate existing JSON Schema, Protobuf, ATProto, or other built-in schemas into the result. Thus a DSL `compose` document is only one component of a cross-protocol bridge.
+const p = await Panproto.init();
 
-## Implement a bridge in Rust
+// Register the source protocol before running its existence check.
+p.protocol('json-schema');
+const openapi = p.protocol('openapi');
 
-The supported building blocks are available in Rust:
+const source = p.parseSchemaDocument('json-schema', {
+  title: 'User',
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    age: { type: 'integer' },
+  },
+  required: ['name'],
+});
 
-1. Define the shared theory and its instance theory, then register both under stable names.
-2. Define a `Protocol` whose `schema_theory` and `instance_theory` use those names.
-3. Parse each source format with its protocol-specific parser, and write an explicit schema translation into the shared protocol.
-4. Build and check a migration between the translated schemas.
-5. Parse source records, apply the migration or lens, then serialize with the target format's emitter.
+const target = openapi.schema()
+  .vertex('user', 'object')
+  .vertex('user.displayName', 'string')
+  .vertex('user.years', 'integer')
+  .edge('user', 'user.displayName', 'prop', { name: 'displayName' })
+  .edge('user', 'user.years', 'prop', { name: 'years' })
+  .build();
 
-Each translation in steps 3 and 5 is format-specific code. panproto does not infer those boundary translations from the fact that two protocol theories share sorts with names such as `Vertex` or `Edge`.
+const mapping = p.migration(source, target)
+  .map('root', 'user')
+  .map('root.name', 'user.displayName')
+  .map('root.age', 'user.years')
+  .mapEdge(
+    { src: 'root', tgt: 'root.name', kind: 'prop', name: 'name' },
+    {
+      src: 'user',
+      tgt: 'user.displayName',
+      kind: 'prop',
+      name: 'displayName',
+    },
+  )
+  .mapEdge(
+    { src: 'root', tgt: 'root.age', kind: 'prop', name: 'age' },
+    { src: 'user', tgt: 'user.years', kind: 'prop', name: 'years' },
+  );
 
-## Verify the bridge
+const existence = p.checkExistence(source, target, mapping);
+if (!existence.valid) {
+  throw new Error(JSON.stringify(existence.errors));
+}
 
-Test the three boundaries separately: source parsing into the shared schema, migration or lens laws over representative instances, and target emission followed by the target protocol's parser. Constraints with no representation in the shared theory must be reported or handled explicitly; no current generic command detects and reports every such loss.
+const migration = mapping.compile();
+const converted = migration.liftJson({ name: 'Alice', age: 30 }, 'root');
 
-## CLI boundaries
+assert.deepEqual(converted, { displayName: 'Alice', years: 30 });
+console.log('existence valid?', existence.valid);
+console.log('converted:', converted);
 
-The following patterns do not provide cross-protocol translation:
+migration[Symbol.dispose]();
+source[Symbol.dispose]();
+target[Symbol.dispose]();
+p[Symbol.dispose]();
+```
 
-- `schema data convert --protocol <name>` accepts one registered protocol name and loads both schemas under it.
-- `schema lens generate --protocol <name>` likewise resolves one registered protocol for the entire lens.
-- `schema theory compile` validates and compiles a theory document but does not add it to the running CLI's built-in protocol lookup.
+```text
+existence valid? true
+converted: { displayName: 'Alice', years: 30 }
+```
 
-## See also
+`parseSchemaDocument` reads the JSON Schema and roots it at `root`. The mapping lists every vertex and edge. `checkExistence` validates the mapping against the rules of the source schema's protocol only, so it is not evidence that the result is valid under both. Test the forward result against your own expectations, as the assertion does; the example does not show a reverse conversion.
 
-- [Build a custom protocol](./build-protocol.md) for the repository changes needed to register a protocol.
-- [Composing protocols by colimit](../explanation/protocol-colimits.md) for the theory construction.
-- [Convert data between schemas](./convert-data.md) for the supported single-protocol path.
+## Map two schemas on the command line
+
+`auto-migrate`, `check` and `lift` read the protocol from each schema file, so they also accept schemas from two protocols:
+
+```sh
+schema auto-migrate source.json target.json --json > mapping.json
+schema check --src source.json --tgt target.json --mapping mapping.json
+schema lift --migration mapping.json \
+  --src-schema source.json --tgt-schema target.json user.json
+```
+
+For the two schemas above, written as [schema JSON](./define-schema/index.md#write-schema-json), `lift` turns `{"name":"Alice","age":30}` into `{"displayName":"Alice","years":30}`. The same source-protocol limit on `check` applies.
+
+The commands that take `--protocol`, such as `schema data convert` and `schema lens generate`, load both schemas under that one protocol. Do not use them across protocols.
+
+## Build a bridge for a larger pair
+
+For many schemas, translate both formats into one shared protocol and write the conversion there:
+
+1. [Add a protocol](./build-protocol.md) whose theory covers what both formats share.
+2. Parse each source format with its own parser and translate the resulting schema into the shared protocol.
+3. [Build a migration](./build-migration.md) or [a lens](./use-lenses.md) between the translated schemas.
+4. Parse source records, convert them, and write them out with the target format's emitter.
+
+The translations in steps 2 and 4 are code you write for each format; panproto does not infer them from sort names that two theories happen to share. A [theory composition](../explanation/schemas-as-theories.md#composing-theories) compiled with the theory DSL gives you the shared theory, though compiling it neither registers a protocol nor translates any existing schema.
+
+Test each stage on its own: parsing into the shared protocol, the round-trip laws of the conversion, and whether the target format's parser accepts your output. List the constraints that the shared protocol cannot express and handle them yourself, because no command reports all such losses.

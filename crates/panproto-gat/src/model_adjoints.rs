@@ -37,6 +37,13 @@
 //! whose equations are built from variables and operation applications;
 //! other theories are refused with
 //! [`GatError::ModelConstructionUnsupported`] naming the declaration.
+//!
+//! "Equations" here are the undirected equations of a theory. Directed
+//! equations are neither applied nor refused, so a result need not satisfy
+//! them. The constructions also take two hypotheses on trust: that the
+//! morphism preserves the equations of its domain, which
+//! [`check_morphism`](crate::check_morphism) checks, and that the given
+//! model satisfies them, which [`check_model`](crate::check_model) checks.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -106,6 +113,13 @@ const PATH_VARIABLE: &str = "x";
 /// value `Constructor { tag: "η[s]", args: [m] }`, and an application of
 /// operation `g` is `Constructor { tag: "g", args }` over its arguments'
 /// values. The unit sends each `m` to the value of its generator's class.
+///
+/// Directed equations of either theory are ignored, and the result need
+/// not satisfy them. The function does not check that `morphism` preserves
+/// the equations of `domain` or that `model` satisfies them; when either
+/// fails, the result is a model of `codomain` but need not be the left
+/// adjoint's value. Use [`crate::check_morphism`] and
+/// [`crate::check_model`] first.
 ///
 /// # Errors
 ///
@@ -223,6 +237,9 @@ pub fn sigma_model(
 /// that commutes with every domain operation. It is the value
 /// `Map { "s|p": h_s(p) }`, the path `p` written as a term over `x`. A
 /// codomain operation `g : t -> t'` sends `h` to `p' ↦ h(p'[x := g(x)])`.
+///
+/// Directed equations are ignored, and the hypotheses on `morphism` and
+/// `model` are unchecked, as for [`sigma_model`].
 ///
 /// # Errors
 ///

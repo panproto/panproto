@@ -23,6 +23,12 @@
 //! signatures modulo the identification before anything is built, and the
 //! result must pass the signature typechecker.
 //!
+//! The universal property is not checked in general. [`compose`] records
+//! the case of the cocone formed by its own inclusions
+//! ([`CompositionCheckKind::UniversalIdentity`]), and
+//! [`Composition::verify_universal`] constructs and checks the mediating
+//! morphism for one cocone that the caller supplies.
+//!
 //! A composition returns a [`Composition`]: the theory, one inclusion
 //! morphism per node, a [`Provenance`] that sends every source symbol,
 //! equation, directed equation and policy to its image, and a

@@ -30,10 +30,10 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .values()
         .flat_map(|page| &page.laws)
         .collect();
-    assert_eq!(laws.len(), 207);
+    assert_eq!(laws.len(), 206);
     assert_eq!(
         laws.iter().map(|law| law.references.len()).sum::<usize>(),
-        391
+        390
     );
 
     let value_io_cst_presentation = manifest.pages["value-io"]
@@ -73,8 +73,8 @@ fn the_crate_table_is_exactly_the_manifest_reference_population() {
         .cloned()
         .collect();
     let documented = documented_table_functions();
-    assert_eq!(expected.len(), 261);
-    assert_eq!(documented.len(), 261);
+    assert_eq!(expected.len(), 260);
+    assert_eq!(documented.len(), 260);
     assert_eq!(documented, expected);
 }
 
@@ -322,15 +322,11 @@ fn validation_law_to_public_path_incidences_are_exact() {
     );
 }
 
-/// Pages whose block-named tests must equal their manifest consumers exactly.
-/// Drift on every other page with a correctness chapter is printed so that the
-/// owning page can repair it.
-const CONSUMER_STRICT_PAGES: [&str; 1] = ["lenses"];
+/// One test a proof block names, as `(name, binary)`.
+type NamedTest = (String, String);
 
-/// One test a correctness block names: its function name and, when the block
-/// line states a `-p <crate> --test <binary>` command, the binary
-/// `<crate>::<binary>` that holds it.
-type NamedTest = (String, Option<String>);
+/// The law retired from the manifest whose reader anchor is still published.
+const RETIRED_ANCHOR: &str = "L-resolution-16";
 
 fn json_member<'a>(
     value: &'a panproto_reference::json::Value,
@@ -362,172 +358,235 @@ fn json_array<'a>(
     }
 }
 
-fn is_test_identifier(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+fn workspace_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
-/// The binary a nextest or cargo-test command names, as `<crate>::<binary>`.
-fn command_binary(command: &str) -> Option<String> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let after = |flag: &str| {
-        words
-            .windows(2)
-            .find(|pair| pair[0] == flag)
-            .map(|pair| pair[1].to_owned())
+/// Every manifest law as `(page, law)`.
+fn manifest_laws() -> Vec<(String, panproto_reference::json::Value)> {
+    let manifest_text = std::fs::read_to_string(correctness_manifest_path()).unwrap();
+    let manifest = panproto_reference::json::parse(&manifest_text).unwrap();
+    let Some(panproto_reference::json::Value::Object(pages)) = json_member(&manifest, "pages")
+    else {
+        panic!("manifest.pages is not an object");
     };
-    Some(format!("{}::{}", after("-p")?, after("--test")?))
+    pages
+        .iter()
+        .flat_map(|(slug, page)| {
+            json_array(page, "laws")
+                .iter()
+                .map(|law| (slug.clone(), law.clone()))
+        })
+        .collect()
 }
 
-/// The tests named on every `- ... test:` or `- ... tests:` line of the block
-/// whose heading carries `{#anchor}`.
-fn block_named_tests(chapter: &str, anchor: &str) -> Option<Vec<NamedTest>> {
-    let start = chapter.find(&format!("{{#{anchor}}}"))?;
-    let block = &chapter[start..];
-    let block = block.find("\n## ").map_or(block, |end| &block[..end]);
-    let mut named = Vec::new();
-    for line in block.lines() {
-        let Some(rest) = line.strip_prefix("- ") else {
-            continue;
-        };
-        let Some((label, body)) = rest.split_once(": ") else {
-            continue;
-        };
-        if !(label.ends_with(" test") || label.ends_with(" tests")) {
-            continue;
-        }
-        let spans: Vec<&str> = body.split('`').skip(1).step_by(2).collect();
-        let mut pending: Vec<String> = Vec::new();
-        for span in spans {
-            if let Some((name, command)) = span.split_once("; command: ") {
-                if is_test_identifier(name) {
-                    named.push((name.to_owned(), command_binary(command)));
-                }
-            } else if let Some(command) = span.strip_prefix("command: ") {
-                let binary = command_binary(command);
-                named.extend(
-                    std::mem::take(&mut pending)
-                        .into_iter()
-                        .map(|name| (name, binary.clone())),
-                );
-            } else if is_test_identifier(span) {
-                pending.push(span.to_owned());
+/// Every Markdown file below `dir`, as `(path relative to dir, text)`.
+fn markdown_below(dir: &std::path::Path) -> Vec<(String, String)> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
+                out.push((relative.to_owned(), std::fs::read_to_string(&path).unwrap()));
             }
         }
-        named.extend(pending.into_iter().map(|name| (name, None)));
     }
-    Some(named)
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
 }
 
-/// Whether the test source of `<crate>::<binary>` defines `fn <test>`.
+/// One ``- <label> test: `<name>` in `<binary>` `` line.
+fn parse_test_line(line: &str) -> Option<NamedTest> {
+    let (label, body) = line.strip_prefix("- ")?.split_once(": ")?;
+    let (name, binary) = body
+        .strip_prefix('`')?
+        .strip_suffix('`')?
+        .split_once("` in `")?;
+    let is_name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || "_:".contains(ch))
+    };
+    (label.ends_with(" test") && is_name(name) && !binary.contains('`'))
+        .then(|| (name.to_owned(), binary.to_owned()))
+}
+
+/// Every proof block, keyed by its `P-*` anchor, as the list of its lines.
+/// A block runs from the `## ` heading that carries the anchor to the next
+/// `## ` heading. Repeated anchors are reported in `problems`.
+fn proof_blocks(
+    proofs: &[(String, String)],
+    problems: &mut Vec<String>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut blocks = std::collections::BTreeMap::new();
+    for (path, text) in proofs {
+        let mut current: Option<String> = None;
+        for line in text.lines() {
+            if line.starts_with("## ") {
+                current = line
+                    .split_once("{#P-")
+                    .and_then(|(_, tail)| tail.split_once('}'))
+                    .map(|(id, _)| format!("P-{id}"));
+                if let Some(anchor) = &current
+                    && blocks.insert(anchor.clone(), Vec::new()).is_some()
+                {
+                    problems.push(format!("{anchor}: second block in proofs/{path}"));
+                }
+            }
+            if let Some(block) = current.as_ref().and_then(|anchor| blocks.get_mut(anchor)) {
+                block.push(line.to_owned());
+            }
+        }
+    }
+    blocks
+}
+
+/// The tests listed under the block's one `### Tests` heading.
+fn listed_tests(anchor: &str, block: &[String], problems: &mut Vec<String>) -> Vec<NamedTest> {
+    let headings = block.iter().filter(|line| *line == "### Tests").count();
+    if headings != 1 {
+        problems.push(format!("{anchor}: {headings} `### Tests` headings"));
+    }
+    let mut named = Vec::new();
+    for line in block
+        .iter()
+        .skip_while(|line| *line != "### Tests")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter(|line| line.starts_with("- "))
+    {
+        match parse_test_line(line) {
+            Some(test) => named.push(test),
+            None => problems.push(format!("{anchor}: malformed test line: {line}")),
+        }
+    }
+    named
+}
+
+/// Whether a test source of `<crate>::<target>` defines the function the last
+/// segment of `test` names: `tests/<target>.rs` or any file below
+/// `tests/<target>/`.
 fn binary_defines(workspace: &std::path::Path, binary: &str, test: &str) -> bool {
+    fn any_source(path: &std::path::Path, needle: &str) -> bool {
+        if path.is_dir() {
+            std::fs::read_dir(path)
+                .unwrap()
+                .any(|entry| any_source(&entry.unwrap().path(), needle))
+        } else {
+            std::fs::read_to_string(path).is_ok_and(|source| source.contains(needle))
+        }
+    }
     let Some((krate, target)) = binary.split_once("::") else {
         return false;
     };
     let tests = workspace.join("crates").join(krate).join("tests");
-    let needle = format!("fn {test}(");
-    [
-        tests.join(format!("{target}.rs")),
-        tests.join(target).join("main.rs"),
-    ]
-    .iter()
-    .any(|path| std::fs::read_to_string(path).is_ok_and(|source| source.contains(&needle)))
-}
-
-/// Every difference between a law's block-named tests and its consumers.
-fn consumer_drift(
-    workspace: &std::path::Path,
-    law: &panproto_reference::json::Value,
-    named: &[NamedTest],
-) -> Vec<String> {
-    let consumers: Vec<(String, String)> = json_array(law, "consumers")
-        .iter()
-        .filter_map(|consumer| {
-            Some((
-                json_str(consumer, "test")?.to_owned(),
-                json_str(consumer, "binary")?.to_owned(),
-            ))
-        })
-        .collect();
-    let named_names: std::collections::BTreeSet<&str> =
-        named.iter().map(|(name, _)| name.as_str()).collect();
-    let consumer_names: std::collections::BTreeSet<&str> =
-        consumers.iter().map(|(name, _)| name.as_str()).collect();
-    let mut drift = Vec::new();
-    for name in named_names.difference(&consumer_names) {
-        drift.push(format!("block names `{name}`, which is not a consumer"));
-    }
-    for name in consumer_names.difference(&named_names) {
-        drift.push(format!("consumer `{name}` is not named by the block"));
-    }
-    for (name, binary) in named {
-        if let Some(binary) = binary
-            && consumer_names.contains(name.as_str())
-            && !consumers
-                .iter()
-                .any(|(test, held)| test == name && held == binary)
-        {
-            drift.push(format!(
-                "block runs `{name}` in `{binary}`; no consumer does"
-            ));
-        }
-    }
-    for (name, binary) in &consumers {
-        if binary.contains("::") && !binary_defines(workspace, binary, name) {
-            drift.push(format!("consumer `{name}` is not defined in `{binary}`"));
-        }
-    }
-    drift
+    let name = test.rsplit("::").next().unwrap_or(test);
+    let needle = format!("fn {name}(");
+    any_source(&tests.join(format!("{target}.rs")), &needle)
+        || any_source(&tests.join(target), &needle)
 }
 
 #[test]
-fn block_named_tests_are_exactly_the_manifest_consumers() {
-    let manifest_text = std::fs::read_to_string(correctness_manifest_path()).unwrap();
-    let manifest = panproto_reference::json::parse(&manifest_text).unwrap();
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
-    let pages = json_member(&manifest, "pages").unwrap();
-    let panproto_reference::json::Value::Object(pages) = pages else {
-        panic!("manifest.pages is not an object");
-    };
-    let mut strict_drift = Vec::new();
-    let mut strict_laws = 0_usize;
-    for (slug, page) in pages {
-        let chapter_path = workspace
-            .join("book/src/correctness")
-            .join(format!("{slug}.md"));
-        let Ok(chapter) = std::fs::read_to_string(&chapter_path) else {
+fn proof_blocks_list_exactly_the_manifest_consumers() {
+    let workspace = workspace_root();
+    let proofs = markdown_below(&workspace.join("book/src/proofs"));
+    let mut problems = Vec::new();
+    let mut blocks = proof_blocks(&proofs, &mut problems);
+    let laws = manifest_laws();
+    assert_eq!(laws.len(), 206);
+    for (_, law) in &laws {
+        let id = json_str(law, "id").unwrap();
+        let anchor = json_str(law, "anchor").unwrap().replacen("L-", "P-", 1);
+        let consumers: std::collections::BTreeSet<NamedTest> = json_array(law, "consumers")
+            .iter()
+            .map(|consumer| {
+                (
+                    json_str(consumer, "test").unwrap().to_owned(),
+                    json_str(consumer, "binary").unwrap().to_owned(),
+                )
+            })
+            .collect();
+        for (test, binary) in &consumers {
+            if binary.contains("::") && !binary_defines(&workspace, binary, test) {
+                problems.push(format!("{id}: `{test}` is not defined in `{binary}`"));
+            }
+        }
+        let Some(block) = blocks.remove(&anchor) else {
+            problems.push(format!("{id}: no block carries {{#{anchor}}}"));
             continue;
         };
-        let strict = CONSUMER_STRICT_PAGES.contains(&slug.as_str());
-        for law in json_array(page, "laws") {
-            let id = json_str(law, "id").unwrap();
-            let anchor = json_str(law, "anchor").unwrap();
-            let drift = block_named_tests(&chapter, anchor).map_or_else(
-                || vec![format!("no block carries {{#{anchor}}}")],
-                |named| consumer_drift(&workspace, law, &named),
-            );
-            if strict {
-                strict_laws += 1;
-            }
-            for item in drift {
-                let line = format!("{id} ({anchor}): {item}");
-                if strict {
-                    strict_drift.push(line);
-                } else {
-                    eprintln!("consumer drift outside the strict pages: {line}");
-                }
+        let named: std::collections::BTreeSet<NamedTest> =
+            listed_tests(&anchor, &block, &mut problems)
+                .into_iter()
+                .collect();
+        for (test, binary) in named.difference(&consumers) {
+            problems.push(format!(
+                "{id} ({anchor}): lists `{test}` in `{binary}`, which is not a consumer"
+            ));
+        }
+        for (test, binary) in consumers.difference(&named) {
+            problems.push(format!(
+                "{id} ({anchor}): does not list consumer `{test}` in `{binary}`"
+            ));
+        }
+    }
+    for anchor in blocks.keys() {
+        problems.push(format!("{anchor}: a proof block for no manifest law"));
+    }
+    assert!(
+        problems.is_empty(),
+        "proof pages differ from the manifest:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn every_law_anchor_is_on_one_reader_page() {
+    let workspace = workspace_root();
+    let pages = markdown_below(&workspace.join("book/src/correctness"));
+    let redirects = std::fs::read_to_string(workspace.join("book/book.toml")).unwrap();
+    let laws = manifest_laws();
+    let anchors = laws
+        .iter()
+        .map(|(slug, law)| (slug.as_str(), json_str(law, "anchor").unwrap()))
+        .chain([("resolution", RETIRED_ANCHOR)]);
+    let mut problems = Vec::new();
+    for (slug, anchor) in anchors {
+        let forms = [format!("{{#{anchor}}}"), format!("id=\"{anchor}\"")];
+        let holders: Vec<&str> = pages
+            .iter()
+            .flat_map(|(path, text)| {
+                let count: usize = forms.iter().map(|form| text.matches(form).count()).sum();
+                std::iter::repeat_n(path.as_str(), count)
+            })
+            .collect();
+        let [page] = holders.as_slice() else {
+            problems.push(format!(
+                "{anchor}: {} occurrences {holders:?}",
+                holders.len()
+            ));
+            continue;
+        };
+        if *page != format!("{slug}.md") {
+            let target = page.trim_end_matches(".md");
+            let redirect =
+                format!("\"/correctness/{slug}.html#{anchor}\" = \"{target}.html#{anchor}\"");
+            if !redirects.contains(&redirect) {
+                problems.push(format!("{anchor}: book.toml lacks {redirect}"));
             }
         }
     }
-    assert_eq!(strict_laws, 20, "the lenses page registers twenty laws");
     assert!(
-        strict_drift.is_empty(),
-        "block-named tests differ from manifest consumers:\n{}",
-        strict_drift.join("\n")
+        problems.is_empty(),
+        "reader anchors are wrong:\n{}",
+        problems.join("\n")
     );
 }

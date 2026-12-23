@@ -1,23 +1,22 @@
 # Your first schema
 
-This tutorial builds a small `User` schema, parses two records, and reports a missing required field.
+You will build a `User` schema with the [TypeScript](https://www.typescriptlang.org/) SDK and validate two records against it. You need [Node.js](https://nodejs.org/) 20 or later.
 
-The walkthrough uses the [TypeScript](https://www.typescriptlang.org/) SDK. The [Python](../how-to/define-schema/python.md) and [Rust](../how-to/define-schema/rust.md) how-to guides present the same construction through their native APIs.
+## Set up
 
-## Set up the project
-
-[Node.js](https://nodejs.org/) 20 or later is required by `@panproto/core`. Create a project and install the SDK plus [tsx](https://tsx.is/), which runs the TypeScript file directly:
+Create a project that uses ES modules, then install the SDK and [tsx](https://tsx.is/), which runs TypeScript files directly. The program uses top-level `await`, which fails without the `type=module` setting.
 
 ```sh
 mkdir -p my-first-schema/src
 cd my-first-schema
 npm init -y
+npm pkg set type=module
 npm install @panproto/core tsx
 ```
 
-## Build and exercise the schema
+## Build the schema and check records
 
-Create `src/main.ts` with the complete program below:
+Save this program as `src/main.ts`:
 
 ```ts
 import { Panproto } from '@panproto/core';
@@ -47,28 +46,27 @@ schema[Symbol.dispose]();
 p[Symbol.dispose]();
 ```
 
-*Listing 3.1: A complete schema construction and required-field check.*
-
-Run it:
+## Run the program
 
 ```sh
 npx tsx src/main.ts
 ```
 
-The first validation passes, the second reports a missing `name` edge, and the final line emits Alice as JSON. The exact error includes an internal node identifier, but the stable part of the output is:
-
 ```text
 Alice: { isValid: true, errors: [] }
-Missing name: { isValid: false, errors: [ 'MissingRequiredEdge { ... }' ] }
+Missing name: {
+  isValid: false,
+  errors: [
+    'required_edge at node 0: missing required edge user -> user.name (prop name)'
+  ]
+}
 JSON: {"age":30,"name":"Alice"}
 ```
 
-## Read the program from the outside in
+The `atproto` [protocol](../glossary.md#protocol) says which vertex kinds and edges are allowed. Under those rules the program builds a [schema](../glossary.md#schema): one `object` vertex, two value vertices, and a `prop` edge to each. The `required` call makes `name` mandatory, so the second record fails at its root, node 0.
 
-The `atproto` **protocol** supplies the permitted vertex kinds and edge rules. From those rules, the program builds a **schema** with one object vertex, two value vertices, and two property edges, then parses two **instances** against it. `validate()` checks those records, including the required-edge condition used here.
-
-`SchemaBuilder` is immutable in the TypeScript SDK: every call to `vertex`, `edge`, or `required` returns a new builder. `build()` sends the accumulated operations to the [WebAssembly](https://webassembly.org/) engine and returns a `BuiltSchema`. The SDK root and the built schema own WebAssembly handles, which is why the program disposes them explicitly. `Instance` stores encoded bytes rather than a WebAssembly handle and has no `Symbol.dispose` method.
+Each call to `vertex`, `edge` or `required` returns a new builder, and `build()` returns the finished schema. The SDK object and the schema hold [WebAssembly](https://webassembly.org/) memory, which the last two lines release. A parsed [instance](../glossary.md#instance), such as `alice`, needs no release.
 
 ## Next
 
-[Your first migration](./your-first-migration.md) evolves this schema by renaming `age` to `years` and moves Alice forward without losing the original record. [Define a schema from TypeScript](../how-to/define-schema/typescript.md) covers additional builder operations, while [Schemas as theories](../explanation/schemas-as-theories.md) explains why panproto represents a schema as a graph.
+[Your first migration](./your-first-migration.md) renames `age` to `years` and converts Alice.

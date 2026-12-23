@@ -1,58 +1,39 @@
-# Bridge to git
+# Use panproto with git
 
-The git bridge stores a panproto repository beside a source repository and can translate history between the two systems.
+Use this guide to keep a panproto repository inside a git project, or to export its state to git.
 
-## Prerequisites
+## Track the repository in git
 
-A git repository (the host project) and either a `.panproto/` directory inside it or a sibling panproto repository.
-
-## The task
-
-### Sidecar mode
-
-The simplest setup: keep `.panproto/` next to `.git/`. Both are tracked by their own tools; commits to either are independent.
+Keep `.panproto/` next to `.git/`. Each system records its own history:
 
 ```sh
 git add .panproto/
 git commit -m "snapshot panproto state"
 ```
 
-The object names are content hashes, so unchanged objects deduplicate. Git can still report conflicts in refs or other mutable files under `.panproto/`; do not edit stored object contents by hand.
+Objects are named by content hash, so unchanged ones deduplicate. Refs and other mutable files can still conflict in a git merge. A git merge combines files and knows nothing about schemas, so merge schemas with [`schema merge`](./index.md#branch-and-merge), and do not edit files under `.panproto/objects/`.
 
-### Bidirectional translation
-
-`schema git export` writes the current panproto history into a destination git repository:
+## Export to a git repository
 
 ```sh
-schema git export path/to/output-git-repo --repo .
+schema git export path/to/output-repo --repo .
 ```
 
-`schema git import path/to/git-repo HEAD` currently imports into an in-memory store, prints the imported count and temporary panproto ID, then exits without updating `.panproto/`. Use it only as a diagnostic until the command accepts a persistent destination. Export opens `--repo`, creates or opens the destination, and writes the current `HEAD`.
+```text
+Exported 2 file(s) to path/to/output-repo
+Git commit: e94c35c4a3dbabb95d4e2cc47415d1a4f42db258
+```
 
-### git-remote helper
+The export writes the current `HEAD` as one git commit holding `commit.json` and `schema.json`. It creates the destination repository if needed, and does not copy earlier history.
 
-The `panproto-git-remote` crate ships `git-remote-panproto`, a remote helper for a panproto node reached over XRPC. After installing that binary, a node URL has the form `panproto://did:plc:abc123/repository-name`; a local filesystem path is not a valid substitute. See [`crates/panproto-git-remote`](https://github.com/panproto/panproto/tree/main/crates/panproto-git-remote).
+`schema git import <repo> HEAD` reads a git repository into memory, prints a count, and exits without changing `.panproto/`. It is useful only to see whether an import succeeds.
 
-### Merge bridging
+## Use a panproto node as a git remote
 
-A git merge that touches `.panproto/` merges files, not schemas. Perform schema-level work with `schema merge`, then export the resulting history. The CLI has no automatic translation from a git merge to a structural schema merge.
-
-## Verification
+The `git-remote-panproto` binary, shipped with each release, lets git push to and fetch from a panproto node over XRPC:
 
 ```sh
-schema status
-git status
+git remote add node panproto://did:plc:abc123/repository-name
 ```
 
-Inspect both outputs independently. Panproto status concerns its current branch and staged schema; git status concerns files in the host repository. Either side can be dirty while the other is clean.
-
-## Common mistakes
-
-- Three-way text-merging `.panproto/objects/` files. Re-run the schema operation in panproto, then export the result.
-- Mixing the two modes. Choose sidecar or remote-bridge per project; mixing creates ambiguity about which DAG is the source of truth.
-
-## See also
-
-- [Schema version control semantics](../../explanation/vcs-semantics.md).
-- [Init and commit](./init-and-commit.md).
-- [Branch and merge](./branch-and-merge.md).
+The address consists of a node's DID and a repository name, so a local path does not work. See [`panproto-git-remote`](https://github.com/panproto/panproto/tree/main/crates/panproto-git-remote) for installation and the other subcommands.

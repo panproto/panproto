@@ -1,6 +1,6 @@
-# Configuration reference
+# Configuration
 
-The project manifest is `panproto.toml` in the project root. [`load_config`](https://docs.rs/panproto-project/latest/panproto_project/config/fn.load_config.html) returns `Ok(None)` when the file is absent and rejects malformed TOML as `ProjectError::InvalidManifest`.
+This page lists the fields of `panproto.toml`, the project manifest at the project root. [`load_config`](https://docs.rs/panproto-project/latest/panproto_project/config/fn.load_config.html) returns `Ok(None)` when the file is absent and rejects malformed TOML as `ProjectError::InvalidManifest`.
 
 ## Manifest shape
 
@@ -50,9 +50,4 @@ When scanning finds no package markers, `schema init` does not create a manifest
 
 ## Source
 
-The manifest structs and defaults live in [`crates/panproto-project/src/config.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-project/src/config.rs). Project assembly applies them in [`crates/panproto-project/src/lib.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-project/src/lib.rs).
-
-## See also
-
-- [Define a schema from the CLI](../how-to/define-schema/cli.md)
-- [Schema version control: init and commit](../how-to/schema-vcs/init-and-commit.md)
+The structs and defaults are in [`config.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-project/src/config.rs).

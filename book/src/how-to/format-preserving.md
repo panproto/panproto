@@ -1,18 +1,21 @@
-# Round-trip with format preservation
+# Preserve formatting
 
-Choose the format-preserving codec for a JSON, YAML, TOML, XML, or CSV round trip that must satisfy `emit(parse(bytes)) == bytes`. The codec records whitespace, comments, and ordering in a CST complement.
+Use a format-preserving codec when you parse a JSON, YAML, TOML, XML, CSV or TSV file and need to write it back with its whitespace, comments and ordering intact. The `schema` command does not offer this, so you call it from Rust.
 
-Source-code grammars use `emit_pretty` instead. Follow [Parse full ASTs](./parse-full-ast.md) for that procedure and [Source-code emission](../explanation/emit-pretty.md) for its model.
+## Enable the feature
 
-## Prerequisites
+Turn on the `tree-sitter` feature of [`panproto-core`](https://docs.rs/panproto-core/latest/panproto_core/) or [`panproto-io`](https://docs.rs/panproto-io/latest/panproto_io/):
 
-Format preservation is gated behind the `tree-sitter` feature flag on `panproto-core` (or directly on `panproto-io`). The shipped `schema` binary does not enable this feature, so its round-trips are not byte-for-byte: a format-preserving parse or emit requested from the default binary returns canonical output with no layout complement and prints a one-line notice to stderr. Byte preservation requires a build that turns the feature on, for instance a tool built against `panproto-core` with `features = ["tree-sitter"]`, or a direct dependency on `panproto-io` with the same feature. The snippets below assume such a build.
+```toml
+[dependencies]
+panproto-core = { git = "https://github.com/panproto/panproto", tag = "v0.79.0", features = ["tree-sitter"] }
+```
 
-## The task
+The dependency has to come from the Git repository, because the crates on crates.io contain no grammars.
 
-The format-preserving round-trip is exposed by the codec API, not by the shipped CLI. `parse_wtype_preserving` returns the instance together with a complement carrying the CST data the schema does not see, and `emit_wtype_preserving` reconstructs the byte-for-byte original from the pair.
+## Parse and emit
 
-In Rust:
+[`UnifiedCodec`](https://github.com/panproto/panproto/blob/main/crates/panproto-io/src/unified_codec.rs) has a constructor for each format (`UnifiedCodec::tsv` also takes the table vertex's name). `parse_wtype_preserving` returns the instance and a complement that records the layout, and `emit_wtype_preserving` takes both back:
 
 ```rust,no_run
 use panproto_core::io::unified_codec::UnifiedCodec;
@@ -28,21 +31,8 @@ assert_eq!(out, bytes);
 # Ok(()) }
 ```
 
-The complement carries the CST data that the schema does not see. `emit_wtype_preserving` reconstructs the byte-for-byte original from `(instance, complement)`. Constructors exist for JSON, XML, YAML, TOML, and CSV. `UnifiedCodec::tsv` additionally requires the table-vertex name.
+For an unmodified instance the output equals the input byte for byte. If you edit the instance, pass the same complement: the new values are written into the old layout. Do not mix preserving and canonical calls on one file.
 
-Without the `tree-sitter` feature these constructors are compiled out. For code that must run in either build, `ProtocolRegistry` exposes `parse_wtype_preserving_or_canonical` and `emit_wtype_preserving_or_canonical`. With `tree-sitter`, these methods delegate to the preserving codecs. Without it, they return canonical output. Fallback parsing always prints a notice; fallback emission prints one only when a complement was supplied.
+## Build with or without the feature
 
-## Verification
-
-The byte equality is the verification. Property tests in CI check `emit(parse(b)) == b` against a corpus of JSON, YAML, TOML, XML, and CSV files.
-
-## Common mistakes
-
-- Discarding the complement after modifying the instance. The complement contains layout rather than the authoritative field value. Reusing it preserves the original whitespace and ordering around values supplied by the modified instance.
-- Mixing `format-preserving` codec output with non-preserving codec input. The two pipelines are separate; choose one consistently.
-
-## See also
-
-- [Reference: protocol catalog](../reference/protocols.md).
-- [Convert data between formats](./convert-data.md).
-- [Parse full ASTs](./parse-full-ast.md) for tree-sitter parsing of source code.
+The `_preserving` methods above exist only with the feature. `ProtocolRegistry` also has `parse_wtype_preserving_or_canonical` and `emit_wtype_preserving_or_canonical`, which exist in every build. Without the feature they produce canonical output and print a notice to stderr, so formatting is lost. For source code in a programming language, see [Parse source code](./parse-full-ast.md).

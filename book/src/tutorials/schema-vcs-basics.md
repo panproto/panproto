@@ -1,14 +1,10 @@
-# Schema version control basics
+# Schema version control
 
-This tutorial uses the `schema` CLI to commit a TypeScript interface, create a feature branch, and merge the branch into `main`.
+You will commit a TypeScript interface with the `schema` command, change it, and merge a branch. You need the command from [Install](../how-to/install/index.md#cli).
 
-## Prerequisite
+## Set up and commit
 
-Install the `schema` binary by following [Install the CLI](../how-to/install/cli.md). The commands below create a new `vcs-tutorial/` directory.
-
-## Commit the first version
-
-Create the repository and its first source file:
+`schema init` creates a repository in `.panproto/`. `schema add` parses the source file into a schema and stages it, and `schema commit` records it.
 
 ```sh
 mkdir -p vcs-tutorial/src
@@ -27,13 +23,15 @@ schema commit -m "v1 user schema"
 schema log --oneline
 ```
 
-*Listing 5.1: Initializing a repository and committing a parsed TypeScript schema.*
+The last command prints one line per commit. Your hashes will differ.
 
-`schema add` parses `src/user.ts` through the [tree-sitter](https://tree-sitter.github.io/tree-sitter/) registry and stages the resulting schema graph. The commit stores that graph under `.panproto/`. The source file remains an ordinary TypeScript file. Run `schema add` from the repository root so the command can find `.panproto/`.
+```text
+faee677 v1 user schema
+```
 
-## Commit the rename
+## Commit a change
 
-Replace the file with v2, inspect the staged diff, and commit it:
+Rename `age` to `years`, add `email`, and look at the staged diff before committing:
 
 ```sh
 cat > src/user.ts <<'EOF'
@@ -50,13 +48,17 @@ schema commit -m "rename age and add email"
 schema log --oneline
 ```
 
-*Listing 5.2: Staging and committing the second schema state.*
+The diff compares parsed syntax trees, so its report is longer than the two field changes. It contains the new property vertices for `email` and, among many position updates, the line for the rename:
 
-The staged diff compares schema structure rather than source lines. Full-AST parsers also preserve syntax-level structure needed for source round trips, so a source edit may produce more graph changes than the two interface fields alone suggest.
+```text
+  + vertex src/user.ts::User::$2::$8 (property_signature)
+  + vertex src/user.ts::User::$2::$9 (property_identifier)
+  ~ constraint src/user.ts::User::$2::$5: literal-value = age -> years
+```
 
 ## Branch and merge
 
-Create and switch to a feature branch, add `handle`, then merge the branch into `main`:
+Add `handle` on a branch, then merge the branch into `main`:
 
 ```sh
 schema checkout -b feature/handle
@@ -77,12 +79,18 @@ schema merge feature/handle
 schema log --oneline
 ```
 
-*Listing 5.3: Creating a feature branch and merging it into `main`.*
+The merge reports success, and the log shows three commits:
 
-`main` has not moved since the branch was created, so this merge is a fast-forward. The command reports `Merge successful.` and moves the `main` ref to the feature commit.
+```text
+Merge successful.
+Merged schema has 21 vertices, 20 edges.
+104cfce add handle
+6817539 rename age and add email
+faee677 v1 user schema
+```
 
-There is one operational difference from [git](https://git-scm.com/): `schema checkout` moves the schema-history ref but does not rewrite `src/user.ts`. Panproto stores and merges parsed schemas. An editor, build system, or explicit emit step remains responsible for working-source files. `schema log --graph` currently accepts `--graph` but renders the ordinary log, so the examples use `--oneline`.
+Since `main` had not moved, the merge was a fast-forward. One difference from [git](https://git-scm.com/) is that `schema checkout` moves the schema history and leaves `src/user.ts` as it is. You edit or generate source files yourself.
 
 ## Next
 
-The [schema version control how-to](../how-to/schema-vcs/index.md) covers non-fast-forward merges, data versioning, and the git bridge. [Schema version control semantics](../explanation/vcs-semantics.md) describes the three-way structural merge and its commuting-cocone check. [Pushouts and merge](../explanation/semantics/pushouts-and-merge.md) gives the categorical comparison and its limits.
+[Put schemas under version control](../how-to/schema-vcs/index.md) covers merges of diverged branches and merge conflicts.

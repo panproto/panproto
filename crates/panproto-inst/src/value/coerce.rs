@@ -15,13 +15,13 @@
 //! to a value whose text is not the lexeme, or replaced by a default.
 //!
 //! - Under `Float { bits }` a finite numeral t denotes `L(t)`, its IEEE 754
-//!   round-to-nearest-even value at the kind's width (32 bits for
-//!   `bits == 32`, 64 bits for every other width), with a negative-zero
-//!   numeral denoting the negative zero. The numeral is accepted exactly
-//!   when `L(t)` is finite and either equals t, or has t (numerically) as
-//!   its shortest text `C(L(t))` at that width: among the decimals with
-//!   the fewest significant digits that the width reads back as `L(t)`,
-//!   the one closest to `L(t)`, and at an exact tie the one whose last
+//!   round-to-nearest-even value at the kind's width (16 bits for
+//!   `bits == 16`, 32 for `bits == 32`, 64 for every other width), with a
+//!   negative-zero numeral denoting the negative zero. The numeral is
+//!   accepted exactly when `L(t)` is finite and either equals t, or has t
+//!   (numerically) as its shortest text `C(L(t))` at that width: among the
+//!   decimals with the fewest significant digits that the width reads back
+//!   as `L(t)`, the one closest to `L(t)`, and at an exact tie the one whose last
 //!   significant digit is even (ties to even, as ECMA-262 recommends; see
 //!   [`DecimalValue::from_f64_shortest`]). So `0.1` is accepted under a
 //!   32-bit kind and read as the binary32 nearest it,
@@ -38,7 +38,8 @@
 //!   value as that integer written out, held as a significand and a count
 //!   of trailing zeros, so no digit beyond the significand is written.
 //!   Under the fixed-width `Int` kinds the range is checked before any
-//!   digit is expanded.
+//!   digit is expanded; a width of 0 is read as 1 and a width above 128
+//!   as 128.
 //! - Under the other kinds a lexeme is accepted when it is of a class and
 //!   form the kind reads (a boolean literal, a string, an encoding of
 //!   bytes, an RFC 3339 date or time).
@@ -59,8 +60,8 @@
 //! canonical quiet NaN, [`CANONICAL_NAN`] (bits `0x7ff8000000000000`), and
 //! one written with a minus sign (`-nan`, `-NaN`, `-.nan`) as the same NaN
 //! with its sign bit set, [`NEGATIVE_CANONICAL_NAN`] (bits
-//! `0xfff8000000000000`), under both float
-//! kinds and under `Any`. The written sign is carried because a format
+//! `0xfff8000000000000`), under every float
+//! kind and under `Any`. The written sign is carried because a format
 //! that writes it (TOML 1.0 makes `-nan` valid with an
 //! implementation-specific encoding; Preston-Werner 2021, TOML v1.0.0,
 //! Float, stated) would otherwise lose it on a round trip, though the float
@@ -139,10 +140,10 @@ fn fail(lexeme: &Lexeme<'_>, kind: &ScalarKind, reason: FidelityReason) -> Value
 /// Under a declared kind the lexeme is read by the kind's lexical mapping
 /// and accepted or refused as the [module documentation](self) states:
 /// under `Float { bits }` a finite numeral t gives `Float(L(t))`, its IEEE
-/// 754 round-to-nearest-even value at the kind's width (32 bits for
-/// `bits == 32`, else 64), accepted exactly when `L(t)` is finite and
-/// equals t or has t numerically as its shortest text at that width, and
-/// refused with [`FidelityReason::Overflow`] when `L(t)` is infinite and
+/// 754 round-to-nearest-even value at the kind's width (16 bits for
+/// `bits == 16`, 32 for `bits == 32`, else 64), accepted exactly when
+/// `L(t)` is finite and equals t or has t numerically as its shortest text
+/// at that width, and refused with [`FidelityReason::Overflow`] when `L(t)` is infinite and
 /// with [`FidelityReason::PrecisionExceeded`] otherwise. The shortest text
 /// breaks an exact tie to even, so of the two shortest decimals equally
 /// close to a float only the one whose last significant digit is even is
@@ -157,7 +158,7 @@ fn fail(lexeme: &Lexeme<'_>, kind: &ScalarKind, reason: FidelityReason) -> Value
 /// `0x7ff8000000000000`, and one written with a minus sign (`-nan`, `-NaN`)
 /// the same NaN with its sign bit set, [`NEGATIVE_CANONICAL_NAN`], bits
 /// `0xfff8000000000000`, under
-/// both float kinds and under `Any`: the written sign is carried, so a
+/// every float kind and under `Any`: the written sign is carried, so a
 /// format that writes `-nan` (valid TOML 1.0 with an implementation-specific
 /// encoding; Preston-Werner 2021, TOML v1.0.0, Float, stated) gets it back,
 /// although the float value space has one notANumber, written without a
@@ -326,9 +327,11 @@ fn coerce_in_dialect(
 ///   `0x` integers; and decimal numerals with an optional sign, leading
 ///   zeros allowed and either side of the point optional, with no `_`.
 /// - `Yaml11`: the YAML 1.1 type pages (stated): the special floats of
-///   `Yaml12`; `0x`, `0o` and `0b` integers and decimal numerals with `_`
-///   between digits; base 60 integers (`190:20:30`); a leading `0` for
-///   octal; and a float exponent only with a point, so `1e3` is no numeral.
+///   `Yaml12`; `0x` and `0b` integers and decimal numerals, in which `_`
+///   is ignored; base 60 integers (`190:20:30`) and base 60 floats; a
+///   leading `0` for octal, so `017` is 15 and `0o17` is no numeral; and a
+///   float exponent only with a point and a sign, so neither `1e3` nor
+///   `1.0e3` is a numeral.
 /// - `Xsd`: XML Schema 1.1's decimal (`(\+|-)?([0-9]+(\.[0-9]*)?|\.[0-9]+)`,
 ///   Sec 3.3.3) and, under a float kind, double (Sec 3.3.5) with `INF`,
 ///   `+INF`, `-INF` and `NaN`, case-sensitive (W3C 2012, XML Schema 1.1
@@ -931,7 +934,7 @@ fn integral(text: &str) -> Result<ExactInteger, FidelityReason> {
         .ok_or(FidelityReason::ScaleExceeded { max: 0 })
 }
 
-/// An integer of `bits` bits, signed or not.
+/// An integer of `bits` bits, signed or not, with `bits` clamped to 1..=128.
 fn coerce_int(text: &str, bits: u8, signed: bool) -> Result<Value, FidelityReason> {
     let value = integral(text)?;
     let bits = u32::from(bits.clamp(1, 128));
@@ -1343,22 +1346,26 @@ impl FidelityLog {
 ///   value's exact decimal text. So `Float(0.1)` is refused, while
 ///   `Float(0.10000000149011612)`, the binary32 nearest 0.1, is kept: a
 ///   stored value never differs from its input.
+/// - A [`Value::Float`] under `Float { bits: 16 }` is treated the same way
+///   with binary16 in place of binary32 ([`binary16_bits`]): 11 significant
+///   bits and the binary16 exponent range for a finite value, zero low 42
+///   fraction bits for a NaN, an overflow from magnitude 65520, and `max` 5.
 /// - A non-finite [`Value::Float`] under any other float kind is returned
 ///   unchanged, sign and payload included, and refused with
 ///   [`FidelityReason::NonFinite`] under a kind that is not a float kind.
 /// - A [`Value::Int`], [`Value::BigInt`] or [`Value::Decimal`] under
 ///   `Float { bits }` gives `Float(x)` exactly when the kind holds its value
 ///   x exactly (a binary16 value for `bits == 16`, a binary32 value for
-///   `bits == 32`, a binary64 value for every other width; a zero gives the
-///   positive zero), and is refused otherwise: with
+///   `bits == 32`, a binary64 value for every other width; a decimal zero
+///   keeps its sign), and is refused otherwise: with
 ///   [`FidelityReason::Overflow`] when the value rounds to an infinity at
 ///   that width, and with [`FidelityReason::PrecisionExceeded`] else, `max`
 ///   5, 9 or 17. So `Decimal(0.1)` is refused under both 32 and 64 bits,
 ///   though [`coerce`] reads the lexeme `0.1` under them as the float
 ///   nearest it; `Int(16777216)` is kept under 32 bits and `Int(16777217)`
-///   refused. The lexeme route under `Float { bits: 16 }` reads binary64
-///   until a binary16 lexical mapping is stated, so `coerce` of `2049`
-///   there gives `Float(2049.0)` while `Int(2049)` is refused here.
+///   refused. Under `Float { bits: 16 }` both routes refuse 2049, which
+///   binary16 does not hold: [`coerce`] refuses the lexeme `2049` and this
+///   function `Int(2049)`.
 /// - Every other value with a scalar lexeme is [`coerce`] of that lexeme:
 ///   `true` or `false` of class [`LexClass::Bool`] for a boolean, the
 ///   decimal digits of class [`LexClass::Number`] for an integer that fits
@@ -1376,8 +1383,8 @@ impl FidelityLog {
 ///   has no scalar lexeme and is returned unchanged; validation types it.
 ///
 /// An `Ok` result is therefore the kind's reading of the input's lexeme
-/// and, under a float kind, a value equal to the input; coercing it again
-/// returns it unchanged.
+/// and, for a number under a float kind, a value equal to the input;
+/// coercing it again returns it unchanged.
 ///
 /// The two routes into a 32-bit float agree wherever both succeed: for a
 /// finite numeral t, if `coerce(t, Float { bits: 32 })` and

@@ -36,8 +36,8 @@ pub struct Key {
     pub scope: KeyScope,
     /// Equality used for each key part, in key-part order.
     ///
-    /// An empty list means [`KeyEquality::Representation`] for every part.
-    /// It is the legacy form and is omitted from serialized declarations.
+    /// An empty list means [`KeyEquality::Representation`] for every part,
+    /// and is omitted from serialized declarations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equality: Vec<KeyEquality>,
 }
@@ -51,7 +51,14 @@ pub enum KeyEquality {
     Representation,
     /// Exact mathematical equality across numeric representations.
     NumericValue,
-    /// Exact mathematical equality within the selected numeric primitive.
+    /// Exact mathematical equality of two numbers that are assigned the same
+    /// primitive.
+    ///
+    /// Under [`NumericPrimitive::Any`] each number is assigned the primitive
+    /// of its own variant, so an integer never equals a float. A named
+    /// primitive is assigned to both numbers whatever their variants, so it
+    /// gives the same relation as [`KeyEquality::NumericValue`]. If either
+    /// value is not a number, the comparison is by representation.
     NumericValueWithinKind(NumericPrimitive),
     /// SQL numeric equality and the declared text comparison.
     Sql {
@@ -68,11 +75,14 @@ pub enum KeyEquality {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NumericPrimitive {
-    /// The shared integer and decimal primitive.
+    /// The shared integer and decimal primitive, assigned to both numbers.
     Decimal,
-    /// A binary floating-point primitive of the given width.
+    /// A binary floating-point primitive of the given width, assigned to both
+    /// numbers. The numbers are compared by exact value and are not rounded
+    /// to the width.
     Float(u8),
-    /// Select the primitive from the value variant.
+    /// The primitive of each number's own variant: [`Self::Decimal`] for an
+    /// integer or a decimal, and a 64-bit [`Self::Float`] for a float.
     Any,
 }
 

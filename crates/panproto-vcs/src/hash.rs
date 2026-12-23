@@ -854,6 +854,11 @@ fn content_representative(theory: &panproto_gat::Theory) -> Result<panproto_gat:
 /// Implementation expressions are compared as written. Branches of one
 /// constructor (a redundant case analysis) keep their written order.
 ///
+/// `SortExpr::Name(s)` and a `SortExpr::App` of `s` with an empty argument
+/// list compare equal but hash differently. `SortExpr::app` and
+/// `SortExpr::normalize` give the `Name` form, on which equal theories have
+/// equal hashes.
+///
 /// # Errors
 ///
 /// Returns an error if serialization fails.

@@ -1213,6 +1213,18 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_numeric_emission_and_round_trip"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "decimal_route_agreement_is_exact_in_both_directions"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "canonical_routes_keep_extreme_decimal_zero_scale_and_sign"
             }
           ]
         },
@@ -1221,6 +1233,26 @@
           "anchor": "L-value-io-8",
           "references": [
             "panproto_reference::value_io::raw_numeric"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "raw_numeric_preserves_the_written_lexeme_not_only_its_value"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "preserving_routes_keep_extreme_decimal_zero_scale_and_sign"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_toml_cst_numeric_spellings_match_reference"
+            }
           ]
         },
         {
@@ -1241,6 +1273,12 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_duplicate_member_refusals"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "duplicate_member_paths_find_nonadjacent_duplicates_only"
             }
           ]
         },
@@ -1295,6 +1333,18 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_numeric_emission_and_round_trip"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "toml_scalar_paths_preserve_decimal_scale_and_bigint_digits"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "toml_writes_exact_decimals_and_big_integers"
             }
           ]
         },
@@ -1329,6 +1379,18 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "xml_entity_character_refusals_keep_append_stage_precedence"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "standoff_forms_are_left_inverses_and_entities_are_bounded"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::data_format_corpus",
+              "test": "xml_entity_text_canonical_emit_is_node_count_idempotent"
             }
           ]
         },
@@ -1377,6 +1439,18 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_tabular_observables"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "tabular_edge_cases_are_literal"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "tsv_has_no_comment_lines_by_default"
             }
           ]
         },
@@ -1398,6 +1472,18 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_tabular_observables"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "tabular_missing_paths_recognize_only_the_literal_missing_token"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "an_underscore_cell_is_text"
             }
           ]
         },
@@ -1419,6 +1505,18 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_tabular_observables"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "tabular_empty_row_paths_require_one_column_and_an_empty_line"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "one_column_empty_rows_and_tsv_quotes_round_trip"
             }
           ]
         },
@@ -1440,6 +1538,12 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_tabular_observables"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "tabular_edge_cases_are_literal"
             }
           ]
         },
@@ -1461,6 +1565,12 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_value_io",
               "test": "randomized_xml_expanded_names"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "xml_expanded_name_paths_preserve_namespace_then_local_order"
             }
           ]
         },
@@ -1502,6 +1612,20 @@
           "anchor": "L-value-io-20",
           "references": [
             "panproto_reference::value_io::round_trip_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "value_io_oracles_are_independent_and_toml_rejects_reduced_years"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::registry_preserving",
+              "test": "registry_preserving_round_trip_is_byte_equal"
+            }
           ]
         },
         {
@@ -1534,6 +1658,20 @@
           "anchor": "L-value-io-22",
           "references": [
             "panproto_reference::value_io::parse_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "value_io_oracles_are_independent_and_toml_rejects_reduced_years"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::registry_preserving",
+              "test": "registry_preserving_round_trip_is_byte_equal"
+            }
           ]
         },
         {
@@ -1541,6 +1679,20 @@
           "anchor": "L-value-io-23",
           "references": [
             "panproto_reference::value_io::duplicate_member_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "duplicate_member_paths_find_nonadjacent_duplicates_only"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_cst_duplicate_member_refusals_match_reference"
+            }
           ]
         },
         {
@@ -1572,6 +1724,26 @@
           "anchor": "L-value-io-25",
           "references": [
             "panproto_reference::toml::decimal_bigint_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "toml_scalar_paths_preserve_decimal_scale_and_bigint_digits"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "toml_cst_writes_exact_decimals_and_big_integers"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_toml_cst_numeric_spellings_match_reference"
+            }
           ]
         },
         {
@@ -1580,6 +1752,20 @@
           "references": [
             "panproto_reference::xml::bounded_expansion_cst",
             "panproto_reference::xml::expand_entities"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "standoff_forms_are_left_inverses_and_entities_are_bounded"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::data_format_corpus",
+              "test": "xml_entity_text_canonical_emit_is_node_count_idempotent"
+            }
           ]
         },
         {
@@ -1611,6 +1797,26 @@
           "anchor": "L-value-io-28",
           "references": [
             "panproto_reference::tabular::missing_token_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "tabular_missing_paths_recognize_only_the_literal_missing_token"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "an_underscore_cell_is_text"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_tabular_cst_observables_match_reference"
+            }
           ]
         },
         {
@@ -1618,6 +1824,26 @@
           "anchor": "L-value-io-29",
           "references": [
             "panproto_reference::tabular::one_column_empty_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "tabular_empty_row_paths_require_one_column_and_an_empty_line"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-io",
+              "binary": "panproto-io::text_route_repairs",
+              "test": "one_column_empty_rows_and_tsv_quotes_round_trip"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_tabular_cst_observables_match_reference"
+            }
           ]
         },
         {
@@ -1625,6 +1851,20 @@
           "anchor": "L-value-io-30",
           "references": [
             "panproto_reference::tabular::tsv_quote_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::schema_v2",
+              "test": "tabular_edge_cases_are_literal"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-io",
+              "binary": "panproto-io::reference_value_io",
+              "test": "bounded_tabular_cst_observables_match_reference"
+            }
           ]
         },
         {
@@ -1632,6 +1872,14 @@
           "anchor": "L-value-io-31",
           "references": [
             "panproto_reference::xml::expanded_name_cst"
+          ],
+          "consumers": [
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::values_io_direct",
+              "test": "xml_expanded_name_paths_preserve_namespace_then_local_order"
+            }
           ]
         }
       ]
@@ -1662,6 +1910,12 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_theories",
+              "test": "composition_agrees_with_the_reference_outside_the_enumerated_scopes"
             }
           ]
         },
@@ -1737,6 +1991,12 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "randomized_theory_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_theories",
+              "test": "composition_agrees_with_the_reference_outside_the_enumerated_scopes"
             }
           ]
         },
@@ -1812,6 +2072,12 @@
               "crate": "panproto-gat",
               "binary": "panproto-gat::reference_theories",
               "test": "equation_decisions_agree_with_the_reference_on_random_laws"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-gat",
+              "binary": "panproto-gat::reference_theories",
+              "test": "composition_agrees_with_the_reference_outside_the_enumerated_scopes"
             }
           ]
         },
@@ -3803,6 +4069,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_edits",
               "test": "randomized_graph_edit_algebra_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_edits",
+              "test": "graph_edit_algebra_matches_reference_on_every_word_of_the_coverage_scope"
             }
           ]
         },
@@ -3845,6 +4117,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_edits",
               "test": "randomized_table_edit_algebra_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_edits",
+              "test": "table_edits_match_reference_on_every_word_of_the_coverage_scope"
             }
           ]
         },
@@ -3885,6 +4163,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_edits",
               "test": "randomized_tree_edit_algebra_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_edits",
+              "test": "tree_edits_and_lowering_match_reference_on_every_word_of_the_coverage_scope"
             }
           ]
         },
@@ -3932,6 +4216,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_edits",
               "test": "randomized_tree_edit_algebra_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_edits",
+              "test": "graph_edit_algebra_matches_reference_on_every_word_of_the_coverage_scope"
             }
           ]
         },
@@ -3962,6 +4252,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_edits",
               "test": "randomized_table_edit_algebra_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_edits",
+              "test": "table_edits_match_reference_on_every_word_of_the_coverage_scope"
             }
           ]
         },
@@ -4011,6 +4307,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_edits",
               "test": "randomized_graph_edit_algebra_differential"
+            },
+            {
+              "role": "differential",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::reference_edits",
+              "test": "graph_edit_algebra_matches_reference_on_every_word_of_the_coverage_scope"
             }
           ]
         },
@@ -4109,6 +4411,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::compact_reports_match_on_generated_shape_and_case"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation",
+              "test": "status_soundness_over_random_verdict_sets"
             }
           ]
         },
@@ -4176,6 +4484,24 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::incremental_footprints_reports_and_witnesses_match_on_generated_carrier_edits"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "footprint_soundness_and_edit_agreement_hold_on_every_bounded_table_transition"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "footprint_soundness_and_edit_agreement_hold_on_every_bounded_tree_step"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "footprint_soundness"
             }
           ]
         },
@@ -4210,6 +4536,24 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::incremental_footprints_reports_and_witnesses_match_on_generated_carrier_edits"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "footprint_soundness_and_edit_agreement_hold_on_every_bounded_graph_transition"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "footprint_soundness_and_edit_agreement_hold_on_every_bounded_tree_step"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "edit_agreement"
             }
           ]
         },
@@ -4243,6 +4587,24 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::committed_sequences_match_reference_reports_and_admission"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "sequence_law_holds_on_every_bounded_table_sequence"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "sequence_law_holds_on_every_bounded_tree_sequence"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "sequence_agreement"
             }
           ]
         },
@@ -4276,6 +4638,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::incremental_footprints_reports_and_witnesses_match_on_generated_carrier_edits"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_incremental",
+              "test": "every_witness_verifies_and_mutations_fail"
             }
           ]
         },
@@ -4303,6 +4671,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::budget_refusals_match_on_generated_existing_limits"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation",
+              "test": "finite_budget_never_passes_where_unlimited_does_not"
             }
           ]
         },
@@ -4344,6 +4718,18 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::compact_reports_match_on_generated_shape_and_case"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_laws",
+              "test": "the_table_square_commutes"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_laws",
+              "test": "the_tree_square_commutes"
             }
           ]
         },
@@ -4371,6 +4757,18 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::restrict_boundary",
               "test": "randomized_restriction_boundary_matches_on_all_status_pairs"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::restrict_boundary",
+              "test": "restricting_the_probe_under_an_unrelated_schema_fails_at_input"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::restrict_boundary",
+              "test": "restrict_is_validation_then_compilation_then_the_engine"
             }
           ]
         },
@@ -4437,6 +4835,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::key_and_reference_reports_match_on_generated_person_values"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation_laws",
+              "test": "keys_and_references_match_the_oracle"
             }
           ]
         },
@@ -4518,6 +4922,12 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_resolution",
               "test": "randomized::variable_bindings_match_on_generated_bounded_holder_sequences"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::validation",
+              "test": "validation_key_binding_and_form_observables_execute_their_exact_paths"
             }
           ]
         },
@@ -4666,6 +5076,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::annotated_parse_matches_on_generated_existing_numeric_forms"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::validation",
+              "test": "validation_format_observables_distinguish_advisory_and_asserting_use"
             }
           ]
         },
@@ -4687,6 +5103,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::annotated_advisory_matches_on_generated_existing_values"
+            },
+            {
+              "role": "production",
+              "crate": "panproto-inst",
+              "binary": "panproto-inst::validation",
+              "test": "annotated_formats_are_advisory_and_width_formats_use_exact_coercion"
             }
           ]
         },
@@ -4708,6 +5130,12 @@
               "crate": "panproto-inst",
               "binary": "panproto-inst::reference_validation",
               "test": "randomized::assertion_acceptance_matches_on_generated_existing_numeric_forms"
+            },
+            {
+              "role": "reference",
+              "crate": "panproto-reference",
+              "binary": "panproto-reference::validation",
+              "test": "validation_format_observables_distinguish_advisory_and_asserting_use"
             }
           ]
         }
@@ -6380,21 +6808,6 @@
               "crate": "panproto-io",
               "binary": "panproto-io::reference_resolution",
               "test": "non_self_binding_variable_retains_ordinary_lookup_ambiguity"
-            }
-          ]
-        },
-        {
-          "id": "resolution.preserving-registry-product",
-          "anchor": "L-resolution-16",
-          "references": [
-            "panproto_reference::resolution::preserving_registry"
-          ],
-          "consumers": [
-            {
-              "role": "reference",
-              "crate": "panproto-io",
-              "binary": "panproto-io::reference_resolution",
-              "test": "preserving_registry_is_the_ordered_cartesian_product"
             }
           ]
         }

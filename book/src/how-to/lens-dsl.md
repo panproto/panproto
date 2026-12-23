@@ -1,10 +1,10 @@
-# Write lenses in the lens DSL
+# Write a lens document
 
-The lens DSL describes schema-level steps and value-level field transforms in Nickel, JSON, or YAML. Exactly one body variant, such as `steps`, `rules`, `compose`, `auto`, `from_diff`, or `symmetric`, may be present.
+A lens document lists the changes between two versions as steps, in JSON, YAML or [Nickel](https://nickel-lang.org/). Use one to rename fields or change values. You need the `schema` command or the [TypeScript SDK](./install/index.md#typescript). The [lens DSL reference](../reference/lens-dsl.md) lists every step and body form.
 
-## Write a document
+## Write the document
 
-This JSON document renames one property key:
+This document renames a property. Save it as `rename.json`:
 
 ```json
 {
@@ -13,44 +13,144 @@ This JSON document renames one property key:
   "source": "dev.example.user.v1",
   "target": "dev.example.user.v2",
   "steps": [
-    {
-      "rename_field": {
-        "old": "name",
-        "new": "display_name"
-      }
-    }
+    { "rename_field": { "old": "name", "new": "display_name" } }
   ]
 }
 ```
 
-Each step is a single-key object. `--body-vertex` supplies the parent vertex for field-level steps; its default is `record:body`.
+Field steps apply to the children of one vertex, `record:body` unless you say otherwise (`--body-vertex` on the command line, the second argument in the SDKs).
+
+## Compile and apply on the command line
+
+`user-v1.json` is a [schema JSON](./define-schema/index.md#write-schema-json) with `record:body` and two properties, `name` and `age`.
+
+```sh
+schema lens compile rename.json --body-vertex record:body --out compiled.json
+
+echo '{"name":"Alice","age":30}' > user.json
+schema lens apply compiled.json user.json \
+  --protocol atproto \
+  --schema user-v1.json
+```
+
+```text
+{
+  "age": 30,
+  "display_name": "Alice"
+}
+```
+
+Add `--direction backward` to turn the view back; without `--complement` this works only for a lens that loses nothing, such as this rename. The compiled file records the steps in execution order.
+
+In 0.79.0, `schema lens apply` and the TypeScript SDK run a single stage, so in general a document with two or more steps compiles but fails to apply there, with `lens path has 2 normal-form groups; one is required`. Python also accepts several steps, provided that none of them transforms a value. Split a longer change into several documents and apply them in turn, or run all stages from Rust, as shown below.
 
 ## Compile and apply in TypeScript
 
-The TypeScript handle retains both the structural chain and any value transforms:
-
 ```ts
-using chain = p.compileLensDocument(
-  document,
-  'record:body',
-  'json',
-);
-using lens = chain.instantiate(sourceSchema);
+import { Panproto } from '@panproto/core';
 
-const { view, complement } = lens.getJson(
-  inputRecord,
-  'record:body',
-);
-const restored = lens.putJson(view, complement, 'record:body');
+const p = await Panproto.init();
+const schema = p.protocol('atproto').schema()
+  .vertex('record:body', 'object')
+  .vertex('record:body.name', 'string')
+  .edge('record:body', 'record:body.name', 'prop', { name: 'name' })
+  .build();
+
+const document = {
+  id: 'dev.example.rename',
+  source: 'v1',
+  target: 'v2',
+  steps: [{ rename_field: { old: 'name', new: 'display_name' } }],
+};
+
+using chain = p.compileLensDocument(document, 'record:body');
+using lens = chain.instantiate(schema);
+
+const { view, complement } = lens.getJson({ name: 'Alice' }, 'record:body');
+console.log(view);
+console.log(lens.putJson({ display_name: 'Bo' }, complement, 'record:body'));
 ```
 
-`compileLensDocument` accepts a JavaScript object, text, or UTF-8 bytes. JSON is the default format; pass `'yaml'` for YAML. This directional entry point rejects a `symmetric` body, which instead uses the symmetric-lens construction and synchronization APIs. Nickel is not accepted by this WASM entry point because its imports require filesystem resolution.
+```text
+{ display_name: 'Alice' }
+{ name: 'Bo' }
+```
 
-Use `chain.fieldTransforms()` to confirm that `apply_expr` or `compute_field` steps survived compilation. Those transforms are stored beside the chain and do not appear in `chain.toJson()`.
+`compileLensDocument` takes an object, text or UTF-8 bytes; pass `'yaml'` as a third argument for YAML. It does not take Nickel or a `symmetric` body.
 
-## Compile Nickel or files in Rust
+`chain.toJson()` is a summary that drops value changes, and `fromJson` does not accept it. Keep the document and compile it again.
 
-[`panproto-lens-dsl`](https://github.com/panproto/panproto/tree/main/crates/panproto-lens-dsl) resolves the bundled Nickel contract and filesystem imports:
+## Transform field values
+
+`apply_expr` rewrites one field with an [expression](../reference/expression-language.md). Give an `inverse` if edits to the new value must be carried back, and declare `coercion: 'iso'` only if the two expressions undo each other on every value.
+
+```ts
+const counter = p.protocol('atproto').schema()
+  .vertex('record:body', 'object')
+  .vertex('record:body.count', 'integer')
+  .edge('record:body', 'record:body.count', 'prop', { name: 'count' })
+  .build();
+
+using inc = p.compileLensDocument({
+  id: 'dev.example.increment',
+  source: 'v1',
+  target: 'v2',
+  steps: [{ apply_expr: {
+    field: 'count',
+    expr: 'add count 1',
+    inverse: 'sub count 1',
+    coercion: 'iso',
+  } }],
+}, 'record:body');
+using incLens = inc.instantiate(counter);
+
+const got = incLens.getJson({ count: 4 }, 'record:body');
+console.log(got.view);
+console.log(incLens.putJson({ count: 10 }, got.complement, 'record:body'));
+```
+
+```text
+{ count: 5 }
+{ count: 9 }
+```
+
+`compute_field` writes a new value computed from sibling fields. The schema you instantiate against must already declare the target field:
+
+```ts
+const totals = p.protocol('atproto').schema()
+  .vertex('record:body', 'object')
+  .vertex('record:body.count', 'integer')
+  .vertex('record:body.double_count', 'integer')
+  .edge('record:body', 'record:body.count', 'prop', { name: 'count' })
+  .edge('record:body', 'record:body.double_count', 'prop', { name: 'double_count' })
+  .build();
+
+using dbl = p.compileLensDocument({
+  id: 'dev.example.double',
+  source: 'v1',
+  target: 'v2',
+  steps: [{ compute_field: {
+    target: 'double_count',
+    expr: 'mul count 2',
+    coercion: 'projection',
+  } }],
+}, 'record:body');
+using dblLens = dbl.instantiate(totals);
+
+console.log(dblLens.getJson({ count: 4 }, 'record:body').view);
+```
+
+```text
+{ count: 4, double_count: 8 }
+```
+
+An edit to `double_count` is refused, because there is no way to derive a new `count` from it. The rules for what `put` returns are in [Field values under put](../reference/lens-dsl.md#field-values-under-put).
+
+A transform reads the fields of the vertex it is attached to, so attach it to the parent of the fields it needs. An expression that fails or exceeds the [resource limits](../reference/resource-limits.md) fails the conversion of that record, so test boundary values of division, parsing and indexing. `chain.fieldTransforms()` lists the transforms that compilation kept.
+
+## Compile files from Rust
+
+[`panproto-lens-dsl`](https://docs.rs/panproto-lens-dsl/latest/panproto_lens_dsl/) also loads Nickel and resolves imports and named `compose` references in the same directory:
 
 ```rust,no_run
 use std::path::Path;
@@ -65,30 +165,4 @@ println!("{} transform anchors", compiled.field_transforms.len());
 # Ok::<(), panproto_core::lens_dsl::LensDslError>(())
 ```
 
-`load_and_compile` supports `.ncl`, `.json`, `.yaml`, and `.yml`. Named references in a `compose` body resolve against sibling documents in the same directory. `auto` and `from_diff` require the schema-aware `compile_with_schemas` entry point.
-
-## Compile and apply with the CLI
-
-```sh
-schema lens compile lenses/user-v1-to-v2.json \
-  --body-vertex record:body \
-  --out compiled.json
-
-schema lens apply compiled.json user-v1.json \
-  --protocol atproto \
-  --schema user-v1.schema.json
-```
-
-`schema lens compile` writes a `panproto-compiled-lens-v1` artifact. The file contains the structural chain, the value transforms, and an ordered `stages` array. The stages determine whether a value expression runs before or after a structural rename. `schema lens apply` reads this artifact directly and instantiates each stage against the schema produced by the preceding stage. Its current execution boundary accepts the artifact only when normalization yields one group; it refuses a path that must retain two or more ordered groups. The TypeScript, C, and Swift single-lens boundaries have the same restriction.
-
-Raw `ProtolensChain` JSON remains accepted by `schema lens apply`, as does a target schema used for automatic lens generation. A file written by `schema lens generate --save` is a raw structural chain rather than a compiled-lens artifact. It can be applied, but it does not store value transforms derived during automatic generation.
-
-## Verification
-
-In Rust, `CompiledLens::instantiate` returns a `LensPath` rather than one `Lens`, preserving ordered stages that cannot be fused soundly. Run the path's shape-specific `get` and `put` operations on representative instances and retain the returned `PathComplement`. Use `path.src_schema()` and `path.tgt_schema()` for the endpoints. Code that requires the single-lens API, including `panproto_lens::laws::check_laws`, can call `path.into_single()?`; the conversion refuses paths with more than one tree-normal-form group. TypeScript's `LensHandle.checkLaws` remains the binding-level checker. Compilation validates document shape and expression syntax; it does not show that a value transform is total on production data.
-
-## See also
-
-- [Apply field transforms](./field-transforms.md) for `apply_expr` and `compute_field`.
-- [Use lenses](./use-lenses.md) for runtime operations.
-- [Lens DSL: denotational semantics](../explanation/semantics/lens-dsl.md) for the document model.
+`CompiledLens::instantiate` returns a `LensPath` with one lens per stage. Call `into_single` when you need one `Lens`; it fails for a path with more than one stage. The `auto` and `from_diff` bodies need `compile_with_schemas`. Compilation checks the document and the expression syntax, not whether an expression succeeds on your data.

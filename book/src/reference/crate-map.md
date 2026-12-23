@@ -1,6 +1,6 @@
 # Crate map
 
-The workspace contains 36 `panproto-*` crates. This page groups them by dependency role. The repository [`Cargo.toml`](https://github.com/panproto/panproto/blob/main/Cargo.toml) is authoritative for membership, and each crate's manifest is authoritative for features.
+This page lists the 37 `panproto-*` crates of the workspace by role. The repository [`Cargo.toml`](https://github.com/panproto/panproto/blob/main/Cargo.toml) is authoritative for membership, and each crate's manifest is authoritative for features.
 
 ## Theory, schemas, and migration
 
@@ -9,12 +9,13 @@ The workspace contains 36 `panproto-*` crates. This page groups them by dependen
 | `panproto-gat` | Generalized algebraic theory data, checking, morphisms, transforms, colimits, and finite-model evaluation [@cartmell1986generalised]. |
 | `panproto-gat-macros` | `class!` and `inductive!` procedural macros targeting `panproto-gat`. |
 | `panproto-schema` | Schema graph, protocol rules, validation, induction, layout erasure, and canonical digests. |
-| `panproto-inst` | W-type, functor, and graph instances. It also provides compiled migration tables, source-to-target surviving-fragment restriction, \(\Sigma_F\), \(\Pi_F\), target-to-source \(\Delta_F\), complements, and instance-aware expression environments. |
-| `panproto-mig` | Migration existence and compilation, the plain source-to-target restrict-based lift, separate \(\Sigma_F\) and \(\Pi_F\) entry points, schema correspondence search, spans, and total-morphism search. |
+| `panproto-inst` | Tree, table, and graph instances; compiled migration tables; restriction, $\Sigma$, $\Pi$, and $\Delta$; complements. |
+| `panproto-mig` | Migration checking, compilation, and lifting; correspondence search. |
 | `panproto-check` | Breaking-change classification and compatibility reports. |
-| `panproto-protocols` | Built-in semantic protocol definitions, parsers, emitters, and theory registration. |
+| `panproto-protocols` | Built-in protocol definitions, parsers, emitters, and theory registration. |
+| `panproto-reference` | A second implementation of the semantics, used only by tests and not published. |
 
-`panproto-mig::solve` implements exact bucket elimination [@dechter1999bucket], budgeted hybrid search with EDAC* cost propagation [@allouchedegivrykatsirelosschiexzytnicki2015anytime; @larrosaschiex2004solving; @degivryheraszytnickilarrosa2005existential], an all-different constraint for injective mappings [@mccreeshprosser2015backjumping], and McSplit partitioning for isomorphism requests [@mccreeshprossertrimble2017partitioning]. [Searching for a morphism](../explanation/morphism-search.md) defines these paths. [What panproto verifies](../explanation/what-is-verified.md#search-results) states what their certificates establish.
+The search in `panproto-mig::solve` uses bucket elimination [@dechter1999bucket], a budgeted hybrid search with soft arc consistency [@allouchedegivrykatsirelosschiexzytnicki2015anytime; @larrosaschiex2004solving; @degivryheraszytnickilarrosa2005existential], an all-different constraint for injective mappings [@mccreeshprosser2015backjumping], and McSplit partitioning for isomorphisms [@mccreeshprossertrimble2017partitioning]. [Finding correspondences](../explanation/morphism-search.md) explains what the search returns.
 
 ## Lenses, expressions, and DSLs
 
@@ -33,7 +34,7 @@ The workspace contains 36 `panproto-*` crates. This page groups them by dependen
 |---|---|
 | `panproto-io` | Instance-level codecs for native data formats, with optional tree-sitter integration. |
 | `panproto-parse` | Feature-selected tree-sitter full-AST parsing, layout preservation, source emission, and parser registry. |
-| `panproto-grammars` | Vendored tree-sitter grammar build and `group-*` / `lang-*` Cargo features. `group-all` currently names 261 grammars. |
+| `panproto-grammars` | Vendored tree-sitter grammar build and `group-*` / `lang-*` Cargo features. `group-all` names 261 grammars. |
 | `panproto-project` | Directory walking, package detection, manifest configuration, parsing cache, import resolution, and schema coproduct assembly. |
 | `panproto-grammars-all` | Python companion extension containing `group-all`. |
 | `panproto-grammars-functional` | Python companion extension for `group-functional`. |
@@ -77,12 +78,8 @@ The workspace contains 36 `panproto-*` crates. This page groups them by dependen
 | `panproto-py` | `group-*`, `lang-*` | Mirrors grammar selection into the Python extension. The default is `group-core`. |
 | `panproto-c` | `full-parse`, `project`, `git`, `format-preserving`, `full` | Adds the corresponding optional `panproto-core` surfaces. `full` enables all four. |
 | `panproto-wasm` | `format-preserving` | Enables `panproto-core/tree-sitter`. |
-| `panproto-io` | `tree-sitter` | Adds `panproto-parse`, selected data grammars, and tree-sitter support. |
+| `panproto-io` | `tree-sitter` | Adds `panproto-parse`, selected data grammars, and format-preserving codecs. |
 
 `xtask` is a workspace member but not a `panproto-*` library. It contains repository maintenance commands, including CLI-document generation.
 
-## See also
-
-- [Architecture](../explanation/architecture.md)
-- [Rust SDK](./sdk-rust.md)
-- [Protocol catalog](./protocols.md)
+[Architecture](../explanation/architecture.md) shows how these layers depend on each other.

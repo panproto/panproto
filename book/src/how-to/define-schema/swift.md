@@ -1,95 +1,70 @@
 # Define a schema from Swift
 
-## Prerequisites
+Use this page to build a schema as a Swift value, validate it, or parse one from a Lexicon. You need the [Swift package](../install/swift.md).
 
-The `panproto` Swift package, with `libpanproto_c` staged or pinned ([Install the Swift SDK](../install/swift.md)).
+## Build the value
 
-## The task
-
-`Schema` in `PanprotoStructural` is a value. Building one starts nothing, allocates no engine resource, and runs on whatever thread you are already on.
+`Schema` in `PanprotoStructural` is a plain value, and building one does not start the engine.
 
 ```swift
 import PanprotoStructural
 
-var post = Schema(protocol: "geojson")
+var post = Schema(protocol: "atproto")
 post.addVertex(Vertex(id: "post", kind: "record"))
-post.addVertex(Vertex(id: "text", kind: "string"))
-post.addVertex(Vertex(id: "title", kind: "string"))
-post.addEdge(Edge(src: "post", tgt: "text", kind: "prop", name: "text"))
-post.addEdge(Edge(src: "post", tgt: "title", kind: "prop", name: "title"))
-post.addConstraint(Constraint(sort: "maxLength", value: "120"), to: "title")
+post.addVertex(Vertex(id: "post:body", kind: "object"))
+post.addVertex(Vertex(id: "post:body.text", kind: "string"))
+post.addEdge(Edge(src: "post", tgt: "post:body", kind: "record-schema"))
+post.addEdge(Edge(src: "post:body", tgt: "post:body.text", kind: "prop", name: "text"))
+post.addConstraint(Constraint(sort: "maxLength", value: "300"), to: "post:body.text")
 post.addEntry("post")
 ```
 
-Every value here is a plain struct. A `Vertex` carries an `id`, a `kind` drawn from the protocol's recognized vertex kinds, and an optional `nsid`. An `Edge` carries its `src`, `tgt`, structural `kind` (`prop`, `item`, `variant`), and an optional `name`. A `Constraint` attaches a sort and a value to one vertex, and `addEntry` declares which vertices an instance may be rooted at.
+A `Vertex` has an `id`, a `kind` that the protocol recognizes, and an optional `nsid`. A `Constraint` attaches a sort and a value to a vertex, and `addEntry` marks a vertex at which a record may start.
 
-The three adjacency indices the Rust type precomputes are not stored on the Swift value: they are derivable from the edge set, so they are recomputed on the way to the engine and exposed here as accessors.
+## Validate
 
-```swift
-for edge in post.outgoingEdges(from: "post") {
-    print(edge.name ?? edge.kind, "->", edge.tgt)
-}
-```
-
-## Validating against a protocol
-
-Validation is engine work, so it needs a handle on each side and it needs an `await`. `SchemaHandle` ingests the value; `ProtocolHandle.builtin` takes a registered codec by name.
+Validation runs in the engine, on handles, so the calls need `await`:
 
 ```swift
 import Panproto
 import PanprotoStructural
 
-let geojson = try await ProtocolHandle.builtin("geojson")
+let atproto = try await ProtocolHandle.builtin("atproto")
 let handle = try await SchemaHandle.define(post)
-let messages = try await handle.violations(against: geojson)
+let messages = try await handle.violations(against: atproto)
+print(messages.isEmpty ? "valid" : messages.joined(separator: "\n"))
 
-if messages.isEmpty {
-    print("valid")
-} else {
-    for message in messages { print(message) }
-}
+let copy = try await handle.schema()
+precondition(copy.vertexCount == post.vertexCount)
 ```
 
-Both handles free themselves when they go out of scope. Call `release()` when you want the slab entry back sooner, such as inside a loop over many candidate schemas.
+A handle frees its engine resource when it goes out of scope. Call `release()` to free it sooner, for instance inside a loop over many schemas.
 
-To go the other way, ask a handle for its value:
+## Build through the engine
 
-```swift
-let roundTripped = try await handle.schema()
-precondition(roundTripped.vertexCount == post.vertexCount)
-```
-
-## Building through the engine instead
-
-`SchemaBuilder` accumulates the same operations and compiles them in the engine rather than in Swift, which is what you want when the protocol's own build rules should be applied as you go rather than checked at the end.
+`SchemaBuilder` records the same operations and replays them in the engine, which applies the protocol's rules as it builds:
 
 ```swift
 import Panproto
 
-var builder = geojson.schemaBuilder()
+var builder = atproto.schemaBuilder()
 builder.vertex("post", kind: "record")
-builder.vertex("text", kind: "string")
-builder.edge(from: "post", to: "text", kind: "prop", name: "text")
+builder.vertex("post:body", kind: "object")
+builder.edge(from: "post", to: "post:body", kind: "record-schema")
 builder.entry("post")
 
 let built = try await builder.build()
 ```
 
-## Parsing one instead of writing it
-
-Most schemas are not written by hand. An atproto lexicon parses directly:
+## Parse a Lexicon
 
 ```swift
 import Foundation
 import Panproto
-import PanprotoStructural
 
-let lexicon = try Data(contentsOf: lexiconURL)
-let schema = try await SchemaHandle.parseAtprotoLexicon(lexicon)
-print(try await schema.schema().vertexCount, "vertices")
+let data = try Data(contentsOf: URL(fileURLWithPath: "post.json"))
+let parsed = try await SchemaHandle.parseAtprotoLexicon(data)
+print(try await parsed.schema().vertexCount, "vertices")
 ```
 
-## Next steps
-
-- [Build a migration](../build-migration.md) between two versions of this schema.
-- [Swift SDK reference](../../reference/sdk-swift.md) for the engine actor, the handle taxonomy, and the error hierarchy.
+Here `post.json` is any ATProto Lexicon document on disk. The [Swift SDK reference](../../reference/sdk-swift.md) covers handles and errors.

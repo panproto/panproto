@@ -1,131 +1,88 @@
-# Swift SDK reference
+# Swift SDK
 
-The Swift package lives in [`bindings/swift/`](https://github.com/panproto/panproto/tree/main/bindings/swift). It uses Swift 6 language mode and supports macOS 14 and iOS 17. The engine-backed products call [`panproto-c`](https://github.com/panproto/panproto/tree/main/crates/panproto-c). `PanprotoStructural` has no FFI dependency.
-
-See [Install the Swift SDK](../how-to/install/swift.md) for package and library setup.
+This page lists the products, types, and signatures of the [Swift package](https://github.com/panproto/panproto/tree/main/bindings/swift), which uses Swift 6 language mode and supports macOS 14 and iOS 17. [Install the Swift SDK](../how-to/install/swift.md) covers setup, and [Language bindings](./bindings.md) covers what all libraries share.
 
 ## Products
 
-| Product | Public surface | Engine required |
-|---|---|---|
-| `PanprotoStructural` | Codable value types, wire representations, and the CBOR codec | no |
-| `Panproto` | Protocols, schemas, instances, migrations, lenses, checks, theories, expressions, graph operations, I/O, and data sets | yes |
-| `PanprotoVcs` | In-memory schema version control | yes |
-| `PanprotoParse` | Full-AST parsing, behind `PANPROTO_PARSE` | yes |
-| `PanprotoProject` | Multi-file project assembly, behind `PANPROTO_PROJECT` | yes |
-| `PanprotoGit` | Git import, behind `PANPROTO_GIT` | yes |
+| Product | Contents | Package trait | Library feature |
+|---|---|---|---|
+| `PanprotoStructural` | Codable values and the CBOR codec; no engine | | |
+| `Panproto` | Protocols, schemas, instances, migrations, lenses, checks, theories, expressions, graphs, I/O, data sets | | |
+| `PanprotoVcs` | In-memory version control | | |
+| `PanprotoParse` | Source-code parsing | `PANPROTO_PARSE` | `full-parse` |
+| `PanprotoProject` | Multi-file projects | `PANPROTO_PROJECT` | `project` |
+| `PanprotoGit` | Git import | `PANPROTO_GIT` | `git` |
 
-The three gated products remain present when their traits are disabled, but their gated declarations are not compiled. Each trait also requires a `libpanproto_c` built with the corresponding Rust feature.
+A trait and the linked library must agree, or the build fails at link time.
 
 ## Values and handles
 
-`PanprotoStructural` contains Swift values such as `Schema`, `Instance`, `Migration`, `Complement`, `SchemaSpan`, and `FoundMorphism`. These values use ordinary Swift ownership and do not require release calls.
-
-Engine resources are subclasses of `PanprotoHandle`:
+`Schema`, `Instance`, `Migration`, `Complement`, `SchemaSpan`, and `FoundMorphism` are Swift values. Engine resources are subclasses of `PanprotoHandle`:
 
 | Handle | Resource |
 |---|---|
-| `ProtocolHandle` | A protocol specification loaded by the engine |
-| `SchemaHandle` | A schema stored in the engine |
-| `MigrationHandle` | A compiled migration payload without retained source and target schema handles. Operations reconstruct minimal schemas when needed. |
-| `CompiledMigrationHandle` | A migration compiled against source and target schemas |
-| `ProtolensChainHandle`, `SymmetricLensHandle` | Engine-backed lens resources |
-| `IoRegistryHandle` | Protocol-specific instance parsers and emitters |
-| `TheoryHandle`, `ModelHandle` | Generalized algebraic theories and models |
-| `DataSetHandle` | Versioned data associated with schema commits |
-| `RepositoryHandle` | A `PanprotoVcs` repository |
-| `AstRegistryHandle` | A `PanprotoParse` parser registry |
-| `ProjectBuilderHandle`, `ProjectSchemaHandle` | `PanprotoProject` resources |
+| `ProtocolHandle`, `SchemaHandle` | A protocol; a schema |
+| `MigrationHandle` | A compiled migration without its schema handles |
+| `CompiledMigrationHandle` | A migration compiled against two schemas |
+| `ProtolensChainHandle`, `SymmetricLensHandle` | Lenses |
+| `IoRegistryHandle` | Data parsers and emitters |
+| `TheoryHandle`, `ModelHandle` | Theories and models |
+| `DataSetHandle`, `RepositoryHandle` | Versioned data; a repository |
+| `AstRegistryHandle` | A source parser registry |
+| `ProjectBuilderHandle`, `ProjectSchemaHandle` | Project assembly |
 
-`SchemaBuilder` and `MigrationBuilder` are Swift structs. Their mutating methods update the builder value. `MigrationBuilder.build()` returns a `Migration`, which can then be compiled against two schema handles.
+`SchemaBuilder` and `MigrationBuilder` are structs with mutating methods.
 
-## Engine isolation
+## The engine actor
 
-Every operation that consumes a handle is isolated to the `PanprotoEngine` global actor. The C ABI protects its resource slab and last-error slot with process-global mutexes, so a handle is valid from any thread. The error slot holds only one pending envelope, however, and an interleaved failure can overwrite it before Swift drains it. The actor's pinned serial executor keeps each call and error drain together and makes the engine's serial contention visible to Swift concurrency. Calls from outside the actor consequently use `await`:
+Every operation on a handle is isolated to the `PanprotoEngine` global actor, so callers outside it use `await`. The actor runs on one thread, which keeps each call together with the reading of the engine's single error slot.
 
 ```swift
-let protocolHandle = try await ProtocolHandle.builtin("atproto")
+let atproto = try await ProtocolHandle.builtin("atproto")
 let schema = try await SchemaHandle.parseAtprotoLexicon(lexicon)
 ```
 
-`PanprotoEngine.run` can group several synchronous engine calls in one actor-isolated closure:
+To group several calls in one actor hop, use `PanprotoEngine.run`:
 
 ```swift
-let result = try await PanprotoEngine.run {
-    try schema.violations(against: protocolHandle)
+let messages = try await PanprotoEngine.run {
+    try schema.violations(against: atproto)
 }
 ```
 
-Engine calls perform synchronous work once scheduled. Task cancellation does not interrupt a call already executing in the C ABI.
+Cancelling a task does not interrupt a call already running.
 
-## Migration and lens operations
+## Migrations and lenses
 
-`CompiledMigrationHandle` supplies both migration and asymmetric-lens operations:
+`CompiledMigrationHandle` has:
 
-```swift
-func lift(_ instance: Instance) throws(PanprotoError) -> Instance
-func get(_ source: Instance) throws(PanprotoError) -> LensProjection
+```text
+func lift(_ record: Instance) throws(PanprotoError) -> Instance
+func get(_ record: Instance) throws(PanprotoError) -> LensProjection
 func put(view: Instance, complement: Complement) throws(PanprotoError) -> Instance
+func checkLaws(_ instance: Instance) throws(PanprotoError) -> LawCheckResult
 ```
 
-`LensProjection` carries the view and the complement captured during `get`. Pass that complement to `put`. Complements are tied to the source schema and may conflict when composed.
+`LensProjection` carries the view and complement. `checkLaws` tests the round-trip laws at the instance you supply and returns a result instead of throwing when a law fails.
 
-For a compiled schema mapping \(S\to T\), `lift` accepts an \(S\)-instance and returns the surviving fragment as a \(T\)-instance. It wraps the restrict-based Rust `mig::lift_wtype`. It is neither the left Kan extension \(\Sigma_F\) nor precomposition \(\Delta_F\). `get` has the same source-to-target direction and captures the complement. `put` accepts the target view and complement and reconstructs a source instance.
+## Search
 
-Law-checking methods return `LawCheckResult` rather than throwing when a gate is false. They can still throw when the operation itself cannot be evaluated. `checkLaws` runs GetPut, PutGet, finite-basis totality, PutTwice complement stability, and congruence at the supplied source instance. It is not a proof for all instances or edits.
+`SchemaHandle` has:
 
-## Morphism and span search
-
-Search methods are defined on `SchemaHandle`:
-
-```swift
-func findMorphisms(
-    to target: SchemaHandle,
-    options: MorphismSearchOptions = MorphismSearchOptions()
-) throws(PanprotoError) -> [FoundMorphism]
-
-func findBestMorphism(
-    to target: SchemaHandle,
-    options: MorphismSearchOptions = MorphismSearchOptions()
-) throws(PanprotoError) -> FoundMorphism?
-
-func findSpan(
-    to target: SchemaHandle,
-    in protocolHandle: ProtocolHandle,
-    options: MorphismSearchOptions = MorphismSearchOptions(),
-    constraints: MorphismDomainConstraints = MorphismDomainConstraints()
-) throws(PanprotoError) -> SchemaSpan
+```text
+func findMorphisms(to target: SchemaHandle,
+                   options: MorphismSearchOptions = .init()) throws(PanprotoError) -> [FoundMorphism]
+func findBestMorphism(to target: SchemaHandle,
+                      options: MorphismSearchOptions = .init()) throws(PanprotoError) -> FoundMorphism?
+func findSpan(to target: SchemaHandle, in protocolHandle: ProtocolHandle,
+              options: MorphismSearchOptions = .init(),
+              constraints: MorphismDomainConstraints = .init()) throws(PanprotoError) -> SchemaSpan
 ```
 
-`findMorphisms` returns total morphisms that attain the optimum. An empty array means that no total morphism exists. The Swift array does not expose the Rust `MorphismList.truncated` field, so callers cannot distinguish complete enumeration of tied optima from an answer stopped by the engine cap.
+`SchemaSpan.overlap()` returns the matched pairs for use in a pushout.
 
-`findSpan` admits a partial match and may return an empty apex. The protocol handle is required because the induced apex is validated as a schema. The span result is a Swift value. Call `SchemaSpan.overlap()` when the identification pairs for a pushout are needed.
+## Ownership and errors
 
-## Ownership
+A handle is released when it is deinitialized; `release()` does it early and is idempotent. Do not use a handle after releasing it, because the engine may have reused its slot. Operations throw `PanprotoError`, whose cases name the area (`parse`, `migration`, `lens`, `schemaValidation`, `check`, `existenceCheck`, `expr`, `gat`, `io`, `vcs`, `gitBridge`, `project`) and carry the status, operation name, and any error details.
 
-Each `PanprotoHandle` owns one engine slab entry. `release()` returns that entry early and is idempotent. If a live handle reaches deinitialization, its release is queued onto the engine thread. Do not call engine operations on a handle after releasing it. The engine reports the slab index as invalid or may have reused it for another resource.
-
-## Errors
-
-Public engine operations use typed throws with `PanprotoError`. Its cases identify the operation domain, including `parse`, `migration`, `lens`, `schemaValidation`, `check`, `existenceCheck`, `expr`, `gat`, `io`, `vcs`, `gitBridge`, and `project`. Each case carries a `Detail` containing the raw status, operation name, optional error envelope, and any recognized structured fault.
-
-## Package traits
-
-| SwiftPM trait | Product declarations enabled | Required Rust feature |
-|---|---|---|
-| `PANPROTO_PARSE` | `PanprotoParse` | `full-parse` |
-| `PANPROTO_PROJECT` | `PanprotoProject` | `project` |
-| `PANPROTO_GIT` | `PanprotoGit` | `git` |
-
-The linked C library and selected package traits must agree. Enabling a trait while linking a library without the corresponding symbols fails at link time.
-
-## Boundary limits
-
-`PanprotoStructural` can decode, encode, compare, and transform its value types without starting the engine. Validation, migration compilation, lens execution, search, law checks, and other semantic operations require an engine-backed product. The Swift API exposes only operations exported by `panproto-c`. Rust APIs with no C entry point are not available through this binding.
-
-## See also
-
-- [Install the Swift SDK](../how-to/install/swift.md)
-- [Define a schema from Swift](../how-to/define-schema/swift.md)
-- [Find a span between two schemas](../how-to/spans.md)
-- [Architecture](../explanation/architecture.md)
+Only operations that `panproto-c` exports are available from Swift.

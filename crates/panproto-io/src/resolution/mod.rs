@@ -32,9 +32,13 @@
 //! with no syntactic placement or no writer, a reference that its writer
 //! cannot write so that it resolves back to its target, a span that a text
 //! edit leaves out of range or off a unit boundary, and a changed external
-//! context. An admitted view is put to the source whose resolution is the
-//! view itself, up to the presentation ids of synthesized carriers, so the
-//! five laws of [`check_resolution_laws`] hold on the admitted domain.
+//! context. Admission does not guarantee that [`Resolution::put`] succeeds:
+//! a provider, context, identity or allocation failure is an operational
+//! error that put reports. When put succeeds, it returns a source whose
+//! resolution is the view itself, up to the presentation ids of synthesized
+//! carriers. [`check_resolution_laws`] checks the five laws on the views put
+//! accepts. The laws about renaming those ids also assume a provider whose
+//! results do not depend on them, which the trait cannot enforce.
 
 mod build;
 mod canonical;

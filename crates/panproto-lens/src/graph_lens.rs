@@ -233,8 +233,11 @@ pub fn check_laws_exhaustive(
 ///
 /// # Errors
 ///
-/// Identity errors precede put-domain errors. Otherwise this is total on
-/// the domain accepted by [`check_put_domain`].
+/// Returns an identity error when the complement does not belong to
+/// `lens`, and otherwise the first violation of [`check_put_domain`]. A
+/// view that [`check_put_domain`] accepts can still be refused: the last
+/// step runs [`get`] on the restored source, and put returns that source
+/// only when its view is equivalent to `view`.
 pub fn put(
     lens: &Lens,
     view: &GInstance,

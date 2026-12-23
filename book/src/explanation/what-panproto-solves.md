@@ -1,31 +1,39 @@
-# What panproto solves
+# What panproto does
 
-Changing a schema usually creates a corresponding data problem. A renamed field may require only a direct correspondence, while a split record or retired variant may require a default, a value transform, or saved information. When those decisions live only in migration scripts, it can be difficult to compare them with the schemas that they connect.
+When you change a schema, the records written under the old version have to be converted, and the programs that read them have to be updated. panproto represents the change itself as data that it can check and apply. That is, it can compare two schemas, find or check the correspondence between them, convert records in both directions, and store the versions in a history that supports branches and merges.
 
-panproto represents a schema change as structured data. It can compare two schemas, classify their compatibility, compile a migration between them, and apply that migration to schema-typed data. The same representations support histories of schema objects and structural three-way merge. The [protocol catalog](../reference/protocols.md) records the formats for which parsers or other protocol support are registered.
+## An example
 
-These operations depend on the **protocol-theory model**. A protocol identifies the theories used to describe its schema and instance structure. A parsed schema supplies the concrete types, fields, constraints, and related metadata governed by those theories. [Schemas as theories](./schemas-as-theories.md) develops this distinction.
+A `user` record has the fields `name`, a string, and `age`, an integer. A new version renames `name` to `display_name`. The command `schema diff --detect-renames` compares the two [ATProto](https://atproto.com/) Lexicon files and reports:
 
-*Prerequisites:* familiarity with fields, records, and schema versions. No category theory is assumed.
+```text
+4 change(s) detected:
+  + vertex com.example.user:body.display_name (string)
+  - vertex com.example.user:body.name (string)
+  + edge com.example.user:body -> com.example.user:body.display_name (prop) display_name
+  - edge com.example.user:body -> com.example.user:body.name (prop) name
 
-## Compare and classify schema changes
+Detected renames:
+  vertex com.example.user:body.name -> com.example.user:body.display_name (confidence: 0.30)
+```
 
-A structural diff records additions, removals, renames, and modifications. The compatibility classifier then assigns the report one of three classifications: fully compatible, backward compatible, or breaking. A `CompatReport` retains the classification together with its breaking and non-breaking findings, which allows a CI job to reject changes under a chosen policy.
+A *vertex* is a type or field, and an *edge* connects a record to its field. The diff sees one field removed and one added, and the last line proposes that the two are the same field.
 
-## Compile and apply migrations
+Once you accept that proposal, panproto has a *migration*, which records that `name` corresponds to `display_name`. The migration converts `{"name": "Alice", "age": 30}` to `{"display_name": "Alice", "age": 30}`.
 
-A migration records correspondences from a source schema to a target schema together with any required value transforms. Compilation checks that the correspondence preserves the relevant schema structure before producing the tables used to transform data. If a forward transformation discards source information, a lens may retain that information in a complement for a later backward update. [Migrations as morphisms](./migrations-as-morphisms.md) describes compilation and data movement; [Lenses and round-trip laws](./lenses-roundtrip.md) describes complements and the available law checks.
+## One representation for every schema language
 
-## Record and merge schema histories
+A schema language such as ATProto Lexicon, SQL or Protobuf is described to panproto by a *protocol*, which states what kinds of types and fields its schemas may contain. Every parser produces the same graph structure, so each operation is written once and applies to every language in the [protocol catalog](../reference/protocols.md). [Schemas, protocols and theories](./schemas-as-theories.md) explains how one structure can describe them all.
 
-The version-control layer stores schemas, migrations, data sets, and related metadata as content-addressed objects. Its commands expose commits, branches, tags, diffs, blame, and structural merge over those objects. When two branches make incompatible structural changes, merge returns typed conflict descriptions for explicit resolution. [Schema version control semantics](./vcs-semantics.md) gives the details and limits of this construction.
+Four groups of operations work on that structure:
 
-## Scope
+- Comparing schemas. A structural diff lists what was added, removed and modified. A compatibility check then classifies the change as fully compatible, backward compatible or breaking, which a CI job can act on.
+- Converting data. A migration is checked against both schemas and then applied to records. [Migrations and moving data](./migrations-as-morphisms.md) covers this step, and [Finding correspondences](./morphism-search.md) covers the search that proposes a migration.
+- Converting data back. If the new schema has no `age` field, the converter can save the age separately and restore it later. [Lenses and complements](./lenses-roundtrip.md) explains how.
+- Keeping a history. Schemas, migrations and data sets are stored in a repository with commits, branches and tags. [Version control and merge](./vcs-semantics.md) explains what a merge accepts and what it refuses.
 
-panproto does not supply application behavior that a schema leaves unspecified, deploy a migration, or replace a database. It operates on schema documents and schema-typed data. Its outputs include structural reports, compiled migrations, converted data, and repository objects.
+## What panproto does not do
 
-## See also
+A diff cannot distinguish a rename from the removal of one field and the addition of an unrelated one. panproto thus proposes a correspondence with a score, and you confirm or correct it. A change of meaning that leaves the schema unchanged, such as a field that switches from metres to feet, is invisible to all of these operations.
 
-- [Schemas as theories](./schemas-as-theories.md) for the common representation used across schema languages.
-- [Migrations as morphisms](./migrations-as-morphisms.md) for the structure and execution of migrations.
-- [Schema version control semantics](./vcs-semantics.md) for structural history and merge.
+panproto reads and writes schemas, records and repository objects. It does not deploy a migration to a running database or decide when readers should switch versions.
