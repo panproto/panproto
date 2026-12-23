@@ -103,7 +103,7 @@ blake3 = "1"
 
 # Git plumbing (vendored libgit2 + openssl so the git bridge builds without
 # system libraries; features are shared by every git-using crate)
-git2 = { version = "0.21", features = ["vendored-libgit2", "vendored-openssl"] }
+git2 = { version = "0.22", features = ["vendored-libgit2", "vendored-openssl"] }
 
 # Benchmarking
 divan = "0.1.21"
