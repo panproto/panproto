@@ -1,56 +1,65 @@
 # panproto-git-remote
 
 [![crates.io](https://img.shields.io/crates/v/panproto-git-remote.svg)](https://crates.io/crates/panproto-git-remote)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-git-remote)](https://crates.io/crates/panproto-git-remote)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Git remote helper for `panproto://` URLs. The crate installs the
-`git-remote-panproto` binary.
+A [Git remote helper](https://git-scm.com/docs/gitremote-helpers) for `panproto://` URLs.
+
+## Overview
+
+The crate builds the `git-remote-panproto` binary, which Git invokes for `panproto://` remotes. On push it imports Git commits with [`panproto-git`](https://docs.rs/panproto-git) and sends them with [`panproto-xrpc`](https://docs.rs/panproto-xrpc); on fetch it translates in the other direction.
 
 ## Installation
 
-Install the Git remote helper with Cargo:
-
 ```sh
-cargo install panproto-git-remote
-command -v git-remote-panproto
+# Homebrew
+brew install panproto/tap/panproto-git-remote
+
+# Linux or macOS
+curl --proto '=https' -LsSf \
+  https://github.com/panproto/panproto/releases/latest/download/panproto-git-remote-installer.sh | sh
+
+# Windows PowerShell
+powershell -ExecutionPolicy ByPass -c \
+  "irm https://github.com/panproto/panproto/releases/latest/download/panproto-git-remote-installer.ps1 | iex"
+
+# Cargo, from the Git repository
+cargo install --git https://github.com/panproto/panproto panproto-git-remote
 ```
+
+The release installers, the Homebrew formula and a Git install include the `group-core` grammars (Python, JavaScript, TypeScript, Java, C#, C++, PHP, Bash, C, Go and Rust). `cargo install panproto-git-remote` from crates.io also builds, but the result has no grammars, so it stores every file as raw text or bytes.
 
 ## Usage
 
 ```sh
-# Pre-import commits into the shared warm cache. HEAD is the default revspec.
+git remote add node panproto://<did>/<repo>
+git push node main
+
+# Import commits into the cache ahead of a push (default revision: HEAD).
 git-remote-panproto warm [<revspec>]
 
-# Install the post-commit hook that updates that warm cache.
+# Install a post-commit hook that keeps the cache warm.
 git-remote-panproto install-hooks
 ```
 
-## Operation
+## Environment variables
 
-Git invokes the binary as `git-remote-panproto <remote> <url>`. The helper implements
-the remote-helper `capabilities`, `list`, `fetch`, and `push` exchanges. Push imports
-Git commits through `panproto-git` and sends panproto objects through `panproto-xrpc`.
-Fetch performs the reverse translation for the requested remote ref.
+A push reads its token from the first of `PANPROTO_PUSH_TOKEN` and `PANPROTO_TOKEN` that is set. `PANPROTO_NODE_URL` sets the node's HTTP base. The `cospan://` prefix and the `COSPAN_*` variables are accepted as fallbacks.
 
-Per-remote state is stored below `$GIT_DIR/panproto-cache/<remote>/`. If that cache is
-absent and a legacy `$GIT_DIR/cospan-cache/<remote>/` store exists, the helper uses the
-legacy store. Blob and commit marks make later translations incremental, subject to
-the contents of those caches.
+## Caveats
 
-Translation retains author display names, timestamps, messages, and mapped parent
-links. It does not retain Git author email because panproto commits have no email
-field. Export synthesizes `<author>@panproto`.
+Commits keep author names, timestamps, messages and parent links, but not author email addresses. Export writes `<author>@panproto`. Per-remote state is kept under `$GIT_DIR/panproto-cache/<remote>/`.
 
-The legacy `cospan://` URL prefix remains accepted.
+## Related crates
 
-## Authentication
+- [`panproto-git`](https://docs.rs/panproto-git): the translation
+- [`panproto-xrpc`](https://docs.rs/panproto-xrpc): the node client
+- [`panproto-vcs`](https://docs.rs/panproto-vcs): the object store
 
-Push operations read the first available variable in this order:
+## Minimum supported Rust version
 
-1. `PANPROTO_PUSH_TOKEN`
-2. `PANPROTO_TOKEN`
-3. `COSPAN_PUSH_TOKEN`
-4. `COSPAN_TOKEN`
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

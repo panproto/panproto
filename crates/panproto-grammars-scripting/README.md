@@ -1,28 +1,8 @@
 # panproto-grammars-scripting
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+The Rust extension module behind the [`panproto-grammars-scripting`](https://pypi.org/project/panproto-grammars-scripting/) Python package, which provides Python, Ruby, Lua, Bash, Perl, R, Julia, Nushell and Fish.
 
-Python companion extension for the `group-scripting` grammars: Python, Ruby, Lua, Bash, Perl, R, Julia, Nushell, and Fish.
-
-## Installation
-
-Python users should install the matching companion package:
-
-```sh
-pip install panproto-grammars-scripting
-```
-
-This Rust crate is an internal extension target and is not published separately.
-
-## How it works
-
-This crate is an unpublished pyo3 cdylib. Its dependency on `panproto-grammars` disables default features and enables only `group-scripting`. The build includes only enabled grammars whose vendored sources are present and compile successfully.
-
-The Python module is named `panproto_grammars_scripting._impl`. It exports `grammars_metadata()`, which returns the grammar name, extensions, tree-sitter language pointer, `node-types.json`, and optional tags-query and `grammar.json` data for each compiled grammar.
-
-The wheel metadata is in `bindings/python-grammars-scripting/pyproject.toml`. It registers the module under the `panproto.grammars` entry-point group. `panproto.AstParserRegistry()` loads that entry point when it constructs a registry. Duplicate names already supplied by the core wheel or another pack are ignored.
-
-Rust applications should depend on `panproto-grammars` with the required feature flags. This crate has `publish = false` and exists only to build the Python wheel.
+This crate is not published to crates.io (`publish = false`). It enables the `group-scripting` feature of [`panproto-grammars`](https://docs.rs/panproto-grammars) and is built with [maturin](https://www.maturin.rs/) from [`bindings/python-grammars-scripting`](../../bindings/python-grammars-scripting). Rust applications should depend on `panproto-grammars` directly.
 
 ## License
 

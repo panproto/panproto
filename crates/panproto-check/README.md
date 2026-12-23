@@ -2,63 +2,67 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-check.svg)](https://crates.io/crates/panproto-check)
 [![docs.rs](https://docs.rs/panproto-check/badge.svg)](https://docs.rs/panproto-check)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-check)](https://crates.io/crates/panproto-check)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Computes and classifies structural differences between panproto schemas.
+Diffs two schemas and classifies the change as compatible or breaking.
+
+## Overview
+
+`diff` compares two `Schema` values. `classify` reads the result against a `Protocol` and returns a `CompatReport` with a `Classification` of fully compatible, backward compatible or breaking. Reports render as text or JSON and can be grouped by scope.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-check
+cargo add panproto-check panproto-protocols panproto-schema
 ```
 
-## Usage
+## Example
 
 ```rust
 use panproto_check::{Classification, classify, diff, report_text};
+use panproto_protocols::atproto;
+use panproto_schema::SchemaBuilder;
 
-let schema_diff = diff(&old_schema, &new_schema);
-let report = classify(&schema_diff, &protocol);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let protocol = atproto::protocol();
+    let old = SchemaBuilder::new(&protocol)
+        .vertex("post", "record", None)?
+        .vertex("post:body", "object", None)?
+        .vertex("post:body.text", "string", None)?
+        .edge("post", "post:body", "record-schema", None)?
+        .edge("post:body", "post:body.text", "prop", Some("text"))?
+        .entry("post")
+        .build()?;
+    let new = SchemaBuilder::new(&protocol)
+        .vertex("post", "record", None)?
+        .vertex("post:body", "object", None)?
+        .edge("post", "post:body", "record-schema", None)?
+        .entry("post")
+        .build()?;
 
-if report.classification == Classification::Breaking {
-    eprintln!("{}", report_text(&report));
+    let report = classify(&diff(&old, &new), &protocol);
+    if report.classification == Classification::Breaking {
+        eprintln!("{}", report_text(&report));
+    }
+    assert_eq!(report.classification, Classification::Breaking);
+    Ok(())
 }
 ```
 
-## Processing model
+## Caveats
 
-`diff` compares every field of `Schema`, including vertices, edges, required edges,
-constraints, hyper-edges, namespace identifiers, variants, ordering, recursion,
-usage modes, spans, nominal identity, and schema enrichments. `classify` then applies
-the supplied `Protocol` to the resulting `SchemaDiff`.
+The classifier is conservative: a constraint change whose direction it cannot order is treated as breaking. Use `classify_with_schemas` to also detect a downgrade in a stored coercion class.
 
-The classifier is conservative. Vertex removals and kind changes are breaking.
-Adding or removing a required edge is breaking. Variant, ordering, and recursion
-changes are also breaking. Constraint changes are classified as tightening or
-relaxing when the sort has a known ordering; unknown cases fail closed. An edge
-removal is breaking when its kind is governed by a protocol edge rule.
+## Related crates
 
-`classify_with_schemas` performs the same classification with access to the old and
-new schemas. It also detects a downgrade in a stored coercion class. Scope reporting
-groups already-classified changes by named schema elements. It does not change the
-compatibility rules.
+- [`panproto-schema`](https://docs.rs/panproto-schema): the schemas being compared
+- [`panproto-protocols`](https://docs.rs/panproto-protocols): protocol definitions
+- [`panproto-vcs`](https://docs.rs/panproto-vcs): uses the diff to stage and merge schemas
 
-## API reference
+## Minimum supported Rust version
 
-| Item | Purpose |
-|------|---------|
-| `diff`, `SchemaDiff` | Compute and represent a structural schema diff |
-| `apply_renames` | Replace matching remove/add pairs with detected renames |
-| `classify`, `classify_with_schemas` | Produce a `CompatReport` |
-| `Classification` | `FullyCompatible`, `BackwardCompatible`, or `Breaking` |
-| `BreakingChange`, `NonBreakingChange` | Non-exhaustive change descriptors |
-| `report_text`, `report_json` | Render a compatibility report |
-| `report_by_scope`, `report_scope_text`, `report_scope_json` | Group changes by scope |
-
-The enum definitions on [docs.rs](https://docs.rs/panproto-check) are the exhaustive
-reference for currently represented change cases.
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

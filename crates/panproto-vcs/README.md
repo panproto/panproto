@@ -2,91 +2,57 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-vcs.svg)](https://crates.io/crates/panproto-vcs)
 [![docs.rs](https://docs.rs/panproto-vcs/badge.svg)](https://docs.rs/panproto-vcs)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-vcs)](https://crates.io/crates/panproto-vcs)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Content-addressed storage and version control for panproto schemas.
+Content-addressed version control for schemas and the data under them.
+
+## Overview
+
+A `Repository` stores schemas, migrations, data sets, protocols and commits under `.panproto`, identified by [BLAKE3](https://docs.rs/blake3) digests. It supports staging, commits, branches, tags, merge, rebase and garbage collection. `MemStore` provides the same storage interface in memory.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-vcs
+cargo add panproto-vcs panproto-schema
 ```
 
-## Usage
+## Example
 
 ```rust
+use panproto_schema::{Protocol, SchemaBuilder};
 use panproto_vcs::Repository;
 use std::path::Path;
 
-let mut repo = Repository::init(Path::new("workspace"))?;
-repo.add(&schema)?;
-let commit_id = repo.commit("initial schema", "alice")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let schema = SchemaBuilder::new(&Protocol::default())
+        .vertex("user", "object", None)?
+        .entry("user")
+        .build()?;
+
+    std::fs::create_dir_all("workspace")?;
+    let mut repo = Repository::init(Path::new("workspace"))?;
+    repo.add(&schema)?;
+    let commit_id = repo.commit("initial schema", "alice")?;
+    println!("{commit_id}");
+    Ok(())
+}
 ```
 
-## Storage model
+## Caveats
 
-`ObjectId` is a 32-byte BLAKE3 digest of an object's type-specific canonical
-serialization. `Store` defines object, ref, HEAD, enumeration, and reflog operations.
-`FsStore` stores repositories below `.panproto`; `MemStore` implements the same trait
-in memory.
+A schema commit does not capture the field values a migration drops. Data moves only when you call `migrate_forward`, and `migrate_backward` needs the complement that call stored. Merge identifies additions that have the same name and definition, so it computes an amalgamated quotient and not a free pushout. Protocol equations are checked only for theories registered with `set_protocol_theory`.
 
-`Object` currently represents migrations, commits, tags, datasets, migration
-complements, protocols, protocol environments, expressions, edit logs, theories, theory morphisms, CST
-complements, per-file schemas, schema-tree nodes, and flat migration-endpoint schemas.
-There is no standalone `Object::Schema` variant.
+## Related crates
 
-Commits point to `SchemaTreeObject` roots. Directory entries refer to per-file leaves
-or child trees. Unchanged subtrees therefore retain the same content address.
-`resolve_commit_schema` assembles a flat in-memory schema. `store_schema_as_tree` is
-available under `panproto_vcs::tree`; it is not re-exported at the crate root.
+- [`panproto-check`](https://docs.rs/panproto-check): diffs used at staging
+- [`panproto-mig`](https://docs.rs/panproto-mig): migrations recorded between commits
+- [`panproto-git`](https://docs.rs/panproto-git): the Git bridge
+- [`panproto-xrpc`](https://docs.rs/panproto-xrpc): remote synchronisation
 
-This content-addressed tree structure follows the hash-tree construction introduced
-by [Merkle](https://doi.org/10.1007/3-540-48184-2_32). The object types and canonical
-serialization are panproto-specific.
+## Minimum supported Rust version
 
-## Repository operations
-
-`Repository` provides filesystem-backed `init`, `open`, staging, commit, merge, amend,
-log, cherry-pick, rebase, reset, garbage collection, and data operations. Staging
-derives a migration from HEAD and can run bounded GAT validation. Protocol equations
-are checked only when the caller has registered the corresponding theory with
-`set_protocol_theory`. A protocol no registry defines is staged with `add_protocol`;
-each commit records what every protocol name means as a `ProtocolEnvironment`, and
-branches whose environments have no pushout do not merge.
-
-Three-way merge compares schema structure, reports typed conflicts, and returns
-migrations from both sides. A clean merge is checked with `verify_pushout` before the
-porcelain records it. Same-name, same-definition additions are deliberately identified
-by the implementation, so this merge is an amalgamated quotient rather than a free
-pushout.
-
-Pushout-based patch merge is developed by [Mimram and Di
-Giusto](https://doi.org/10.1016/j.entcs.2013.09.018). panproto's `verify_pushout`
-checks the implemented cocone conditions; it does not prove that this concrete merge
-realizes the full categorical model in that paper.
-
-## Data migration
-
-A data set records the schema and the protocol its records lie over. `migrate_forward`
-must be called explicitly with a stored dataset and a `Fibre`, a schema and a protocol,
-for each end. It stores the migrated dataset and a `ComplementObject`, then
-returns both IDs. `migrate_backward` consumes that complement. A schema commit by
-itself does not capture dropped field values, and the APIs do not promise losslessness
-outside successful lens execution with the matching complement.
-
-## API reference
-
-| Group | Items |
-|-------|-------|
-| Porcelain | `Repository`, `AddOptions`, `CommitOptions` |
-| Storage | `Store`, `FsStore`, `MemStore`, `Object`, `ObjectId` |
-| History | `CommitObject`, `HeadState`, `dag`, `refs`, `rebase`, `cherry_pick`, `reset` |
-| Merge | `merge::three_way_merge`, `MergeResult`, typed conflicts, `verify_pushout` |
-| Project trees | `FileSchemaObject`, `SchemaTreeObject`, `tree` helpers |
-| Data | `DataSetObject`, `ComplementObject`, `migrate_forward`, `migrate_backward` |
-| Maintenance | `gc`, `bisect`, `blame`, `stash`, `status` |
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

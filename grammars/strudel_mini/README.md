@@ -27,8 +27,6 @@ Enable the `lang-strudel_mini` Cargo feature to compile this grammar into
 
 This is a subset of the current Strudel notation. Identifiers match `[A-Za-z][A-Za-z0-9_]*`, and numbers are unsigned integers or decimals. The grammar does not accept pitch spellings containing `#`. It also omits `_` elongation, even though the current Strudel reference includes `_` in its review example. Tidal-specific `{ }`, `%N`, and top-level `.` forms are not implemented.
 
-These limits describe the checked-in `grammar.js`. The README does not claim conformance with every construct accepted by Strudel.
-
 ## Development
 
 `grammar.js` is the source. `src/parser.c`, `src/grammar.json`, and `src/node-types.json` are generated tree-sitter artifacts consumed by `panproto-grammars`. The corpus at `test/corpus/spec_examples.txt` contains 14 cases. The duplicate path `test/test/corpus/spec_examples.txt` currently contains the same file.

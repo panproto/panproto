@@ -2,49 +2,44 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-expr-parser.svg)](https://crates.io/crates/panproto-expr-parser)
 [![docs.rs](https://docs.rs/panproto-expr-parser/badge.svg)](https://docs.rs/panproto-expr-parser)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-expr-parser)](https://crates.io/crates/panproto-expr-parser)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Lexer, parser, and pretty-printer for `panproto-expr`.
+Lexer, parser and pretty-printer for [`panproto-expr`](https://docs.rs/panproto-expr).
+
+## Overview
+
+`tokenize` produces tokens with layout information, `parse` turns them into an `Expr`, and `pretty_print` renders an expression back to the surface syntax. The lexer uses [logos](https://docs.rs/logos) and the parser uses [chumsky](https://docs.rs/chumsky).
 
 ## Installation
-
-Add the crate to a Rust 1.97 or newer project:
 
 ```sh
 cargo add panproto-expr-parser
 ```
 
-## Usage
+## Example
+
+`parse` returns a `Vec` of errors, which you convert before using `?`:
 
 ```rust
 use panproto_expr_parser::{parse, pretty_print, tokenize};
 
-let tokens = tokenize(r#"\x -> x * 2 + 1"#)?;
-let expr = parse(&tokens)?;
-let rendered = pretty_print(&expr);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let tokens = tokenize(r"\x -> x * 2 + 1")?;
+    let expr = parse(&tokens).map_err(|errors| format!("{errors:?}"))?;
+    println!("{}", pretty_print(&expr));
+    Ok(())
+}
 ```
 
-## Syntax and implementation
+## Related crates
 
-The surface language includes lambdas, application, `let`, conditionals,
-pattern matching, records, lists, list comprehensions, literals, and infix
-operators. The lexer uses `logos`. It inserts indentation tokens for layout-sensitive
-constructs. The parser uses `chumsky` and a Pratt parser for precedence.
+- [`panproto-expr`](https://docs.rs/panproto-expr): the AST and evaluator
+- [`panproto-lens-dsl`](https://docs.rs/panproto-lens-dsl): embeds expressions in lens documents
 
-`pretty_print` emits a canonical surface form and inserts parentheses according to
-the parser's precedence table. Property tests check pretty-print and reparse on
-generated well-formed expressions. This is a tested invariant over those generators,
-not a claim that arbitrary malformed source is preserved.
+## Minimum supported Rust version
 
-## API reference
-
-| Item | Purpose |
-|------|---------|
-| `tokenize` | Produce a spanned token stream |
-| `parse` | Parse spanned tokens into `panproto_expr::Expr` |
-| `pretty_print` | Render an expression in canonical surface syntax |
-| `Token`, `Span`, `Spanned` | Token and source-location types |
-| `LexError`, `parser::ParseError` | Lexer and chumsky parser errors |
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

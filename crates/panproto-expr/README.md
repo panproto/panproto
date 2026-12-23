@@ -2,57 +2,49 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-expr.svg)](https://crates.io/crates/panproto-expr)
 [![docs.rs](https://docs.rs/panproto-expr/badge.svg)](https://docs.rs/panproto-expr)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-expr)](https://crates.io/crates/panproto-expr)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Expression AST and bounded evaluator used by migrations and schema enrichments.
+The expression language of panproto: an AST and a bounded evaluator.
+
+## Overview
+
+Expressions have lambdas, `let`, pattern matching, records, lists and built-in operations. Migrations use them to compute values, and schemas use them in enrichments. The base evaluator performs no I/O.
 
 ## Installation
-
-Add the crate to a Rust 1.97 or newer project:
 
 ```sh
 cargo add panproto-expr
 ```
 
-## Usage
+## Example
 
 ```rust
 use panproto_expr::{Env, EvalConfig, Expr, Literal, eval};
 
-let expr = Expr::app(
-    Expr::lam("x", Expr::var("x")),
-    Expr::Lit(Literal::Int(3)),
-);
-let value = eval(&expr, &Env::new(), &EvalConfig::default())?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let expr = Expr::app(
+        Expr::lam("x", Expr::var("x")),
+        Expr::Lit(Literal::Int(3)),
+    );
+    let value = eval(&expr, &Env::new(), &EvalConfig::default())?;
+    assert_eq!(value, Literal::Int(3));
+    Ok(())
+}
 ```
 
-## Evaluation model
+## Caveats
 
-The language provides lambdas, application, lexical `let` bindings, pattern
-matching, records, lists, field access, and built-in operations. `BuiltinOp` has
-60 variants covering arithmetic, comparison, strings, collections, records,
-conversion, hashing, and graph queries. Built-ins are first-class values and support
-partial application.
+`EvalConfig` bounds steps, depth and list length, and evaluation returns an error when a bound is reached. Graph-query built-ins need an `InstanceResolver`; use `eval_with_resolver` for them.
 
-The base evaluator performs no I/O and mutation is confined to its evaluation state.
-Graph-query built-ins require an `InstanceResolver`; calling them through the base
-`eval` or `apply_builtin` path returns `ExprError::NoInstanceContext`.
+## Related crates
 
-Evaluation is bounded by `EvalConfig`. Its defaults are 100,000 steps, depth 256,
-and list length 10,000. Reaching a bound returns an error. These limits contain
-runaway evaluation; they do not prove termination below the configured bound.
+- [`panproto-expr-parser`](https://docs.rs/panproto-expr-parser): a surface syntax for these expressions
+- [`panproto-inst`](https://docs.rs/panproto-inst): evaluation of graph queries against instances
 
-## API reference
+## Minimum supported Rust version
 
-| Item | Purpose |
-|------|---------|
-| `Expr`, `Literal`, `Pattern` | Serializable syntax and values |
-| `BuiltinOp` | Built-in operation identifier |
-| `eval`, `eval_with_resolver` | Evaluate without or with graph context |
-| `EvalConfig`, `Env` | Bounds and lexical environment |
-| `apply_builtin` | Apply a built-in to evaluated arguments |
-| `substitute`, `free_vars` | AST analysis and capture-avoiding substitution |
-| `ExprError` | Parse-independent evaluation errors |
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

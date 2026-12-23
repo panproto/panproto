@@ -2,73 +2,65 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-protocols.svg)](https://crates.io/crates/panproto-protocols)
 [![docs.rs](https://docs.rs/panproto-protocols/badge.svg)](https://docs.rs/panproto-protocols)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-protocols)](https://crates.io/crates/panproto-protocols)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Protocol definitions and schema parsers for semantic data formats.
+Protocol definitions and schema parsers for data formats, APIs, databases and serialization languages.
+
+## Overview
+
+`parse_schema_document` dispatches a JSON document by protocol name, and `parse_schema_source` does the same for text formats such as SQL DDL, GraphQL SDL and Protobuf. Each format module also exposes its own `protocol()`, parser and emitter. Programming-language source is handled by [`panproto-parse`](https://docs.rs/panproto-parse).
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-protocols
+cargo add panproto-protocols serde_json
 ```
 
-## Usage
+## Example
+
+Parse an [AT Protocol Lexicon](https://atproto.com/specs/lexicon):
 
 ```rust
 use panproto_protocols::atproto;
 
-let protocol = atproto::protocol();
-let document: serde_json::Value = serde_json::from_slice(&lexicon_bytes)?;
-let schema = atproto::parse_lexicon(&document)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let document = serde_json::json!({
+        "lexicon": 1,
+        "id": "com.example.post",
+        "defs": {
+            "main": {
+                "type": "record",
+                "record": {
+                    "type": "object",
+                    "properties": { "text": { "type": "string" } }
+                }
+            }
+        }
+    });
+    let schema = atproto::parse_lexicon(&document)?;
+    println!("{} vertices", schema.vertices.len());
+    Ok(())
+}
 ```
 
-## Coverage
+## Feature flags
 
-The crate contains 54 format-specific schema parsers exposed through two generic
-dispatch functions. `parse_schema_document` accepts the 43 JSON-document protocols.
-`parse_schema_source` accepts the 11 text-source protocols. The latter group includes
-SQL DDL, GraphQL SDL, Protobuf, CDDL, CQL, Cypher, Redis schema text, ASN.1, Bond,
-FlatBuffers, and CoNLL-U. The `raw_file` module is a separate fallback for project
-assembly.
+`fixtures` builds the corpus generators used by this repository.
 
-The protocol modules cover annotation formats, API descriptions, configuration,
-data-schema formats, data-science schemas, databases, domain formats, serialization
-IDLs, and web or document formats. Programming-language grammars are provided by
-`panproto-parse`, not this crate.
+## Caveats
 
-Only ATProto currently has generic bundle dispatch through `parse_schema_bundle` and
-`parse_schema_bundle_project`. Other protocols must be parsed one document at a time
-unless their module exposes a separate specialized API.
+`parse_schema_bundle` resolves references across several documents for the bundle protocols reported by `bundle_parser_protocols()`; other protocols are parsed one document at a time.
 
-## Theories
+## Related crates
 
-Each `Protocol` names a schema theory and an instance theory. `theories` provides 11
-reusable constructors: `ThGraph`, `ThConstraint`, `ThMulti`, `ThWType`, `ThMeta`,
-`ThSimpleGraph`, `ThHypergraph`, `ThInterface`, `ThFunctor`, `ThFlat`, and
-`ThGraphInstance`. Individual protocols may register additional composed theories.
+- [`panproto-schema`](https://docs.rs/panproto-schema): the parsed representation
+- [`panproto-gat`](https://docs.rs/panproto-gat): the theories behind each protocol
+- [`panproto-io`](https://docs.rs/panproto-io): instance data codecs
 
-The generalized-algebraic-theory terminology follows
-[Cartmell (1986)](https://doi.org/10.1016/0168-0072(86)90053-9). The use of colimits
-to combine theory presentations follows the structured-specification line begun by
-[Burstall and Goguen (1977)](https://www.ijcai.org/Proceedings/77-2/Papers/095.pdf).
+## Minimum supported Rust version
 
-## API reference
-
-| Item | Purpose |
-|------|---------|
-| `parse_schema_document` | Dispatch a JSON value by protocol name |
-| `parse_schema_source` | Dispatch source text by protocol name |
-| `parse_schema_bundle` | Parse a supported cross-document bundle |
-| `parse_schema_bundle_project` | Retain per-file ATProto provenance |
-| `bundle_parser_protocols`, `bundle_project_protocols` | Report bundle support |
-| `theories` | Reusable theory constructors and registration functions |
-| `ProtocolError` | Parser and emitter errors |
-
-Each format module also exposes its own `protocol()`, parser, emitter, and theory
-registration functions. See [docs.rs](https://docs.rs/panproto-protocols) for those
-module-specific signatures.
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

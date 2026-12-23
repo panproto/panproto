@@ -10,30 +10,81 @@
 
 [![CI](https://github.com/panproto/panproto/actions/workflows/ci.yml/badge.svg)](https://github.com/panproto/panproto/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/panproto-core.svg)](https://crates.io/crates/panproto-core)
+[![docs.rs](https://docs.rs/panproto-core/badge.svg)](https://docs.rs/panproto-core)
 [![npm](https://img.shields.io/npm/v/@panproto/core)](https://www.npmjs.com/package/@panproto/core)
 [![PyPI](https://img.shields.io/pypi/v/panproto)](https://pypi.org/project/panproto/)
-[![docs.rs](https://docs.rs/panproto-core/badge.svg)](https://docs.rs/panproto-core)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-core)](https://crates.io/crates/panproto-core)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
 
-panproto is a Rust workspace for parsing and comparing schemas, constructing migrations and lenses, transforming instances, and storing schema history. It provides native schema parsers, a tree-sitter parsing path for source files, a command-line interface, and bindings for TypeScript, Python, Haskell, and Swift.
+panproto is a schematic version control system: it parses schemas and source code, classifies changes between them, migrates data across those changes, and records the history.
 
-## Features
+## Overview
 
-The protocol crate currently dispatches 43 JSON-document schema parsers and 11 text-source parsers. These include ATProto, OpenAPI, JSON Schema, Avro, GraphQL, Protobuf, SQL DDL, FHIR, and a range of annotation, database, configuration, and serialization formats. ATProto additionally has bundle parsing that resolves references across a set of lexicon files.
+A schema, whether it is an [AT Protocol](https://atproto.com/) Lexicon, a SQL table definition or a source file, is represented as a typed graph governed by a protocol. On that representation panproto provides:
 
-Instances come in three shapes: trees, tables, and graphs. The three share one engine for exact values, validation, restriction, edits, lenses, and reference resolution. The laws this engine satisfies are stated, with proofs, in the [Correctness part of the book](book/src/correctness/index.md).
+- parsers for schema formats, and [tree-sitter](https://tree-sitter.github.io/) parsing for source code;
+- diffing, with each change classified as compatible or breaking;
+- migrations that move data from one schema to another;
+- bidirectional lenses that keep what a transformation discards, so it can be restored;
+- a content-addressed repository for schemas and data, with a bridge to Git.
 
-The tree-sitter layer can compile as many as 261 vendored grammars. The grammars available in a particular binary depend on its Cargo features or installed companion packs.
+It is written in Rust, ships the `schema` command line, and has bindings for TypeScript, Python, Haskell and Swift.
 
-Schema search either finds a map covering every source element (a total morphism) or a partial overlap (a span). It may return no total map or an empty overlap; bounded results include a certificate stating whether optimality was proved. A generated lens saves discarded source information in a complement for reconstruction. Law checks cover only the supplied or generated cases. See [The vocabulary in plain terms](book/src/explanation/decoder-ring.md).
+## Example
 
-The VCS crate stores schemas, migrations, data, commits, refs, and reflog entries in a content-addressed repository. Its merge is structural and may report conflicts that require an explicit resolution.
+With the command line:
+
+```sh
+schema validate --protocol atproto lexicon.json
+schema compat old.json new.json --protocol atproto
+
+schema init
+schema add schema.json
+schema commit -m "initial schema"
+schema log
+
+schema parse file src/main.ts
+```
+
+`validate` and `compat` read schema documents of the protocol named by `--protocol`. `add` takes a serialized panproto schema.
+
+As a library, classifying a change that removes a field:
+
+```sh
+cargo add panproto-core
+```
+
+```rust
+use panproto_core::{check, protocols, schema};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let protocol = protocols::atproto::protocol();
+    let old = schema::SchemaBuilder::new(&protocol)
+        .vertex("post", "record", None)?
+        .vertex("post:body", "object", None)?
+        .vertex("post:body.text", "string", None)?
+        .edge("post", "post:body", "record-schema", None)?
+        .edge("post:body", "post:body.text", "prop", Some("text"))?
+        .entry("post")
+        .build()?;
+    let new = schema::SchemaBuilder::new(&protocol)
+        .vertex("post", "record", None)?
+        .vertex("post:body", "object", None)?
+        .edge("post", "post:body", "record-schema", None)?
+        .entry("post")
+        .build()?;
+
+    let report = check::classify(&check::diff(&old, &new), &protocol);
+    println!("{}", check::report_text(&report));
+    Ok(())
+}
+```
 
 ## Installation
 
-Install the `schema` CLI with one of the release installers or from source:
+### Command line
 
 ```sh
 # Homebrew
@@ -47,102 +98,61 @@ curl --proto '=https' -LsSf \
 powershell -ExecutionPolicy ByPass -c \
   "irm https://github.com/panproto/panproto/releases/latest/download/panproto-cli-installer.ps1 | iex"
 
-# Cargo
-cargo install panproto-cli
+# Cargo, from the Git repository
+cargo install --git https://github.com/panproto/panproto panproto-cli
 ```
 
-SDK installation and runtime requirements are documented with each binding:
+The release installers, the Homebrew formula and a Git install include the `group-core` grammars (Python, JavaScript, TypeScript, Java, C#, C++, PHP, Bash, C, Go and Rust). `cargo install panproto-cli` from crates.io also builds, but the result has no grammars, so `schema parse` recognizes no source language.
 
-| Binding | Package | Documentation |
+### Libraries
+
+| Language | Install | Guide |
 |---|---|---|
+| Rust | `cargo add panproto-core` | [docs.rs](https://docs.rs/panproto-core) |
 | TypeScript | `npm install @panproto/core` | [`bindings/typescript`](bindings/typescript) |
 | Python 3.13+ | `pip install panproto` | [`bindings/python`](bindings/python) |
-| Haskell | source package | [`bindings/haskell`](bindings/haskell) |
-| Swift | Swift package | [`bindings/swift`](bindings/swift) |
+| Haskell | from source | [`bindings/haskell`](bindings/haskell) |
+| Swift | Swift Package Manager | [`bindings/swift`](bindings/swift) |
 
-## Quick start
-
-Run `schema --help` for the complete command list and `schema <command> --help` for arguments. The commands below are representative current entry points:
+Crates published to crates.io contain no [tree-sitter](https://tree-sitter.github.io/) grammars, because the vendored grammar sources are too large to publish. Rust applications that need the bundled grammars depend on this Git repository:
 
 ```sh
-# Inspect or validate panproto schema JSON.
-schema validate --protocol atproto lexicon.json
-schema compat old.json new.json --protocol atproto
-schema auto-migrate old-schema.json new-schema.json --span --json
-
-# Work with schema history.
-schema init
-schema add schema.json
-schema commit -m "initial schema"
-schema status
-schema log
-schema diff --staged
-
-# Parse source files through registered tree-sitter grammars.
-schema parse file src/main.ts
-schema parse project ./src
-schema parse emit src/main.ts
-
-# Inspect the remaining command groups.
-schema lens --help
-schema data --help
-schema theory --help
-schema git --help
+cargo add --git https://github.com/panproto/panproto panproto-core --features full-parse
 ```
 
-`validate` and `compat` use the native protocol loaders selected by `--protocol`. `auto-migrate` consumes serialized panproto `Schema` values. The full-AST commands use tree-sitter rather than the native protocol loaders.
+## Crates
 
-## Packages
-
-The central representation and algorithms live in these crates:
-
-| Area | Crates |
+| Crate | Purpose |
 |---|---|
-| Algebra and schema representation | [`panproto-gat`](crates/panproto-gat), [`panproto-gat-macros`](crates/panproto-gat-macros), [`panproto-schema`](crates/panproto-schema), [`panproto-inst`](crates/panproto-inst) |
-| Migration, lenses, and checking | [`panproto-mig`](crates/panproto-mig), [`panproto-lens`](crates/panproto-lens), [`panproto-check`](crates/panproto-check) |
-| Expressions and declarative DSLs | [`panproto-expr`](crates/panproto-expr), [`panproto-expr-parser`](crates/panproto-expr-parser), [`panproto-dsl-eval`](crates/panproto-dsl-eval), [`panproto-lens-dsl`](crates/panproto-lens-dsl), [`panproto-theory-dsl`](crates/panproto-theory-dsl) |
-| Protocols, data formats, and source parsing | [`panproto-protocols`](crates/panproto-protocols), [`panproto-io`](crates/panproto-io), [`panproto-grammars`](crates/panproto-grammars), [`panproto-parse`](crates/panproto-parse), [`panproto-project`](crates/panproto-project) |
-| Version control and remotes | [`panproto-vcs`](crates/panproto-vcs), [`panproto-git`](crates/panproto-git), [`panproto-git-remote`](crates/panproto-git-remote), [`panproto-xrpc`](crates/panproto-xrpc) |
-| Public and foreign interfaces | [`panproto-core`](crates/panproto-core), [`panproto-cli`](crates/panproto-cli), [`panproto-wasm`](crates/panproto-wasm), [`panproto-py`](crates/panproto-py), [`panproto-c`](crates/panproto-c) |
+| [`panproto-core`](crates/panproto-core) | re-exports the libraries |
+| [`panproto-gat`](crates/panproto-gat), [`panproto-gat-macros`](crates/panproto-gat-macros) | generalized algebraic theories |
+| [`panproto-schema`](crates/panproto-schema), [`panproto-inst`](crates/panproto-inst) | schemas and instances |
+| [`panproto-mig`](crates/panproto-mig), [`panproto-lens`](crates/panproto-lens), [`panproto-check`](crates/panproto-check) | migrations, lenses, compatibility |
+| [`panproto-expr`](crates/panproto-expr), [`panproto-expr-parser`](crates/panproto-expr-parser) | expression language |
+| [`panproto-lens-dsl`](crates/panproto-lens-dsl), [`panproto-theory-dsl`](crates/panproto-theory-dsl), [`panproto-dsl-eval`](crates/panproto-dsl-eval) | declarative documents |
+| [`panproto-protocols`](crates/panproto-protocols), [`panproto-io`](crates/panproto-io) | schema formats and data codecs |
+| [`panproto-parse`](crates/panproto-parse), [`panproto-grammars`](crates/panproto-grammars), [`panproto-project`](crates/panproto-project) | source code parsing |
+| [`panproto-vcs`](crates/panproto-vcs), [`panproto-git`](crates/panproto-git), [`panproto-git-remote`](crates/panproto-git-remote), [`panproto-xrpc`](crates/panproto-xrpc) | version control and remotes |
+| [`panproto-cli`](crates/panproto-cli) | the `schema` command |
+| [`panproto-wasm`](crates/panproto-wasm), [`panproto-c`](crates/panproto-c), [`panproto-py`](crates/panproto-py) | foreign interfaces |
 
-Grammar-pack crates select subsets of `panproto-grammars` for native and Python distributions. Their individual READMEs list the exact Cargo features and Python packages.
+## Feature flags
 
-## Development
+`panproto-core` enables no feature by default. `full-parse` adds source parsing, `project` adds multi-file projects, `git` adds the Git bridge and `tree-sitter` adds layout-preserving codecs. [`panproto-parse`](crates/panproto-parse) documents the grammar groups.
 
-The workspace requires Rust 1.97 or newer.
+## Minimum supported Rust version
 
-```sh
-cargo build --workspace
-cargo test --workspace
-
-# Book
-mdbook build book
-cargo run -p xtask --bin test-book
-
-# TypeScript SDK
-cd bindings/typescript
-pnpm install
-pnpm build
-
-# Python extension
-cd bindings/python
-maturin develop
-```
-
-Binding-specific build steps and feature gates are documented in the corresponding binding directory.
+The minimum is the `rust-version` declared in [`Cargo.toml`](Cargo.toml), shown in the MSRV badge above.
 
 ## Documentation
 
 - [The panproto book](https://panproto.dev/book/)
-- [Rust API documentation](https://docs.rs/panproto-core)
-- [Generated CLI reference](book/src/reference/cli.md)
+- [API documentation](https://docs.rs/panproto-core)
+- [Changelog](CHANGELOG.md)
 
 ## Contributing
 
-Contributions are welcome. For a substantial change, open an issue first so the
-design and affected packages can be agreed on before implementation. Pull requests
-should include the relevant tests and documentation, and should pass the development
-commands above for the packages they change.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building and testing, the [code of conduct](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 ## License
 

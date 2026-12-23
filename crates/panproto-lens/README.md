@@ -2,80 +2,66 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-lens.svg)](https://crates.io/crates/panproto-lens)
 [![docs.rs](https://docs.rs/panproto-lens/badge.svg)](https://docs.rs/panproto-lens)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-lens)](https://crates.io/crates/panproto-lens)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Schema-indexed lenses and reusable protolens transformations.
+Bidirectional lenses between schemas, with a complement that records what the forward direction discards.
+
+## Overview
+
+`get` turns a source instance into a view and a `Complement`; `put` rebuilds a source from a view and that complement. `Protolens` and `ProtolensChain` describe transformations that can be instantiated at many schemas, and `auto_generate` searches for a lens between two schemas. Symmetric and edit lenses are also provided. The design follows the lens account of [Foster et al.](https://doi.org/10.1145/1232420.1232424).
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-lens
+cargo add panproto-lens panproto-inst panproto-schema serde_json
 ```
 
-## Usage
+## Example
 
 ```rust
+use panproto_inst::parse_json;
 use panproto_lens::{AutoLensConfig, auto_generate, check_laws, get, put};
+use panproto_schema::{Protocol, SchemaBuilder};
+use serde_json::json;
 
-let generated = auto_generate(&old_schema, &new_schema, &protocol, &AutoLensConfig::default())?;
-let (view, complement) = get(&generated.lens, &source_instance)?;
-let restored = put(&generated.lens, &view, &complement)?;
-check_laws(&generated.lens, &source_instance)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let protocol = Protocol::default();
+    let old = SchemaBuilder::new(&protocol)
+        .vertex("user", "object", None)?
+        .vertex("name", "string", None)?
+        .edge("user", "name", "prop", Some("name"))?
+        .entry("user")
+        .build()?;
+    let new = old.clone();
+
+    let generated = auto_generate(&old, &new, &protocol, &AutoLensConfig::default())?;
+    let source = parse_json(&old, &protocol, "user", &json!({ "name": "Ada" }))?;
+    let (view, complement) = get(&generated.lens, &source)?;
+    let restored = put(&generated.lens, &view, &complement)?;
+    assert_eq!(restored.node_count(), source.node_count());
+    check_laws(&generated.lens, &source)?;
+    Ok(())
+}
 ```
 
-## Concrete lenses
+## Feature flags
 
-`Lens` contains a source schema, a target schema, and a compiled migration. `get`
-maps a source `WInstance` to a target view and returns a `Complement`. `put` uses a
-target view and complement to reconstruct a source instance.
+`fault-injection` exists for the crate's own tests.
 
-`check_laws` runs two checks on a concrete input. GetPut compares the source with
-`put(get(source))`. PutGet checks both the original view and a generated leaf-value
-mutation. Derived view fields are compared modulo recomputation. A successful call is
-evidence for the tested values, not a proof over every possible instance.
+## Caveats
 
-This API follows the well-behaved asymmetric lens account of
-[Foster et al. (2007)](https://doi.org/10.1145/1232420.1232424). Its use of an
-explicit complement is also related to the constant-complement formulation of the
-view-update problem in [Bancilhon and Spyratos (1981)](https://doi.org/10.1145/319628.319634).
+`check_laws` runs five checks on one source instance and a finite set of single-step view mutations: GetPut, PutGet, totality, PutTwice and congruence. Success means that no counterexample was found in that set. It is not a proof over all sources or views. An `OpticKind` is assigned from the structure of a transformation and does not certify the laws.
 
-## Protolenses and generation
+## Related crates
 
-A `Protolens` applies one `TheoryEndofunctor` to any schema satisfying its
-precondition. `ProtolensChain::instantiate(schema, protocol)` applies the steps to a
-single starting schema and returns the composed concrete lens. It does not accept a
-separately supplied target schema.
+- [`panproto-mig`](https://docs.rs/panproto-mig): the compiled migration inside a lens
+- [`panproto-inst`](https://docs.rs/panproto-inst): instances and complements
+- [`panproto-lens-dsl`](https://docs.rs/panproto-lens-dsl): declarative lens documents
 
-`auto_generate(src, tgt, protocol, config)` collects alignment evidence, searches for
-a schema correspondence, factorizes it into elementary transformations, builds a
-chain, and instantiates that chain at `src`. Search may return a partial span at tiers
-that permit one. Heuristic evidence affects candidate selection, while the emitted
-correspondence still passes the search's structural checks. The current implementation
-does not call a language model.
+## Minimum supported Rust version
 
-## API reference
-
-| Group | Items |
-|-------|-------|
-| Asymmetric lenses | `Lens`, `get`, `put`, `Complement`, `compose` |
-| Law checks | `check_laws`, `check_get_put`, `check_put_get`, `instances_equivalent` |
-| Templates | `Protolens`, `ProtolensChain`, `combinators` |
-| Automatic generation | `auto_generate`, `auto_generate_with_hints`, candidate variants, `AutoLensConfig` |
-| Symmetric and edit forms | `SymmetricLens`, `EditLens`, `EditPipeline` |
-| Classification | `OpticKind`, `classify_transform`, `refine_scoped_optic` |
-| Coercion checks | `coercion_laws` sample registries and reports |
-
-`OpticKind` is a classification assigned from a transformation's structure. It is not
-a universal proof of the optic laws.
-
-The symmetric and edit forms use terminology from [Hofmann, Pierce, and Wagner's
-symmetric lenses](https://doi.org/10.1145/1926385.1926428) and [edit
-lenses](https://doi.org/10.1145/2103656.2103715). The optic classification uses the
-vocabulary organized by [profunctor
-optics](https://doi.org/10.22152/programming-journal.org/2017/1/7). These sources
-motivate the interfaces; panproto's concrete checks determine which laws are tested.
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 
