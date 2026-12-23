@@ -2,6 +2,19 @@
 
 All notable changes to panproto will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **The book is reorganized.** Tutorials, how-to guides, reference and explanation are merged from 84 pages into 57, and the Correctness part is rewritten as 20 reader pages that state each law with its conditions and the evidence for it. The full proofs are in a new Proofs appendix. Every earlier page address and law anchor redirects to its new location.
+- **The book states what the proofs cover.** The proofs concern the reference model in `panproto-reference`. Production is compared with the model on finite sets of inputs and on generated inputs, and each Correctness page lists the inputs compared and the known limits.
+- **READMEs follow one structure.** Each crate README gives a one-sentence description, a compiled example, feature flags and related crates. Install instructions say that crates published to crates.io contain no tree-sitter grammars.
+- **The resolution law for preserving registries is removed from the correctness manifest**, since no production function implements it. The manifest registers 206 laws, and 68 tests that no law cited are now registered with the laws they check.
+
+### Security
+
+- **`git2` 0.22** (`panproto-git`, `panproto-git-remote`, `panproto-cli`, `panproto-c`, `panproto-py`): resolves RUSTSEC-2026-0706. The vendored libgit2 is now 2.0.
+
 ## [0.79.0] - 2026-12-02
 
 Breaking changes are described with their replacements in [Upgrade from 0.78 to 0.79](https://panproto.dev/book/how-to/upgrade-0.79.html).

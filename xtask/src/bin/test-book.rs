@@ -25,6 +25,13 @@
 //! ```sh
 //! cargo run -p xtask --bin test-book
 //! ```
+//!
+//! An optional path fragment, matched against each file's path below
+//! `book/src/`, restricts the run to the matching files:
+//!
+//! ```sh
+//! cargo run -p xtask --bin test-book -- correctness/lenses
+//! ```
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -36,6 +43,7 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 fn main() {
+    let filter = std::env::args().nth(1);
     let repo_root = repo_root();
     let book_src = repo_root.join("book").join("src");
     let stub = repo_root.join("crates").join("book-doctest-stub");
@@ -82,7 +90,10 @@ fn main() {
     let mut total = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut disallowed = 0usize;
-    let blocks = collect_blocks(&book_src);
+    let mut blocks = collect_blocks(&book_src);
+    if let Some(fragment) = &filter {
+        blocks.retain(|block| path_matches(&book_src, &block.file, fragment));
+    }
     for block in &blocks {
         if block.ignored {
             disallowed += 1;
@@ -150,6 +161,15 @@ impl Block {
     fn label(&self) -> String {
         format!("{}:{}", self.file.display(), self.line)
     }
+}
+
+/// Whether the file's path below `book_src`, written with `/`, contains `fragment`.
+fn path_matches(book_src: &Path, file: &Path, fragment: &str) -> bool {
+    let relative = file.strip_prefix(book_src).unwrap_or(file);
+    relative
+        .to_string_lossy()
+        .replace('\\', "/")
+        .contains(fragment)
 }
 
 fn collect_blocks(book_src: &Path) -> Vec<Block> {
@@ -316,6 +336,15 @@ fn run_block(repo_root: &Path, block: &Block, artifacts: &Artifacts) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_fragment_is_matched_below_the_book_source() {
+        let root = Path::new("repo/book/src");
+        let file = root.join("correctness").join("lenses.md");
+        assert!(path_matches(root, &file, "correctness/len"));
+        assert!(!path_matches(root, &file, "proofs/len"));
+        assert!(!path_matches(root, &file, "book/src"));
+    }
 
     #[test]
     fn duplicate_dependencies_in_either_order_resolve_through_the_stub() {

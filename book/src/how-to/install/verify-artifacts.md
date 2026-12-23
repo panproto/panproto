@@ -1,46 +1,46 @@
-# Verify a release artifact
+# Verify a release
 
-Every binary archive attached to a panproto release carries two independent claims: a checksum, which says the bytes are the ones that were built, and an attestation, which says which workflow built them and from which source revision. The first catches a truncated or corrupted download. Only the second distinguishes an archive panproto built from one someone else assembled and named the same thing.
+Use this page to check an archive downloaded from a [GitHub release](https://github.com/panproto/panproto/releases). The checks differ between the CLI archives and the C library archives.
 
-## Checksums
+## Check a CLI archive
 
-Each release attaches a `SHA256SUMS` file covering every `.tar.gz` and `.zip`, in the format `sha256sum -c` reads:
+The `schema` and `git-remote-panproto` archives each have a `.sha256` file beside them. They are not listed in `SHA256SUMS` and carry no attestation.
 
 ```sh
-gh release download v0.72.1 --pattern 'panproto-c-*' --pattern 'SHA256SUMS'
-sha256sum -c SHA256SUMS
+gh release download v0.79.0 --repo panproto/panproto \
+  --pattern 'panproto-cli-aarch64-apple-darwin.tar.xz*'
+shasum -a 256 -c panproto-cli-aarch64-apple-darwin.tar.xz.sha256
 ```
 
-On macOS, `shasum -a 256 -c SHA256SUMS`.
+The shell installer compares checksums itself.
 
-The Swift XCFramework is verified separately and automatically. `Package.swift` pins `releaseXCFrameworkChecksum`, and SwiftPM refuses to resolve if the downloaded artifact does not match, so a consumer adding the package as a dependency gets this check without asking for it.
+## Check a C library archive
 
-## Attestations
+The `panproto-c` archives, their XCFrameworks, and the bill of materials are listed in `SHA256SUMS`:
 
-A checksum only says the file matches a hash published beside it. Both come from the same release, so an attacker able to replace one can replace the other. An attestation is signed by the workflow's own OIDC identity at build time and records the repository, the workflow file, and the commit:
+```sh
+gh release download v0.79.0 --repo panproto/panproto \
+  --pattern 'panproto-c-aarch64-apple-darwin.tar.gz' --pattern SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+`--ignore-missing` skips the files you did not download.
+
+A checksum published beside a file shows that the download is intact. An attestation also records the repository, workflow, and commit that built the file, and is signed by the workflow's identity. Check it with GitHub CLI 2.49 or later:
 
 ```sh
 gh attestation verify panproto-c-aarch64-apple-darwin.tar.gz --repo panproto/panproto
 ```
 
-This succeeds only for an archive built by this repository's workflow. It needs no key on your side and no key is stored on ours: signing is keyless, tied to the job's identity rather than to a secret that could leak.
+## List the C library's dependencies
 
-## What is in an archive
-
-Each release also carries `panproto-c.cdx.json`, a [CycloneDX](https://cyclonedx.org/) software bill of materials listing every crate the C library was built from, at the versions `Cargo.lock` pinned. It is itself attested, so the inventory is as verifiable as the binary it describes.
-
-To answer "does this release contain some vulnerable dependency", read the SBOM rather than rebuilding:
+`panproto-c.cdx.json` is a [CycloneDX](https://cyclonedx.org/) bill of materials for the C library:
 
 ```sh
-gh release download v0.72.1 --pattern 'panproto-c.cdx.json'
+gh release download v0.79.0 --repo panproto/panproto --pattern panproto-c.cdx.json
 jq -r '.components[] | "\(.name) \(.version)"' panproto-c.cdx.json | sort
 ```
 
-## Crates, wheels and npm packages
+## Registry packages
 
-These do not need the steps above. `crates.io`, PyPI and npm are all published through OIDC Trusted Publishing, so the registry itself records which workflow published each version, and npm additionally carries provenance that `npm audit signatures` checks. No long-lived publication token exists for any of them.
-
-## See also
-
-- [Install the CLI](./cli.md) for the installer scripts, which verify checksums themselves.
-- [Install the Swift SDK](./swift.md) for the XCFramework pin.
+The crates, wheels, and npm packages are published through OIDC Trusted Publishing, so each registry records the workflow that published a version. For npm packages, `npm audit signatures` checks the provenance. The Swift package pins the checksum of its XCFramework, and SwiftPM refuses a download that does not match.

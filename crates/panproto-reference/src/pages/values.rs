@@ -868,7 +868,7 @@ pub mod canonical {
 pub mod bytes {
     //! Exact byte/text reference mappings.
     //!
-    //! See the byte-text laws on `correctness/values.md`.
+    //! See the byte-text laws on `correctness/values/bytes-and-expressions.md`.
 
     /// Why text cannot denote bytes in the selected form.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

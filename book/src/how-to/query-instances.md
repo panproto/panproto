@@ -1,14 +1,65 @@
 # Query instances
 
-The query engine selects nodes by schema anchor, follows edge kinds, filters with an expression, and returns selected fields. Rust and TypeScript expose the same operation.
+Use a query to pick nodes out of a parsed record. A query has an anchor (a schema vertex), an optional path of edge kinds, an optional predicate and an optional list of fields to return. You need a schema and an [instance](../glossary.md#instance) parsed against it.
 
-## Prerequisites
+## Query from TypeScript
 
-A `Schema` and a `WInstance` loaded against it. Predicates use the [expression language](../reference/expression-language.md).
+This schema is a feed with an array of posts:
 
-## Filter and project
+```ts
+import { Panproto, executeQuery, parseExpr } from '@panproto/core';
 
-`panproto_inst::InstanceQuery` uses the field names `anchor`, `predicate`, `group_by`, `project`, `limit`, and `path`. `execute_query` takes the query first, the instance second, and the schema third.
+const p = await Panproto.init();
+const schema = p.protocol('atproto').schema()
+  .vertex('feed', 'object')
+  .vertex('feed.posts', 'array')
+  .vertex('post', 'object')
+  .vertex('post.title', 'string')
+  .vertex('post.likes', 'integer')
+  .edge('feed', 'feed.posts', 'prop', { name: 'posts' })
+  .edge('feed.posts', 'post', 'items')
+  .edge('post', 'post.title', 'prop', { name: 'title' })
+  .edge('post', 'post.likes', 'prop', { name: 'likes' })
+  .build();
+
+const instance = p.parseJson(schema, JSON.stringify({
+  posts: [{ title: 'first', likes: 3 }, { title: 'second', likes: 30 }],
+}));
+
+const popular = executeQuery(
+  { anchor: 'post', predicate: parseExpr('likes > 10', p._wasm), projection: ['title'] },
+  instance,
+  p._wasm,
+);
+console.log(popular.map((m) => m.fields));
+```
+
+```text
+[ { title: { Str: 'second' } } ]
+```
+
+Field values are tagged with their types. `parseExpr` reads the [expression language](../reference/expression-language.md). `executeQuery` and `parseExpr` take the WebAssembly module, which you reach through `p._wasm`; that field is internal and may change.
+
+## Follow edges
+
+`path` lists edge kinds (not property names), followed in order from the anchor:
+
+```ts
+const titles = executeQuery(
+  { anchor: 'feed', path: ['prop', 'items'], projection: ['title'] },
+  instance,
+  p._wasm,
+);
+console.log(titles.map((m) => m.fields));
+```
+
+```text
+[ { title: { Str: 'first' } }, { title: { Str: 'second' } } ]
+```
+
+## Query from Rust
+
+[`execute_query`](https://docs.rs/panproto-inst/latest/panproto_inst/query/fn.execute.html) takes the query, the instance and the schema. `project` limits the `fields` of each match and leaves its value, id and anchor alone.
 
 ```rust,no_run
 use panproto_core::gat::Name;
@@ -27,11 +78,7 @@ fn titles(schema: &Schema, instance: &WInstance) -> Result<Vec<QueryMatch>, Quer
 }
 ```
 
-The anchor selects matching instance nodes. `project` limits each result's `fields` map. It does not change the matched node's `value`, identifier, or anchor.
-
-## Follow edges
-
-`path` contains edge kinds, not target vertex names or property labels. The executor first selects nodes matching `anchor`, then follows each edge kind in order:
+With a path, the anchor picks the starting nodes:
 
 ```rust,no_run
 # use panproto_core::gat::Name;
@@ -50,21 +97,8 @@ let posts = execute_query(&query, instance, schema)?;
 # }
 ```
 
-Predicates are `panproto_expr::Expr` values. The evaluator binds a node's extra fields, scalar child values reached by labeled edges, and the metadata variables `_anchor`, `_id`, `_value`, and `_children_count`. Instance-aware builtins such as `Edge`, `Edges`, `Children`, `HasEdge`, and `EdgeCount` receive the current instance and node. `Edge` follows the first matching edge, the least edge id on a graph instance, and `Edges` lists every matching edge in order, so parallel edges each contribute their target. Candidates are taken in ascending node id before the predicate and `limit` apply, so a limited query returns the same nodes in every process.
+## Write predicates
 
-## TypeScript boundary
+A predicate can read a node's fields, the scalar values of its children by edge label, and the variables `_anchor`, `_id`, `_value` and `_children_count`. The graph builtins (`Edge`, `Edges`, `Children`, `HasEdge`, `EdgeCount`) see the current node.
 
-`@panproto/core` exports `executeQuery(query, instance, wasm)`. The wrapper converts the public `groupBy`, `projection`, and `nodeId` names to and from Rust's `group_by`, `project`, and `node_id` wire fields. It also supplies the schema handle retained by the `Instance`, so callers do not encode the schema separately.
-
-The WASM module keeps `execute_query(queryBytes, instanceBytes, schemaBytes)` for direct byte-oriented callers. SDK code uses `execute_query_with_schema_handle` to avoid serializing a schema that is already in the WASM resource table.
-
-## Verification and limits
-
-`execute_query` returns `Result<Vec<QueryMatch>, QueryError>`. Before the predicate is evaluated at a node, the executor refuses it, in ascending node id, when it reads a child name that two or more of the node's children carry (`QueryError::AmbiguousChildField`), a structural child whose subgraph is not a tree (`QueryError::StructuralChildNotATree`), or a value that no expression literal can hold (`QueryError::ValueNotExpressible`). Any other evaluation that fails or does not produce `true` excludes that node. The executor accepts a schema argument but does not use it to reject an anchor absent from the schema. The byte-oriented WASM entry point rejects missing or malformed schema bytes, while the handle entry point rejects an invalid or non-schema handle. Neither entry point type-checks the query against the schema after resolving it.
-
-Expression evaluation uses `EvalConfig::default()`. `InstanceQuery` exposes no budget field, and the query functions expose no configuration argument, so a caller cannot raise that budget at the query call site.
-
-## See also
-
-- [Reference: expression language](../reference/expression-language.md).
-- [Convert data between formats](./convert-data.md).
+A node is returned only if the predicate evaluates to `true`. Most evaluation failures exclude the node without an error. A few make the whole query fail, such as reading a child name that two children share; see the [Rust SDK reference](../reference/sdk-rust.md). `limit` applies to nodes in ascending id order, so repeated runs return the same matches. An anchor that the schema does not contain is not reported as an error. Expressions run with the default [resource limits](../reference/resource-limits.md), which a query cannot raise.

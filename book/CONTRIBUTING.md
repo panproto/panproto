@@ -15,6 +15,10 @@ Run locally:
 cargo run -p xtask --bin test-book
 ```
 
+To compile only the files whose path below `book/src/` contains a fragment,
+pass it as an argument, as in
+`cargo run -p xtask --bin test-book -- correctness/lenses`.
+
 The job is also wired into `.github/workflows/ci.yml` as the
 `book-doctest` job and into `publish-book.yml` ahead of the `mdbook
 build` step.

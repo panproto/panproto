@@ -3772,7 +3772,7 @@ pub mod implementation {
 
     /// Definition: Cartesian product of preserving choices, in registry-key order.
     ///
-    /// Book anchors: `L-resolution-16`.
+    /// Not a law of the book.
     #[must_use]
     pub fn preserving_registry<T: Clone>(choices: &[Vec<T>]) -> Vec<Vec<T>> {
         choices.iter().fold(vec![Vec::new()], |prefixes, options| {

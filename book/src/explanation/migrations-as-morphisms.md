@@ -1,102 +1,97 @@
-# Migrations as morphisms
+# Migrations and moving data
 
-Suppose a source schema contains a field named `age` and a target schema contains the corresponding field under the name `years`. A migration records the map from the source field to the target field. If the value also changes representation, the migration may associate that correspondence with an expression that computes the target value.
+A migration says which parts of one schema correspond to which parts of another. Once that correspondence is written down, panproto can check it against both schemas and derive the conversion of records from it. This page describes the correspondence, the case where it covers only part of a schema, and the three ways in which data can move along it.
 
-This representation separates a structural map from its execution. The map can be validated, stored, and composed before it is applied to data. A compiled migration contains the tables and value resolvers needed by the instance layer.
+## An example
 
-## Maps between concrete schemas
+Take the `user` schema with the fields `name` and `age`, and a target schema whose `user` record has only `display_name`. The command `schema auto-migrate` proposes a correspondence:
 
-Let $S$ and $T$ be concrete schemas. In the functorial account of data migration, a schema morphism $f:S\to T$ maps source structure to target structure and induces operations between their instance categories [@spivak2012functorial; @spivakwisnesky2015relational]. In panproto's concrete representation, $f$ maps source vertices and edges to target vertices and edges. It must preserve edge endpoints and land in the target schema. The free function [`panproto_mig::compile`](https://docs.rs/panproto-mig/latest/panproto_mig/fn.compile.html) checks this mapped fragment and builds the tables used during instance migration. It does not run the separate migration-existence check.
+```text
+Vertex map:
+  user -> user
+  user.name -> user.display_name
+```
 
-Data can then move along the compiled map. The names *lift* and *restrict* are overloaded in the current APIs, so the function and its input direction matter.
+It also maps the edge `name` to the edge `display_name`. Nothing corresponds to `user.age`. We save the result with `--json`, and `schema lift` applies it to a record:
 
-- [`lift_wtype`](https://docs.rs/panproto-mig/latest/panproto_mig/fn.lift_wtype.html) and [`lift_functor`](https://docs.rs/panproto-mig/latest/panproto_mig/fn.lift_functor.html) take an $S$-instance and return a $T$-instance containing the fragment that survives the compiled migration. When several source vertices map to one target vertex, `lift_functor` concatenates their row sets. These functions are forward projections. They are not the categorical restriction $\Delta_f$.
-- `lift_wtype_sigma` and `lift_functor_sigma` also run from $S$ to $T$. The W-type operation requires every source anchor to have an image. The functor operation applies `functor_extend` and may then run the term-level chase supplied by its caller.
-- `lift_wtype_pi` is implemented only for vertex-injective migrations and relabels rather than constructing a product. [`lift_functor_pi`](https://docs.rs/panproto-mig/latest/panproto_mig/lift/fn.lift_functor_pi.html) takes both schemas and their protocols and computes the table right Kan extension: at each target table, the natural join of the source tables mapped there, which keeps the tuples of their rows whose values agree at the preimages of each target column. It refuses a migration that leaves a target column outside the image of the source columns, and its product-size limit bounds the product it searches.
+```sh
+schema lift --migration migration.json \
+  --src-schema user-v1.json --tgt-schema user-v2.json record.json
+```
 
-The `schema lift` command always parses its input under `--src-schema` and emits under `--tgt-schema`. This direction is unchanged by `--direction restrict`, `sigma`, or `pi`. The default `restrict` label selects the forward surviving-fragment projection described above. It must not be read as $\Delta_f$.
+With `{"name": "Alice", "age": 30}` in `record.json`, the output is
 
-Graph instances have their own restrict. A graph carries each n-ary relation of a hyper-edge as a *fan node*: a node of the hyper-edge shape with one `hyper_parent` edge to the relation's parent, one named `hyper_label` edge per child, and no other incident edge. Graph restrict is defined only on the graphs in which every node of the hyper-edge shape, and every source of an edge of either reserved kind, is such a fan node; [`FanDomain`](https://docs.rs/panproto-inst/latest/panproto_inst/struct.FanDomain.html) names that set and checks it. The schema-taking entry point [`graph_restrict`](https://docs.rs/panproto-inst/latest/panproto_inst/fn.graph_restrict.html) validates its input, so a graph outside the fan domain is refused at the input boundary with `RestrictError::Validation`. The plan-taking engine [`graph_restrict_with_plan`](https://docs.rs/panproto-inst/latest/panproto_inst/fn.graph_restrict_with_plan.html), which validates nothing, checks the fan domain before any stage runs and refuses such a graph with `RestrictError::MalformedFan`, naming the least offending node and its first violation in the order `FanDomain::check` tests them. The graph lens reads its source through that engine and inherits the refusal. No stage of the restrict therefore assigns a meaning to a reserved edge that leaves a node without the fan shape.
+```json
+{
+  "display_name": "Alice"
+}
+```
 
-The categorical vocabulary organizes a more specific fragment. Given $f:S\to T$, restriction is written
+## Maps of schemas
 
-$$
-\Delta_f:T\text{-Inst}\to S\text{-Inst},
-$$
+A **map of schemas** $f : S \to T$ sends each vertex of $S$ to a vertex of $T$ and each edge of $S$ to an edge of $T$. It must respect endpoints: if $f$ sends an edge $e$ to $e'$, then it sends the source of $e$ to the source of $e'$, and likewise for targets. In the example, the edge `name` runs from `user` to `user.name`, so its image must run from `user` to `user.display_name`, which it does.
 
-and its left adjoint is written
+panproto's [`compile`](https://docs.rs/panproto-mig/latest/panproto_mig/compile/fn.compile.html) function checks this condition on the part of the source that is mapped, and refuses a migration that breaks it. It then builds the tables that conversion uses. Each source edge goes to one target edge. A map of schemas thus cannot express a change that moves a field into a nested record, since one edge would have to become a path of two. Such a change needs a [lens document](../how-to/lens-dsl.md).
 
-$$
-\Sigma_f:S\text{-Inst}\to T\text{-Inst}.
-$$
+A migration can also carry expressions that change field values, for instance to convert an integer to a string. These apply to values after the structure has been matched.
 
-The explicit constructions live in [`panproto_inst::adjunction`](https://docs.rs/panproto-inst/latest/panproto_inst/adjunction/). For set-valued `FInstance`s, `f_sigma` runs from $S$ to $T$ and `f_delta` runs from $T$ to $S$. The implementation also supplies the unit, counit, and hom-set transposes for total vertex maps, including maps that merge vertices. For `WInstance`, `w_sigma` runs from $S$ to $T$, while `w_delta` runs from $T$ to $S$ and requires vertex- and edge-injective maps whose target anchors lie in the image. Property tests exercise the triangle identities and hom-set transposes in these fragments. They do not prove an adjunction for arbitrary partial migrations.
+### Partial correspondence as a span
 
-Migration composition also acts on values. `compose` combines carried coercion expressions in execution order and uses partial-map semantics for structural elements omitted by the second migration. `invert` requires bijective coverage of target vertices, edges, and hyperedges, and it refuses a carried coercion without an inverse expression. It reverses the remaining coercions and swaps the recorded schema endpoints. Hand-built `expr_resolvers` are not inverted and are dropped from the inverse.
-
-Value-level transforms are expressions in the [expression language](./semantics/expression-language.md). They determine how a target value is computed when a structural correspondence alone is insufficient.
-
-## Partial correspondence as a span
-
-A source schema and a target schema need not admit a total morphism. Search thus returns a span
-
-$$
-S \xleftarrow{\;\ell\;} A \xrightarrow{\;r\;} T,
-$$
-
-where $A$ is the **apex** and the two arrows are its **legs** [@johnsonrosebrugh2014spans]. Johnson and Rosebrugh use *peak* for the same object.
-
-In panproto, $A$ is the sub-schema of $S$ induced by the source vertices that [the search](./morphism-search.md) matched. The left leg is the resulting inclusion, and the right leg records the match into $T$. [`panproto_schema::induce`](https://docs.rs/panproto-schema/latest/panproto_schema/induce/fn.induce.html) restricts the schema's element tables and protocol metadata to this sub-schema, rebuilds its derived indices, and validates the result. Copying only the vertex and edge maps would leave other tables referring to removed elements.
-
-The span is total when the inclusion covers all of $S$. [`SchemaSpan::is_total`](https://docs.rs/panproto-mig/latest/panproto_mig/span/struct.SchemaSpan.html) tests this condition, after which the span can yield a total schema morphism. The empty apex is a feasible match when the schemas share no compatible structure. Search may still report malformed inputs or construction errors, but it does not fail solely because no nonempty match exists.
-
-Classical span equivalence uses an isomorphism between apices that commutes with both legs [@johnsonrosebrugh2014spans]. Because panproto's left leg is an inclusion, the apex is determined by its selected source vertices. A returned span can consequently be represented by that selected sub-schema and its right-leg map, without a separate graph-isomorphism quotient.
-
-The omitted portion of the source resembles a complement in the sense of @bancilhonspyratos1981update: it is information outside the selected view that may be needed to recover the source. This analogy motivates a preference for larger apices at equal search quality. It does not transfer the constant-complement results of that work to panproto's schema spans.
-
-## Pushout and the two apices
-
-A span supplies the input to a pushout:
+The map in the example is not defined on `user.age`. We describe such a partial map with a third schema $A$, which contains the elements that have a counterpart and no others:
 
 $$
 \begin{CD}
-  A  @>{r}>>   T \\
-  @V{\ell}VV   @VV{j}V \\
-  S  @>>{i}>   S \sqcup_A T.
+S @<{\ell}<< A @>{r}>> T
 \end{CD}
 $$
 
-The **schema apex** $A$ records shared schema structure. The search returns this schema span. It does not construct pairs of instances that agree on $A$ or establish a model-level pullback theorem; those are separate claims that the current search API does not check.
+This is a **span**. $A$ is its *apex*, and $\ell$ and $r$ are its *legs* [@johnsonrosebrugh2014spans]. Here $A$ has the vertices `user` and `user.name` and the edge between them. The left leg $\ell$ includes $A$ in the source schema, and the right leg $r$ sends `user.name` to `user.display_name`. Both legs are ordinary maps of schemas, defined on all of $A$.
 
-The implemented schema pushout requires an injective right leg on vertices. A default search result may map two apex vertices to one target vertex, which is a contracting right leg. [`SchemaSpan::pushout`](https://docs.rs/panproto-mig/latest/panproto_mig/span/struct.SchemaSpan.html) rejects that case. Callers that require a merge can request a monic or isomorphic search result. The underlying `schema_pushout` closes the supplied vertex and edge identifications to an equivalence relation and returns two `SchemaMorphism` values. This constructor does not run a separate universal-property checker.
+A migration that covers the whole source schema is the special case $A = S$. We call it *total*. What lies in $S$ but outside $A$ is what the conversion drops, and [Lenses and complements](./lenses-roundtrip.md) shows how to keep it.
 
-The data-migration adjunction does not by itself construct a symmetric lens for this pushout. @johnsonrosebrughwood2012lenses relate c-lenses to Grothendieck opfibrations and use that structure to formulate universal view updates. panproto checks its scoped adjunction and its lens laws as separate implementation properties; it does not formalize that equivalence.
+## Lift directions
 
-## The length-1 fragment
+Applying a migration to data is called **lifting**. The command `schema lift` has three directions. All of them take data of the source schema and return data of the target schema:
 
-In the broader functorial account, a schema translation may send a generating source arrow to a path in the target category. [`SchemaMorphism`](https://docs.rs/panproto-schema/latest/panproto_schema/struct.SchemaMorphism.html) has a narrower representation: its `edge_map` maps each source edge to one target edge. [`Migration`](https://docs.rs/panproto-mig/latest/panproto_mig/migration/struct.Migration.html) uses the same shape. These maps form the **length-1 fragment** of that account.
+| Direction | What it does | What it requires |
+|---|---|---|
+| `restrict` (default) | Drops the data outside the apex and relabels the rest | A result that is valid in the target schema |
+| `sigma` | Keeps all the data and relabels it | A counterpart for every element that the data uses |
+| `pi` | For tables, joins the tables that are mapped to the same target table; for trees, relabels as `sigma` does | For tables, a source column for every target column; for trees, a one-to-one map |
 
-A one-to-many value correspondence thus does not appear as a schema morphism. [`FieldTransform::ComputeField`](https://docs.rs/panproto-inst/latest/panproto_inst/wtype/enum.FieldTransform.html) can instead compute a target key with an expression. It may also carry an inverse expression, and its declared [`CoercionClass`](https://docs.rs/panproto-gat/latest/panproto_gat/enum.CoercionClass.html) records the intended recovery behavior. Because callers supply that class, the presence or absence of an inverse does not by itself determine the classification.
+On the example, `restrict` gives the output above, and `sigma` refuses the record:
 
-Search also considers only a projection of the full `Schema` representation when scoring candidates. Other fields participate in feasibility checks or are restricted by `induce`, but they do not all affect the objective. The weights express a preference over alignments and have not been calibrated against a labeled corpus of correct matches. [Searching for a morphism](./morphism-search.md) gives the exact objective and constraints.
+```text
+restrict failed: node 2 has anchor `user.age` that is neither remapped nor surviving
+```
 
-## Compatibility classification
+If the target schema also has the field `age`, then the map is total and one-to-one, and all three directions return `{"age": 30, "display_name": "Alice"}`. They differ in the other cases, which are clearest with tables. Suppose that a source schema has the tables `customers` and `vendors`, each with a column `email`, and that a map $f$ sends both tables to one table `contacts` and both columns to its column `email`. Then `sigma` returns the rows of the two tables together, and `pi` returns one row for each pair of a customer and a vendor with the same email address.
 
-`CompatReport` records a `classification` together with separate `breaking` and `non_breaking` findings. The classifier uses the following conditions:
+These operations come from the functorial account of data migration [@spivak2012functorial; @spivakwisnesky2015relational], where they are named with Greek letters. For a total map $f : S \to T$ there is one operation that moves data backward and two that move it forward:
 
-| Classification | Condition |
-|---|---|
-| `fully-compatible` | Both finding lists are empty. |
-| `backward-compatible` | The breaking list is empty and the non-breaking list is nonempty. |
-| `breaking` | The breaking list is nonempty. |
+$$
+\Delta_f : T\text{-Inst} \to S\text{-Inst},
+\qquad
+\Sigma_f, \Pi_f : S\text{-Inst} \to T\text{-Inst}.
+$$
 
-These labels classify structural change. They do not by themselves state that every source record can be transformed, since executable migration may also depend on defaults, value expressions, and protocol-specific requirements. The [Breaking-change gate](../how-to/ci/breaking-change-gate.md) shows how to apply a compatibility policy in CI.
+$\Delta_f$ reads target data as source data: the contents of a source table $s$ are the contents of $f(s)$. In the example of the two tables, it gives `customers` and `vendors` each a copy of `contacts`. The two forward operations are determined by $\Delta_f$. For every instance $I$ of $S$ and $J$ of $T$, the maps of data from $\Sigma_f I$ to $J$ correspond one-to-one to the maps from $I$ to $\Delta_f J$, and the maps from $J$ to $\Pi_f I$ correspond one-to-one to the maps from $\Delta_f J$ to $I$. In the language of category theory, $\Sigma_f$ is the left adjoint of $\Delta_f$, and $\Pi_f$ is the right adjoint. Informally, $\Sigma_f$ adds only what the target schema forces, and $\Pi_f$ keeps every combination that is consistent.
 
-## See also
+panproto implements all three operations for table data, including maps that merge tables, under two conditions. $\Sigma_f$ is refused if it would have to make two different constants equal, and $\Pi_f$ requires $f$ to reach every target column. If $f$ does not reach some target column, $\Sigma_f$ fills it with *labelled nulls*, which are placeholders for unknown values.
 
-- [Searching for a morphism](./morphism-search.md) for span construction and its certificate.
-- [Find a span between two schemas](../how-to/spans.md) for the corresponding command.
-- [Lenses and round-trip laws](./lenses-roundtrip.md) for bidirectional updates and complements.
-- [Pushouts and merge](./semantics/pushouts-and-merge.md) for the merge construction.
-- [Apply field transforms](../how-to/field-transforms.md) for value-level transforms.
-- [What panproto verifies](./what-is-verified.md) for the scope of runtime checks.
+For tree data, such as JSON records, the three operations as a matched set are available only when $f$ is total and one-to-one on vertices. Then $\Sigma_f$ and $\Pi_f$ are the same relabeling and $\Delta_f$ undoes it. The reason is that $\Delta_f$ along a map that merges two fields would have to put one node in two places, which a tree does not allow. The default direction, `restrict`, applies to trees with partial maps as well.
+
+The [bindings reference](../reference/bindings.md#migration-direction) says which directions each language exposes.
+
+## Compatibility
+
+A map that respects endpoints can still lead to data that the target schema rejects. Suppose that the new version also requires a field `joined`, and that the old version has no such field. The map from `name` to `display_name` and from `age` to `age` is a valid map of schemas, but no record converted along it has a value for `joined`. `schema check` reports this without looking at any data:
+
+```text
+Migration check found 1 error(s):
+  1. required field missing: vertex user, field joined
+```
+
+The check also covers constraints, for instance a maximum length that is shorter in the target than in the source. Since `compile` does not run this check, run `schema check` before you convert data.
+
+Migrations compose. If $f$ goes from version 1 to version 2 and $g$ from version 2 to version 3, then the composite applies $f$ and then $g$, and drops every element whose image under $f$ is not mapped by $g$. A migration can be inverted if it maps vertices and edges one-to-one, covers both schemas, and changes values only by expressions that have an inverse. For any other migration, going back requires the data that was dropped.

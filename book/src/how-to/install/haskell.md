@@ -1,73 +1,52 @@
 # Install the Haskell SDK
 
-## Prerequisites
+Use this page to build the `panproto` Haskell package from [`bindings/haskell/`](https://github.com/panproto/panproto/tree/main/bindings/haskell). You need [GHC](https://www.haskell.org/ghc/) 9.12.2 and [Cabal](https://www.haskell.org/cabal/).
 
-[GHC](https://www.haskell.org/ghc/) 9.12.2 and [Cabal](https://www.haskell.org/cabal/) (the binding builds with `cabal-version: 3.8`). The FFI backend also needs a [Rust](https://www.rust-lang.org/) toolchain when building `libpanproto_c` from source; `rustup` is recommended.
+The default `rust` flag links the package against `libpanproto_c`, the C library of the panproto engine. Stage that library in one of two ways before you build.
 
-## Install
-
-The `panproto` package currently lives under [`bindings/haskell/`](https://github.com/panproto/panproto/tree/main/bindings/haskell); build it from the repository. The default `rust` flag links the FFI backend against `libpanproto_c`, so the library has to be staged first. There are two ways to get it.
-
-### Build from source
-
-`bootstrap/dev-link.sh` builds `panproto-c` from the workspace with `cargo build -p panproto-c --release`, compiles the `panproto-glue` C layer into a standalone `libpanproto_glue.a`, and stages both under `bindings/haskell/.panproto-c/`. It then writes a gitignored `cabal.project.local` carrying the absolute lib and include paths (cabal's relative `extra-lib-dirs` propagate into `ghc-pkg`'s registration metadata, which rejects anything but absolute paths).
+## Download a prebuilt library
 
 ```sh
 git clone https://github.com/panproto/panproto.git
 cd panproto/bindings/haskell
-./bootstrap/dev-link.sh                # builds panproto-c, stages libs
+./bootstrap/fetch-bindist.sh
 cabal build
 cabal test
 ```
 
-Run `dev-link.sh` again after every change to `panproto-c`, to the C glue, or to the workspace `Cargo.toml`.
+The script downloads the library for your platform (macOS or Linux, ARM64 or x86-64) from the GitHub release matching the version in `panproto.cabal`. It builds the C glue layer and writes `cabal.project.local` with the absolute library and include paths. To use a different release, pass its tag as the only argument. You do not need a Rust toolchain.
 
-### Prebuilt binaries
+## Build the library from source
 
-`bootstrap/fetch-bindist.sh [version]` downloads the prebuilt `libpanproto_c` for the host platform from the corresponding GitHub Release (it detects `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`), rebuilds the C glue against the fetched header, and writes the same `cabal.project.local`. No Rust toolchain is needed on this path.
+With a [Rust](https://www.rust-lang.org/) toolchain installed, run `./bootstrap/dev-link.sh` in place of the fetch script. It builds `panproto-c` from your checkout and writes the same `cabal.project.local`. Run it again after any change to `panproto-c`, the C glue, or the workspace `Cargo.toml`.
 
-```sh
-git clone https://github.com/panproto/panproto.git
-cd panproto/bindings/haskell
-./bootstrap/fetch-bindist.sh v0.72.0   # pass the release tag that matches this checkout
-cabal build
-cabal test
-```
+## Build without the engine
 
-Pass the release tag explicitly. The script's fallback tag can lag the package version in a development checkout.
-
-### Native-only (no FFI)
-
-For the pure-Haskell subset, disable the foreign-function interface (FFI) backend. This build needs no `libpanproto_c` and no Rust toolchain:
+The pure Haskell values need no C library:
 
 ```sh
 cabal build -f-rust
 ```
 
-## Verification
+## Check the installation
+
+Load this program in `cabal repl` or add it to an executable component. It works with or without the engine, and prints `1`.
 
 ```haskell
-{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 import qualified Panproto.Schema as S
 
 main :: IO ()
 main = do
-    let s = S.buildSchema "geojson" $ do
+    let s = S.buildSchema "atproto" $
                 S.vertex S.Vertex {S.id = "post", S.kind = "record", S.nsid = Nothing}
     print (S.vertexCount s)
 ```
 
-Place the example in an executable component or load it in `cabal repl`. Building a one-vertex structured schema and printing its vertex count exercises the pure value algebra without touching the engine, so the example also works with the FFI backend disabled.
+## Fix link errors
 
-## Common mistakes
+If the link fails because `libpanproto_c` is missing, neither script has been run. On macOS ARM64, an old `ld` on `PATH` (Anaconda ships one) fails with `ld: file not found: @<tmp>/ghc_tmp_*.rsp`. Put `/usr/bin` first on `PATH` and build again.
 
-- Some Python distributions, including Anaconda, put an older `ld` on `PATH`. On macOS arm64, that linker cannot read GHC's response-file syntax and reports `ld: file not found: @<tmp>/ghc_tmp_*.rsp`. `dev-link.sh` warns when `ld` is not the system linker. Prepend `/usr/bin` to `PATH` and retry.
-- Skipping the bootstrap step on a default (`rust`-flag) build. Without `dev-link.sh` or `fetch-bindist.sh`, no `cabal.project.local` exists, `extra-lib-dirs` is unset, and the link fails on the missing `libpanproto_c`.
-- A relative `extra-lib-dirs`. The path in `cabal.project.local` is absolute by design; `ghc-pkg` refuses a relative one during package registration.
-
-## See also
-
-- [Reference: Haskell SDK](../../reference/sdk-haskell.md) for the capability classes, the effect layer, and the cabal flags.
-- [Crate map](../../reference/crate-map.md) for `panproto-c` and the rest of the workspace.
+The [Haskell SDK reference](../../reference/sdk-haskell.md) lists the other Cabal flags.

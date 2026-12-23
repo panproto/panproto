@@ -1,84 +1,99 @@
-# Source-code emission
+# Parsing and emitting source code
 
-A tree-sitter grammar specifies how source text is parsed, but it does not by itself define a printer. Whitespace is normally an extra, external scanners may recognize tokens whose spelling is absent from `grammar.json`, and several alternatives can produce the same named children. panproto's `emit_pretty` handles this incomplete inverse by combining grammar structure with evidence stored during parsing.
+panproto can read a source file in a programming language as a schema, and write a schema back as source text. When the schema came from a file, the original text can be reproduced byte for byte. When the schema was built by a program, there is no original, and panproto prints it by following the grammar of the language. This page explains what is recorded during parsing, how each kind of output is produced, and which languages have been tested.
 
-There are two emission cases. A parsed schema may carry enough byte positions and interstitial text to replay source fragments. An abstract or hand-built schema has no such record, so the emitter walks the grammar and chooses canonical tokens and layout. These inputs determine whether `emit_pretty` attempts source replay or follows the canonical production walk.
+## An example
 
-The structured-data codecs described in [Round-trip with format preservation](../how-to/format-preserving.md) use a separate path. This chapter concerns parsers registered through [`ParserRegistry`](https://docs.rs/panproto-parse/latest/panproto_parse/struct.ParserRegistry.html) with a vendored tree-sitter `grammar.json`.
+The file `user.ts` contains the `user` record as a TypeScript interface, with irregular spacing and a comment:
 
-## The production model
+```typescript
+export interface User {
+    name:   string;  // shown on the profile
+    age: number;
+}
+```
 
-At registration time, panproto deserializes `grammar.json` into a [`Production`](https://docs.rs/panproto-parse/latest/panproto_parse/emit_pretty/enum.Production.html) tree. The enum covers tree-sitter's sequences, choices, repetitions, optional productions, fields, aliases, symbols, string and pattern terminals, token wrappers, precedence wrappers, reserved contexts, and blanks. Emission starts at the schema's entry vertices and walks the production associated with each vertex kind.
+`schema parse file user.ts` reads it as a schema with 14 vertices and 13 edges. Each vertex is a node of the syntax tree, such as an `interface_declaration` or a `property_signature`, and each edge leads from a node to a child. `schema parse emit user.ts` parses the file and writes it back, and the output is identical to the input, including the three spaces before `string`.
 
-The walker consumes schema edges through a cursor. Field productions look for an edge with the same field name, while ordinary symbols use `child_of` edges. Repetition advances through as many compatible unconsumed edges as its body accepts. Missing rules and unsatisfied required fields produce `ParseError::EmitFailed` rather than partial output.
+If we rename the field in the parsed schema by changing the text stored on its vertex, and emit the result, only the name changes:
 
-The grammar constructor precomputes yield sets and a subtype relation for dispatch. Hidden rules and declared supertypes are expanded, named aliases contribute their exposed kinds, and an iterative Tarjan computation closes the dispatch graph. The emitter can thus test whether a concrete child kind is admitted at a symbol without recursively searching the grammar on every use.
+```typescript
+export interface User {
+    display_name:   string;  // shown on the profile
+    age: number;
+}
+```
 
-## Layout roles
+If we first remove everything that records spacing, the same syntax tree is printed as
 
-Literal grammar tokens receive a structural [`TokenRole`](https://docs.rs/panproto-parse/latest/panproto_parse/emit_pretty/enum.TokenRole.html): bracket open or close, separator, keyword, operator, connector, terminal, or immediate token. The layout pass uses adjacent roles to decide whether a separator is needed. `IMMEDIATE_TOKEN` also emits an explicit `NoSpace` marker, which takes priority over ordinary separation.
+```typescript
+export interface User{
+name:string // shown on the profile
+, age:number }
+```
 
-Bracket recognition is partly structural and partly conventional. The positional classifier first looks for the standard pairs `()`, `[]`, and `{}` within a sequence. A fallback recognizes first-and-last punctuation pairs, word-like pairs such as `begin` and `end`, and same-text delimiters when an `IMMEDIATE_TOKEN` supplies evidence that they are tight. Word-like delimiters receive bracket behavior for block structure but keyword behavior for spacing.
+This output is valid TypeScript with the same syntax tree, though it does not follow the usual layout of TypeScript.
 
-Indentation is deliberately narrower than bracket recognition. Word-like delimiter pairs open an indentation scope. For punctuation delimiters, a brace pair opens a scope when its body contains a repeated production, including a limited look-through for an optional repeated rule. Parentheses and square brackets remain inline even when they contain repeated arguments or items.
+## What parsing records
 
-These rules provide defaults rather than a language formatter. A [`FormatPolicy`](https://docs.rs/panproto-parse/latest/panproto_parse/emit_pretty/struct.FormatPolicy.html) controls separator text, newline bytes, indentation width, and configured break or indentation tokens. Language cassettes can override scanner facts that the production tree does not expose, including tight operators, newline-producing externals, and raw content that must abut its delimiters.
+The parsers are generated by [tree-sitter](https://tree-sitter.github.io/tree-sitter/) [@brunsfeld2018treesitter], which describes each language with a grammar file. The grammar becomes the [protocol](./schemas-as-theories.md#protocol) of the language: each named rule is a kind of vertex, and each field of a rule is a kind of edge.
 
-## Replaying captured layout
+### Layout
 
-The parse walker records `start-byte` and `end-byte` constraints, anchored `interstitial-N` fragments, choice traces, and leaf `literal-value` constraints. A leading byte run outside the document root, such as a byte-order mark, is stored as `doc-prefix`. [Layout enrichment](./layout-enrichment.md) gives the complete division between layout and content constraints.
+A syntax tree leaves out information that a file contains, such as spaces, line breaks and punctuation. panproto keeps this as constraints on the vertices of the schema. They fall into two groups.
 
-`emit_pretty` attempts verbatim subtree replay when the recorded fragments tile a vertex's entire original byte span. It gathers literal and interstitial fragments from the reachable subtree, orders them by their recorded positions, rejects holes or inconsistent spans, and emits a `Verbatim` token only when the span cursor reaches the recorded end byte exactly. Fragment text may have changed length after parsing; coverage is determined from the original positions, while the edited text is what replay emits. If the check fails, the emitter returns to the production walk for that subtree.
+The first group is the **layout**. It consists of the byte positions of each node, the text between its children, and a record of which alternative of a grammar rule the parser took. The function [`is_layout_sort`](https://docs.rs/panproto-gat/latest/panproto_gat/fn.is_layout_sort.html) says whether a constraint belongs to this group.
 
-External scanner text or a newly inserted child may leave a gap in the recorded span. Treating an incomplete fragment set as source would silently omit bytes; declining replay keeps the output on the grammar-derived path.
+The second group is content that the tree needs even without layout. The main case is the text of a name or a literal, stored as `literal-value`. The word `name` in the example is of this kind.
 
-`AstParser::emit` is the direct position-fragment reconstruction API for a parsed schema. `emit_pretty` is the production-driven API used for hand-built schemas and by [`ParserRegistry::pretty_with_protocol`](https://docs.rs/panproto-parse/latest/panproto_parse/struct.ParserRegistry.html#method.pretty_with_protocol). The latter can still exploit complete replay evidence when it is present.
+A schema with its layout is called *decorated*, and a schema without it is called *abstract*. The Rust types [`DecoratedSchema`](https://docs.rs/panproto-schema/latest/panproto_schema/struct.DecoratedSchema.html) and [`AbstractSchema`](https://docs.rs/panproto-schema/latest/panproto_schema/struct.AbstractSchema.html) keep the two apart. Going from the first to the second is `forget_layout`, which removes the layout constraints and nothing else.
 
-## Choosing a grammar alternative
+### Two ways to write a schema
 
-The selector resolves a `CHOICE` from local evidence when a field name distinguishes the alternatives, a literal child matches one string alternative, or only one branch admits the first unconsumed edge. An internal acceptance predicate states this test inductively over production trees. It accounts for fields, symbols, aliases, nullable sequence prefixes, nested choices, and transparent wrappers.
+The function `emit` works from the recorded text. It collects the stored pieces of text, puts them in the order of their original positions, and joins them. For a schema that has just been parsed, this gives the original file. For a schema in which the text of a name or literal has been edited, the new text appears in place of the old, and everything around it stays as it was. A vertex that you add yourself has no recorded position and is not written.
 
-Ambiguous choices require more evidence. Parsed schemas can carry anonymous token traces in `ptrace-*`, field-bound literal values in `field:*`, the pre-alias grammar symbol in `pre-alias-symbol`, positional interstitials, and `chose-alt-*` witnesses. The selector uses these constraints to reject alternatives that contradict a token set, an alias source, or the named children produced by the original parse. It also prevents one recorded separator from being consumed repeatedly at later choice sites.
+The function `emit_pretty` works from the grammar. It starts at the root and follows the grammar rule for each vertex. Where the rule has a keyword or a punctuation mark, it prints it. Where the rule has a child, it takes the next matching child from the schema. This is the function for schemas that a program has built, for instance when it translates a data model into source code.
 
-When no trace settles the choice, the selector uses grammar-derived yield sets, required fields, nullable alternatives, and deterministic defaults. A blank branch is preferred when the child cursor is exhausted. If several yield-compatible alternatives remain, higher tree-sitter precedence wins. This process is deterministic, but it cannot recover a decision for which the schema and grammar carry no distinguishing fact.
+`emit_pretty` also uses recorded text if a part of the tree has it and if the pieces fill the original span of that part without a gap. An edit that changes the length of a name breaks this condition for every node around the name. Those nodes are then printed from the grammar while the untouched ones are copied, and the mixture may not be valid source. Thus, use `emit` for a parsed schema with edited names or literals. If you have added or removed nodes, call `forget_layout` first and then `emit_pretty`.
 
-## External scanner tokens
+### Choices the grammar leaves open
 
-External scanners are code, and `grammar.json` records their token names rather than all text they may produce. The emitter resolves an external token from the most specific available source.
+A grammar is written for reading, and it leaves three choices open that writing has to make.
 
-An anonymous alias can supply literal text directly, and a choice pairing an external symbol with a string can identify an equivalent spelling. A parsed leaf may instead carry its actual `literal-value`. Remaining cases use a [`GrammarCassette`](https://docs.rs/panproto-parse/latest/panproto_parse/languages/cassettes/trait.GrammarCassette.html).
+The first open choice is spacing. Grammars usually say that white space may appear between any two tokens. `emit_pretty` decides where to put it from the role of each token: whether it opens or closes a bracket, separates items, or is an operator or a keyword. Braces around repeated items open an indented block, and parentheses and square brackets stay on one line. A [`FormatPolicy`](https://docs.rs/panproto-parse/latest/panproto_parse/emit_pretty/struct.FormatPolicy.html) sets the indentation width, the line ending and the tokens after which a line is broken. For the conventional style of a language, run its formatter on the output.
 
-The cassette lookup checks a per-grammar implementation first and then `common_external_default`. The common layer recognizes recurring conventions for newlines, automatic semicolons, immediate markers, scanner-state sentinels, and string or heredoc placeholders. A placeholder whose text depends on the source emits an empty default when no captured literal is available. Per-grammar implementations cover names or lexical requirements that do not follow those conventions.
+The second is between alternatives. A rule may offer several forms that contain the same children. The TypeScript grammar, for instance, accepts semicolons or commas between the members of an interface, which is why the output above has a comma. If the schema records which form was used, `emit_pretty` follows it. Otherwise it picks a form that accepts the children present, by a fixed order of preference.
+
+The third concerns tokens that are recognized by code. Some tokens, such as indentation in Python or the body of a here document in a shell script, are not described in the grammar file, and the parser calls hand-written code for them. panproto has a table of the usual cases and a set of per-language entries, called *cassettes*, for the rest. If the text of such a token depends on the source and has not been stored, nothing is printed for it.
+
+### Giving an abstract schema a layout
+
+The function [`decorate`](https://docs.rs/panproto-parse/latest/panproto_parse/registry/struct.ParserRegistry.html#method.decorate) turns an abstract schema into a decorated one. It prints the schema with `emit_pretty` and parses the result, so that the parser records the layout of the printed text. The vertices of the result have new identifiers. If you then forget the layout, you should have the tree you started from, with the same number of vertices of each kind and the same number of edges of each shape. The test suite checks this on samples of JSON and LilyPond.
+
+You can choose the layout through a policy, but the original spacing and any position information that `forget_layout` removed cannot be recovered in this way. Keep the decorated schema if you need them.
 
 ## Verification tiers
 
-[`ParserRegistry::emit_verification_status`](https://docs.rs/panproto-parse/latest/panproto_parse/struct.ParserRegistry.html#method.emit_verification_status) reports `Verified`, `Generic`, or `Unsupported`. `Unsupported` means that the protocol is not registered. A registered protocol outside the verified allowlist is `Generic`; the grammar path exists, but the test suite does not make the stronger promise represented by `Verified`.
+How far you can rely on `emit_pretty` depends on the language. [`emit_verification_status`](https://docs.rs/panproto-parse/latest/panproto_parse/registry/struct.ParserRegistry.html#method.emit_verification_status) returns one of three answers:
 
-The verified allowlist has two admission routes. Corpus verification runs the grammar author's corpus through a strict oracle. For source $s$, define
+| Status | Meaning |
+|---|---|
+| `Verified` | The language has passed one of the two test procedures below |
+| `Generic` | A grammar is available, and output has not been tested to that standard |
+| `Unsupported` | No parser is registered under that name |
 
-$$
-e_1 = \operatorname{emit\_pretty}(\operatorname{parse}(s)),
-\qquad
-e_2 = \operatorname{emit\_pretty}(\operatorname{parse}(e_1)).
-$$
+Most verified languages are tested on the examples that the author of the grammar supplies with it. Each example is parsed, printed, parsed again and printed again. The two printed texts must be identical, and the two trees must agree in the number of vertices of each kind and of edges of each shape. The printed text need not equal the example, since spacing may differ.
 
-The corpus oracle requires $e_1=e_2$, equality of vertex-kind multisets between `parse(s)` and `parse(e1)`, and equality of their edge-shape multisets. It does not require $e_1=s$: canonical formatting may change the original bytes. The other admission route covers a transpilation backend with dedicated regression tests over the constructs that backend emits. A backend-verified protocol has not thereby passed every entry in its upstream grammar corpus.
+A second group of seven languages, which includes Python, Julia and JavaScript, is verified by separate tests. These cover the constructs that programs which generate code through panproto produce, and do not cover the whole grammar.
 
-The allowlist is kept in sorted order because the status lookup uses binary search. A single hand-written sample is insufficient for admission; the code comments record an earlier broad promotion that was reverted after corpus testing found failures.
+The [protocol catalog](../reference/protocols.md#source-code-grammars) lists the languages. A build of panproto contains the grammars that were selected when it was compiled, so a language in the catalog may be `Unsupported` in your build.
 
 ## Limits
 
-Canonical emission has four material limits. First, a synthesized schema may omit the literal or field evidence needed to distinguish choice branches with the same children. The emitter then makes a deterministic default choice. Second, source-dependent external tokens such as heredoc bodies and raw-string content need captured `literal-value` constraints; without them, placeholder defaults may emit no text.
+Parentheses are part of the tree, and `emit_pretty` does not add any that are missing. If you build the product of `a + b` and `c` in Python without a vertex of kind `parenthesized_expression`, the output is `a+b*c`, which parses as the sum of `a` and `b*c`. Add the vertex when you build the tree.
 
-Third, the emitter does not add parentheses from an expression precedence analysis. A parsed schema can retain explicit parentheses through its syntax and layout evidence, but a hand-built expression can be ambiguous or reparse with a different tree. Finally, `Generic` status records that a grammar is available, not that arbitrary emitted output has passed a round-trip corpus oracle.
+The parser stops with the error `NestingTooDeep` beyond a [fixed depth](../reference/resource-limits.md). The length of a list is not limited by this.
 
-The tree-sitter walk that produces the schema has a separate nesting bound. `WalkerConfig::max_depth` defaults to 128 and returns `ParseError::NestingTooDeep` beyond that depth. Wide sibling lists do not consume this depth; a regression test covers a 20,000-element array and checks linear walking and byte-exact replay.
+For a language with `Generic` status, or for a tree with constructs that your tests do not cover, parse the output and compare the trees before you use it.
 
-Exact source preservation and canonical generation thus have different inputs. Retain the decorated schema for replay. Use [Decorate an abstract schema](../how-to/decorate-schemas.md) when an abstract schema should receive one canonical layout, and consult the verification status before treating a protocol's emitter as a checked backend.
-
-## See also
-
-- [Layout enrichment](./layout-enrichment.md) documents `forget_layout`, `decorate`, and their tested section law.
-- [Decorate an abstract schema](../how-to/decorate-schemas.md) gives the synthesize-and-render workflow.
-- [Parse full ASTs](../how-to/parse-full-ast.md) describes the parser side.
-- [Reference: protocol catalog](../reference/protocols.md) lists registered protocols.
+Data formats such as JSON and YAML have a separate mechanism, described in [Format-preserving parsing](../how-to/format-preserving.md). To print an abstract schema, see [Parse source code](../how-to/parse-full-ast.md#render-an-abstract-schema).

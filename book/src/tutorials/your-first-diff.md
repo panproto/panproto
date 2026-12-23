@@ -1,16 +1,10 @@
 # Your first diff
 
-This tutorial compares two [ATProto](https://atproto.com/) Lexicon documents and reports one removed field and one added field.
+You will write two versions of a `User` record as [ATProto](https://atproto.com/) [Lexicon](https://atproto.com/specs/lexicon) documents and compare them. You need the `schema` command, which [Install](../how-to/install/index.md#cli) covers.
 
-You will create two versions of a `User` record and run one structural diff. The inputs remain ordinary Lexicon JSON rather than panproto's internal schema representation.
+## Set up
 
-## Prerequisite
-
-Install the `schema` binary by following [Install the CLI](../how-to/install/cli.md), then confirm that `schema --version` succeeds.
-
-## Create two versions
-
-The following block creates a fresh directory, a small manifest that identifies the document protocol, and both input files:
+This block creates a directory, the two documents, and a `panproto.toml` manifest. The manifest tells `schema` that the JSON files are ATProto Lexicons; without it the command cannot read them.
 
 ```sh
 mkdir -p panproto-first-diff
@@ -67,36 +61,40 @@ cat > user-v2.json <<'EOF'
 EOF
 ```
 
-*Listing 2.1: A manifest and two complete Lexicon inputs for the first structural diff.*
-
-The two files differ by one field name: `age` became `years`.
+The two documents differ in one property: `age` in the first is `years` in the second.
 
 ## Run the diff
-
-From `panproto-first-diff/`, run:
 
 ```sh
 schema diff user-v1.json user-v2.json
 ```
 
-The command uses `panproto.toml` to select the ATProto document parser, then compares the resulting schema graphs. Its report includes a removed `com.example.user:body.age` vertex and an added `com.example.user:body.years` vertex, together with the corresponding property edges. That report establishes the structural removal/addition pair. The rename interpretation requires the second pass below.
+```text
+4 change(s) detected:
 
-Rename detection is a second pass over that structural result:
+  + vertex com.example.user:body.years (integer)
+  - vertex com.example.user:body.age (integer)
+  + edge com.example.user:body -> com.example.user:body.years (prop) years
+  - edge com.example.user:body -> com.example.user:body.age (prop) age
+```
+
+panproto reads each document as a graph of vertices (here the record body and its fields) and labeled edges between them, and it compares the graphs. A [structural diff](../glossary.md#structural-diff) thus reports one field removed and one added.
+
+## Ask for renames
 
 ```sh
 schema diff user-v1.json user-v2.json --detect-renames
 ```
 
-If a removed and added element clear the detector's similarity threshold, the command adds them to a `Detected renames` section with confidence scores. This score is evidence for a possible correspondence. [Your first migration](./your-first-migration.md) later records the correspondence explicitly.
+The same four changes are printed, followed by a guess:
 
-For a compact count rather than the element-by-element report, run:
-
-```sh
-schema diff user-v1.json user-v2.json --stat
+```text
+Detected renames:
+  vertex com.example.user:body.age -> com.example.user:body.years (confidence: 0.30)
 ```
 
-The diff is structural in a precise sense: panproto compares parsed vertices, edges, and constraints rather than changed lines. The shared diff loader also accepts panproto schema JSON, source files supported by the [tree-sitter](https://tree-sitter.github.io/tree-sitter/) registry, and manifest-backed directories.
+The score ranks candidate pairs. It does not establish that the two fields mean the same thing, so you state that yourself when you write a migration. For a summary alone, `schema diff user-v1.json user-v2.json --stat` prints `2 addition(s), 2 deletion(s)`.
 
 ## Next
 
-[Your first schema](./your-first-schema.md) builds the same `User` model through the SDK and validates records against it. If the command line is your main interface, [Schema version control basics](./schema-vcs-basics.md) turns these source files into commits and branches. [The vocabulary in plain terms](../explanation/decoder-ring.md) defines *vertex*, *edge*, *migration*, and *lens* when you are ready for those names.
+[Your first schema](./your-first-schema.md) builds the same record in TypeScript and validates data against it.

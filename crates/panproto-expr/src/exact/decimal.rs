@@ -368,8 +368,8 @@ impl DecimalValue {
     /// 0.25` gives `1125899906842624.2`, while `1125899906842624.3`, the
     /// other text of the tie, also reads back to it but is not returned;
     /// `0.1` gives `1 × 10^-1`, not the float's exact binary expansion; and
-    /// a negative zero gives zero. Every route that writes a binary64 as
-    /// decimal text writes this decimal.
+    /// a negative zero gives the negative zero `-0`. Every route that writes
+    /// a binary64 as decimal text writes this decimal.
     ///
     /// ```
     /// use panproto_expr::exact::DecimalValue;
@@ -377,6 +377,8 @@ impl DecimalValue {
     /// let tie = f64::from_bits(0x4310_0000_0000_0001); // 2^50 + 1/4
     /// let text = DecimalValue::from_f64_shortest(tie).map(|d| d.to_string());
     /// assert_eq!(text.as_deref(), Some("1125899906842624.2"));
+    /// let zero = DecimalValue::from_f64_shortest(-0.0).map(|d| d.to_string());
+    /// assert_eq!(zero.as_deref(), Some("-0"));
     /// assert_eq!("1125899906842624.3".parse::<f64>(), Ok(tie));
     /// ```
     #[must_use]

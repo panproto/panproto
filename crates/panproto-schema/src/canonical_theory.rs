@@ -60,6 +60,11 @@ pub const COMPOSITION_CONTEXT: &str = "panproto 2026-09 theory composition v1";
 /// directed equations or policies does not matter, even when two of its
 /// elements share a name; any other difference changes the bytes.
 ///
+/// Sort expressions are encoded as written. `SortExpr::Name(s)` and a
+/// `SortExpr::App` of `s` with an empty argument list compare equal but are
+/// encoded differently, so the first claim is about theories whose sort
+/// expressions are normalized, as `SortExpr::app` builds them.
+///
 /// # Examples
 ///
 /// ```

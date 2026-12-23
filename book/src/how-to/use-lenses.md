@@ -1,69 +1,82 @@
 # Use lenses
 
-The lens API relates a source record to a target-shaped view. `get` constructs the view, `put` reconstructs a source-shaped record from an edited view, and the complement retains source data that `get` did not place in the view.
+Use a lens when you need to edit the converted record and carry the edit back to the original. A [lens](../glossary.md#lens) has two directions: `get` turns a source record into a view plus a [complement](../glossary.md#complement), and `put` turns an edited view and that complement back into a source record. You need the [TypeScript SDK](./install/index.md#typescript).
 
-## Prerequisites
+## Get, edit and put
 
-A migration ([Build a migration](./build-migration.md)) or a hand-written lens via the [lens DSL](./lens-dsl.md).
-
-## The task
-
-A `CompiledMigration` exposes the lens operations directly. `LensHandle` represents a concrete auto-generated or DSL-compiled lens, while `ProtolensChainHandle` represents a schema-parameterized chain.
+A compiled [migration](./build-migration.md) is one source of a lens:
 
 ```ts
-const { view, complement } = mig.getJson(oldRecord, "user:body");
-const recordView = view as { age: number };
+import { Panproto } from '@panproto/core';
 
-const editedView = { ...recordView, age: recordView.age + 1 };
-const updatedOld = mig.putJson(editedView, complement, "user:body") as {
-  age: number;
-};
+const p = await Panproto.init();
+const atproto = p.protocol('atproto');
+
+const user = (field: string) => atproto.schema()
+  .vertex('user', 'object')
+  .vertex('user.name', 'string')
+  .vertex('user.age', 'integer')
+  .edge('user', 'user.name', 'prop', { name: field })
+  .edge('user', 'user.age', 'prop', { name: 'age' })
+  .build();
+
+const oldSchema = user('name');
+const newSchema = user('display_name');
+const age = { src: 'user', tgt: 'user.age', kind: 'prop', name: 'age' };
+
+using migration = p.migration(oldSchema, newSchema)
+  .map('user', 'user')
+  .map('user.name', 'user.name')
+  .map('user.age', 'user.age')
+  .mapEdge(
+    { src: 'user', tgt: 'user.name', kind: 'prop', name: 'name' },
+    { src: 'user', tgt: 'user.name', kind: 'prop', name: 'display_name' },
+  )
+  .mapEdge(age, age)
+  .compile();
+
+const { view, complement } = migration.getJson({ name: 'Alice', age: 30 }, 'user');
+console.log(view);
+
+const edited = { ...(view as object), display_name: 'Alicia' };
+console.log(migration.putJson(edited, complement, 'user'));
 ```
 
-`mig.getJson` returns the forward view together with the complement, which retains data discarded by the forward operation. `mig.putJson` consumes both values and reconstructs a JavaScript record with the edit applied. JSON carries no node ids, so `putJson` first gives each node of the parsed view the id `getJson` gave the node at the same position (its parent, its field, and its index in an array), which the complement records; a node the edit adds takes a fresh id. Keep the complement with the view it came from: a complement from an earlier release that records no positions is refused, and calling `getJson` again gives a current one. The law checks below test the round trip for a supplied instance.
+```text
+{ age: 30, display_name: 'Alice' }
+{ age: 30, name: 'Alicia' }
+```
 
-To compose two compiled migrations sequentially:
+`put` is defined only for some views. It refuses, for instance, an edit to a field that was [computed from other fields](./lens-dsl.md#transform-field-values). Use each complement with the `get` that produced it: if the source record changes, call `get` again. A complement made with a different source schema is refused with `ComplementMismatch`. Complements taken before 0.78.1 are not supported; see [Upgrade](./upgrade.md).
+
+Lenses also come from [lens documents](./lens-dsl.md) and from `p.lens(oldSchema, newSchema)`, which generates one (with the limits listed in [Convert data](./convert-data.md)). Both give a handle with the same `getJson` and `putJson`.
+
+## Apply one lens after another
+
+To go through an intermediate version, apply `get` twice and keep both complements. Put them back in the reverse order. With `first` renaming `name` to `display_name` and `second` renaming it on to `full_name`:
 
 ```ts
-const composed = p.compose(mig_ab, mig_bc);
+const one = first.getJson({ name: 'Alice' }, 'user');
+const two = second.getJson(one.view, 'user');
+
+const middle = second.putJson({ full_name: 'Alicia' }, two.complement, 'user');
+const source = first.putJson(middle, one.complement, 'user');
 ```
 
-To compose two concrete `LensHandle` values:
+`source` is `{ name: 'Alicia' }`.
+
+The SDK also has composing calls, with limits in 0.79.0. `p.composeLenses(l1, l2)` requires the target schema of `l1` to equal the source schema of `l2`. A migration returned by `p.compose` refuses `liftJson` and `getJson` on records, so apply the two migrations in turn. `chainA.compose(chainB)` composes [protolens chains](./protolenses.md), but instantiating the result fails when it needs more than one stage.
+
+## Check the round-trip laws
 
 ```ts
-const composedLens = p.composeLenses(lensAB, lensBC);
+using lens = p.lens(oldSchema, newSchema);
+const instance = p.parseJson(oldSchema, '{"name":"Alice","age":30}');
+console.log(lens.checkLaws(instance._bytes));
 ```
 
-To compose schema-parameterized chains, call the method on the first chain:
-
-```ts
-const composedChain = chainAB.compose(chainBC);
+```text
+{ holds: true, violation: null }
 ```
 
-`Panproto.compose` and `Panproto.composeLenses` compose compiled migrations and concrete lenses, respectively. `ProtolensChainHandle.compose` handles protolens chains. Each operation throws if the intermediate schemas or theory transforms do not chain.
-
-## Verification
-
-```ts
-const result = lens.checkLaws(instanceBytes);
-console.log(result.holds, result.violation);
-
-// For individual laws:
-const getput = lens.checkGetPut(instanceBytes);
-const putget = lens.checkPutGet(instanceBytes);
-```
-
-`LensHandle.checkLaws(instance)` returns a `LawCheckResult { holds, violation }` for five ordered gates: GetPut, PutGet, totality over the finite single-step mutation basis, PutTwice complement stability, and congruence. `checkGetPut` and `checkPutGet` retain the two narrow checks. The separate Rust `check_put_put` operation checks the stronger PutPut equation, and the property tests in `panproto-lens` exercise it continuously in CI.
-
-## Common mistakes
-
-- Calling `put` with a complement produced for a different source schema. `put` compares the complement's source fingerprint with the lens source and returns `ComplementMismatch` when they differ. Recompute the complement with this lens.
-- Reading `get` and then mutating the source before calling `put`. The complement is computed against the source as it was at `get` time; if you mutate the source, the complement is stale.
-- Composing lenses whose intermediate schemas are isomorphic but not equal. The structural-equality check on `protolens_composable` will reject; rebuild one of the lenses against the other's schema.
-
-## See also
-
-- [Reference: lens combinators](../reference/lens-combinators.md).
-- [Lenses and round-trip laws](../explanation/lenses-roundtrip.md).
-- [Lens DSL: denotational semantics](../explanation/semantics/lens-dsl.md).
-- [Use protolenses](./protolenses.md), [Use dependent optics](./dependent-optics.md).
+`checkLaws` checks, on that one record, that putting an unchanged view returns the source (GetPut), that getting after a put returns the edited view (PutGet), and three related conditions over single edits of the view. `checkGetPut` and `checkPutGet` run one law each. The `_bytes` field is internal to the SDK and may change. [Lenses and complements](../explanation/lenses-roundtrip.md#round-trip-laws) states the laws.

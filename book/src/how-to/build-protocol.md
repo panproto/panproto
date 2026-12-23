@@ -1,16 +1,35 @@
-# Build a custom protocol
+# Add a protocol
 
-A custom protocol starts with a `Protocol` value and its schema and instance theories. Parsing, emission, and format-specific codecs are separate integration points. A protocol need only implement the surfaces it exposes; one registry entry records its shared capabilities.
+Add a protocol when your schema language is not in the [catalog](../reference/protocols.md). A [protocol](../glossary.md#protocol) lists the theories that schemas and records must satisfy and the vertex and edge kinds that are allowed. You can define one at run time, without changing panproto.
 
-## Prerequisites
+## Define a protocol at run time
 
-Familiarity with [Schemas as theories](../explanation/schemas-as-theories.md) and [Composing protocols by colimit](../explanation/protocol-colimits.md). The Rust toolchain.
+In Python, pass a dictionary to `define_protocol`:
 
-## The task
+```python
+import panproto
 
-### Declare the theory
+proto = panproto.define_protocol({
+    "name": "my-proto",
+    "schema_theory": "ThMyProtoSchema",
+    "instance_theory": "ThMyProtoInstance",
+    "edge_rules": [{"edge_kind": "prop", "src_kinds": ["object"], "tgt_kinds": []}],
+    "obj_kinds": ["object", "string"],
+    "constraint_sorts": [],
+})
 
-The theory DSL provides one authoring path:
+builder = proto.schema()
+builder.vertex("user", "object")
+builder.vertex("user.name", "string")
+builder.edge("user", "user.name", "prop", "name")
+schema = builder.build()
+```
+
+`obj_kinds` lists the vertex kinds you may use, and an empty `tgt_kinds` allows any target. A kind or edge outside these rules is rejected, for instance with `unknown vertex kind: string` when `string` is missing from `obj_kinds`. TypeScript has the same facility as `p.defineProtocol`, with camel-case keys (`schemaTheory`, `edgeRules`, `objKinds` and so on).
+
+## Declare a theory
+
+A theory lists the sorts (kinds of thing) and operations of a schema language. The [theory DSL](../reference/theory-dsl.md) writes one in Nickel, JSON or YAML:
 
 ```nickel
 let T = import "panproto/theory.ncl" in
@@ -32,76 +51,24 @@ let T = import "panproto/theory.ncl" in
 } | T.Theory
 ```
 
-This document declares the schema-side theory directly. Give every document a stable `id` and `description`; the `theory` field supplies the name used by registrations and later compositions. Use a `compose` document when the schema theory should instead be a colimit of existing theories.
-
-For finer control, declare the theory directly in Rust with the `class!` and `inductive!` macros from [`panproto-gat-macros`](https://github.com/panproto/panproto/tree/main/crates/panproto-gat-macros).
-
-From Python, the same DSL document loads via `Theory.from_nickel(source)`, `Theory.from_yaml(source)`, `Theory.from_json(source)`, or `Theory.from_path(path)` (dispatches by extension). The loaders accept the `theory`, `class`, and `inductive` body variants; multi-body documents (morphism, composition, protocol, bundle) belong in `panproto-theory-dsl::load_and_compile` directly. For incremental authoring, `panproto.TheoryBuilder` mirrors `class!` in a chainable form. Round-trip the flat Theory shape via `to_json` / `to_yaml` paired with `from_dict_json` / `from_dict_yaml`.
-
-### Implement external-format boundaries
-
-`panproto-protocols` has no common `Emitter` trait. Protocol modules expose format-specific free functions. A JSON document parser usually has the shape `fn(&serde_json::Value) -> Result<Schema, ProtocolError>`; a text-language parser usually accepts `&str`. Record that function as `Parser::Document` or `Parser::Source` in the protocol's shared descriptor. Use `Parser::Programmatic` when schemas for the protocol are constructed in code rather than read from an external schema language. The parser dispatch and parser listings derive from this descriptor.
-
-Emitters are also format-specific functions in their protocol modules. Add one only when the protocol has a defined external representation and the application needs to produce it. Internal schema validation and migration operate on `Schema` values and do not require an external-format emitter.
-
-### Register
-
-Each protocol module exposes `protocol() -> Protocol` and `register_theories(&mut HashMap<String, Theory, _>)`. The internal module skeleton below is repository code, not a standalone Rust program:
-
-```text
-// crates/panproto-protocols/src/my_proto.rs
-use std::collections::HashMap;
-use panproto_gat::Theory;
-use panproto_schema::Protocol;
-
-use crate::theories;
-
-pub fn protocol() -> Protocol {
-    Protocol {
-        name: "my-proto".into(),
-        schema_theory: "ThMyProtoSchema".into(),
-        instance_theory: "ThMyProtoInstance".into(),
-        ..Default::default()
-    }
-}
-
-pub fn register_theories<S: ::std::hash::BuildHasher>(
-    registry: &mut HashMap<String, Theory, S>,
-) {
-    theories::register_constrained_multigraph_wtype(
-        registry,
-        "ThMyProtoSchema",
-        "ThMyProtoInstance",
-    );
-}
-```
-
-Pick the `theories::register_*` helper that matches the intended schema and instance shapes (`register_constrained_multigraph_wtype`, `register_typed_graph_wtype`, `register_hypergraph_functor`, and related helpers). A helper is appropriate only when its constructed theories match the names and operations declared by the protocol.
-
-Registration has two shared steps:
-
-1. Export the module from its category module in `panproto-protocols`.
-2. Add one `ProtocolDescriptor` to `crates/panproto-protocols/src/registry.rs`. Give it the canonical name, any aliases, its `Parser` variant, the `protocol` constructor, a fallible theory-registration function, and its bundle capabilities.
-
-The CLI, C, WebAssembly, and TypeScript protocol listings and lookups derive from this registry. The semantic-protocol portion of the Python listing and lookup does as well; Python then appends the enabled source-language grammars. The CLI, C, and WebAssembly theory registries use the same descriptors. A failed theory registration must leave no partial protocol-specific entry; this matters for registrations such as ATProto that build theories by pushout. Format-specific record codecs and emitters remain separate integration points and need their own dispatch entries when a binding exposes them. A Rust caller may also use the module's `protocol()` and `register_theories()` functions directly.
-
-## Verification
+Save it as `proto.ncl` and check it:
 
 ```sh
-cargo test -p panproto-protocols my_proto
+schema theory validate proto.ncl
 ```
 
-Add tests under the new protocol module with names containing `my_proto`; the command above runs that subset with Cargo alone. Cover every implemented surface. That means theory registration and schema validation for a theory-backed protocol, parsing for an external parser, and a parse/emit round trip only when an emitter exists. Add a migration test when the protocol claims migration support.
+```text
+valid: 1 theories, 0 morphisms, 0 protocols
+```
 
-## Common mistakes
+From Python, `panproto.Theory.from_path("proto.ncl")` loads the same file. Use a `compose` document to build the theory as a [colimit of existing theories](../explanation/schemas-as-theories.md#composing-theories). In Rust you can also write theories with the macros in [`panproto-gat-macros`](https://docs.rs/panproto-gat-macros/latest/panproto_gat_macros/).
 
-- Declaring extensions before the colimit components are correct. Extensions interact with the colimit structure; if a building-block step is wrong, the extension may not even reach registration.
-- Adding a module without a shared descriptor. The Rust module remains directly callable, but string-based SDK, binding, and CLI lookups will not find it.
-- Assuming that a shared descriptor supplies a format-specific record codec or emitter. It supplies protocol and theory lookup plus schema-parser dispatch; other boundary operations still require their own integration.
-- Requiring an emitter for internal operations. `schema validate` reads panproto schema JSON directly; it does not call a protocol document parser or emitter.
+Compiling a theory document does not add a protocol to the `schema` command.
 
-## See also
+## Add parsing and emission
 
-- [Reference: protocol catalog](../reference/protocols.md).
-- [Theory DSL: denotational semantics](../explanation/semantics/theory-dsl.md).
-- [Composing protocols by colimit](../explanation/protocol-colimits.md).
+Parsers and emitters are separate from the protocol. A parser is a plain function that returns a `Schema`: one for a JSON document takes a `serde_json::Value`, and one for a text language takes a `&str`. Write an emitter only if the protocol has an external format that you need to produce. Validation and migration work on `Schema` values and need neither.
+
+## Register a built-in protocol
+
+To have the protocol available by name in the CLI and the SDKs, add it to the panproto repository as described under [Adding a protocol to this repository](../reference/protocols.md#adding-a-protocol-to-this-repository). Test each thing you implement: schema validation, parsing, a parse and emit round trip where there is an emitter, and migration if you claim it. A test filter that matches nothing still passes under `cargo test`, so check that the tests ran.

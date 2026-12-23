@@ -1,10 +1,10 @@
 # Architecture
 
-panproto is a Rust workspace with an acyclic Cargo dependency graph. `panproto-expr` sits below the GAT layer because directed equations and several policy types may contain expressions. The schema and instance crates depend on these foundations, while `panproto-core` provides a facade over the operations used by most language bindings and the CLI.
+panproto is a Rust workspace of small crates. The data structures sit at the bottom, the operations on them in the middle, and the command line tool and language bindings at the top. This page shows how the crates depend on each other and what crosses the boundary into other languages. The [crate map](../reference/crate-map.md) describes each crate.
 
-Read this chapter after [Schemas as theories](./schemas-as-theories.md) and [Migrations as morphisms](./migrations-as-morphisms.md). Use the graph as a boundary map and the [crate map](../reference/crate-map.md) for the crate-by-crate inventory.
+## Layers
 
-## Layering
+An arrow points from a crate to one that it uses. Some direct dependencies are left out where a path in the graph already implies them. The dependencies of `panproto-core` on the project, parser and git crates, and of `panproto-io` on the parser, are optional.
 
 ```mermaid
 graph TD
@@ -56,6 +56,7 @@ graph TD
     end
 
     CLI --> CORE
+    CLI --> XRPC
     WASM --> CORE
     PY --> CORE
     C --> CORE
@@ -68,22 +69,39 @@ graph TD
     CORE --> LENS
     CORE --> IO
     CORE --> PARSE
+    CORE --> PROTOS
+    CORE --> LENSDSL
+    CORE --> THEORYDSL
 
     VCS --> MIG
+    VCS --> LENS
+    VCS --> PROTOS
+    VCS --> CHECK
     GIT --> VCS
+    GIT --> PROJ
     XRPC --> VCS
     XRPC --> SCHEMA
     GITREMOTE --> VCS
     GITREMOTE --> GIT
     GITREMOTE --> XRPC
     PROJ --> SCHEMA
-    CHECK --> MIG
+    PROJ --> PARSE
+    PROJ --> VCS
+    CHECK --> SCHEMA
+    CHECK --> GAT
     LENS --> MIG
+    LENS --> INST
     MIG --> SCHEMA
+    MIG --> INST
     LENS --> SCHEMA
     LENSDSL --> LENS
+    LENSDSL --> DSLEVAL
+    LENSDSL --> EXPRPARSER
     IO --> INST
+    IO --> LENS
+    IO --> PARSE
     PARSE --> LENS
+    PARSE --> PROTOS
     PARSE --> GRAMMARS
 
     LENS --> EXPR
@@ -107,36 +125,27 @@ graph TD
     GAT --> EXPR
 ```
 
-An arrow points from a crate to one of its dependencies. The diagram omits many direct edges and feature-gated dependencies; each crate's `Cargo.toml` is authoritative. The ten `panproto-grammars-*` pack crates are grouped together: each re-exports a subset of tree-sitter grammars under feature flags.
+We note four consequences of this arrangement:
 
-`panproto-parse` depends on `panproto-lens`; the lens crate does not depend on the parser crate. They meet through the `enrichment_registry` module in `panproto-lens`, which defines traits and a registry that downstream parser implementations populate. `panproto-parse` installs adapters so that protolens interpretation can request grammar-driven enrichment without introducing a tree-sitter dependency into `panproto-lens`. [Layout enrichment](./layout-enrichment.md) describes this boundary.
+- The expression language, `panproto-expr`, is at the bottom because theories, schemas and migrations can all contain expressions.
+- `panproto-core` defines almost nothing itself. It gathers the operations that applications need under one name, with [feature flags](../reference/sdk-rust.md#feature-flags) for the larger parts. Start there if you write Rust.
+- `panproto-check`, which classifies changes as breaking or compatible, compares schemas directly and does not use the migration engine.
+- The lens crate does not depend on the parser. A lens step that needs the [layout of source code](./emit-pretty.md#layout) looks it up in a registry defined in `panproto-lens`, and `panproto-parse` fills that registry. You can thus use lenses without compiling any grammar.
 
-## The boundaries
+## Language bindings
 
-The language bindings translate between panproto's Rust representation and external runtimes. Each boundary uses a different ownership and serialization strategy.
+All bindings call the same Rust code. They differ in how data and errors cross the boundary.
 
 ### WASM boundary
 
-JavaScript reaches `panproto-core` through `wasm-bindgen` in `panproto-wasm`. Structured data crosses the boundary as MessagePack, while a slab of opaque integer handles retains Rust-owned resources. The TypeScript SDK ([`@panproto/core`](https://www.npmjs.com/package/@panproto/core)) manages initialization and handles and provides typed wrappers.
+JavaScript and TypeScript use `panproto-wasm`. Structured data crosses as [MessagePack](https://msgpack.org/). Schemas, compiled migrations and other large values stay in Rust, and JavaScript holds an integer handle for each. The package [`@panproto/core`](https://www.npmjs.com/package/@panproto/core) wraps the handles in typed objects.
 
 ### Python boundary
 
-Python uses native PyO3 bindings in `panproto-py`. Its default Rust feature is `group-core`, and the wheel workflow builds with that default, which includes eleven core tree-sitter grammars. Companion `panproto-grammars-*` packs expose category-specific selections and a `group-all` selection containing all 261 declared grammars.
+Python uses a native extension, `panproto-py`, built with [PyO3](https://pyo3.rs/). Python objects own the Rust values directly. The published wheel includes eleven source-code grammars, and further grammars come in separate `panproto-grammars` packages.
 
 ### C boundary
 
-`panproto-c` defines the C ABI with `safer-ffi` and serializes structured payloads with CBOR. The Haskell and Swift bindings call this interface.
+`panproto-c` offers a C interface in which structured data crosses as [CBOR](https://cbor.io/). The Haskell and Swift bindings are built on it.
 
-## The generated CLI reference
-
-The CLI reference is generated from `schema --help` by [`xtask/src/bin/gen-cli-docs.rs`](https://github.com/panproto/panproto/blob/main/xtask/src/bin/gen-cli-docs.rs). Publication regenerates the page and fails when the committed file differs.
-
-## Versioning
-
-The publishable `panproto-*` crates inherit the workspace package version and are released together. The `xtask` tooling package is an exception with its own `0.0.0` version. Release checks keep language-binding metadata aligned with the workspace release. See the [changelog](https://github.com/panproto/panproto/blob/main/CHANGELOG.md) for release history.
-
-## See also
-
-- [Crate map](../reference/crate-map.md) for one-line descriptions of every crate.
-- [What panproto verifies](./what-is-verified.md) for the per-crate properties checked.
-- [Composing protocols by colimit](./protocol-colimits.md) for the GAT-engine consumer pattern.
+The [bindings reference](../reference/bindings.md#ownership-and-errors) covers ownership and error handling in each language.

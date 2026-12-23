@@ -1,12 +1,10 @@
 # Your first migration
 
-A structural diff records that `age` disappeared and `years` appeared. A migration adds the missing information: those two fields correspond. This tutorial declares that correspondence, checks it, converts Alice, and asserts that the reverse trip restores the original record.
+A diff reports that `age` disappeared and `years` appeared. A [migration](../glossary.md#migration) says that the two correspond: it maps each vertex and edge of the old schema to one in the new schema. You will write that mapping, check it, and convert Alice forward and back. Work in the `my-first-schema` project from [Your first schema](./your-first-schema.md).
 
-Continue in the `my-first-schema/` project from [Your first schema](./your-first-schema.md).
+## Map the old schema to the new one
 
-## Build both schemas and the mapping
-
-Create `src/migration.ts`:
+Save this program as `src/migration.ts`. It maps the edges as well as the vertices, because a field whose renamed edge is left unmapped is dropped from the output, and the existence check does not report that.
 
 ```ts
 import assert from 'node:assert/strict';
@@ -68,15 +66,11 @@ v2[Symbol.dispose]();
 p[Symbol.dispose]();
 ```
 
-*Listing 4.1: A checked field rename with forward and reverse data conversion.*
-
-Run the program:
+## Run the program
 
 ```sh
 npx tsx src/migration.ts
 ```
-
-The expected output is:
 
 ```text
 existence valid? true
@@ -85,10 +79,12 @@ converted: { name: 'Alice', years: 30 }
 round trip: { age: 30, name: 'Alice' }
 ```
 
-## What the checks establish
+## Read the result
 
-The structural classifier reports incompatibility because it sees a removed `age` field and an added `years` field. It does not consult the explicit migration. Every required target edge nevertheless has a source, so existence checking passes and `compile()` can produce the migration. Round-trip behavior is checked separately: `getJson()` produces the view and an opaque complement, and `putJson()` uses both to restore the source record. The `assert.deepEqual` call checks that result structurally, so JSON object key order does not affect it.
+The existence check passes, so the mapping can be compiled into a function on records. The compatibility classifier still reports a breaking change, because it compares the two schemas alone and sees a field removed; it does not read your mapping.
+
+`getJson` returns the converted record, called the view, together with a [complement](../glossary.md#complement). The complement holds what `putJson` needs to rebuild the old record from the view. The assertion confirms that the rebuilt record equals the original. Key order differs, which `deepEqual` ignores.
 
 ## Next
 
-[Schema version control basics](./schema-vcs-basics.md) stores the v1 and v2 schemas as history. [Cross-protocol translation](./cross-protocol-translation.md) carries the explicit-mapping pattern across two registered protocols. For computed field values rather than a rename, continue with [Apply field transforms](../how-to/field-transforms.md).
+[Schema version control](./schema-vcs-basics.md) records two versions of a schema as commits.

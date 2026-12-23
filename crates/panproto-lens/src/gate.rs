@@ -130,9 +130,9 @@ fn verdict(
 /// `taken`, is not `view`, the view put was given with `complement`, or
 /// `None` where it is: the law equivalence of [`TreeShape`], the relation
 /// [`LensShape::equivalent`] decides, in which the nodes `get` synthesized
-/// in each are matched by their synthesis keys, as definition 10 of the
-/// lens chapter of the book states it. The refusal names the first
-/// difference.
+/// in each are matched by their synthesis keys, as
+/// [L-lenses-7](https://panproto.dev/book/correctness/lenses.html#L-lenses-7)
+/// states it. The refusal names the first difference.
 fn tree_refusal(
     view: &WInstance,
     complement: &Complement,
@@ -277,17 +277,16 @@ fn comparable(complement: &Complement) -> serde_json::Value {
     value
 }
 
-/// `candidate`, or, under fault injection, what the injected fault makes
-/// of it.
+/// What the injected fault makes of `candidate`.
+#[cfg(any(test, feature = "fault-injection"))]
 fn corrupted(candidate: WInstance) -> WInstance {
-    #[cfg(any(test, feature = "fault-injection"))]
-    {
-        crate::fault::apply(candidate)
-    }
-    #[cfg(not(any(test, feature = "fault-injection")))]
-    {
-        candidate
-    }
+    crate::fault::apply(candidate)
+}
+
+/// `candidate` unchanged, since fault injection is not compiled in.
+#[cfg(not(any(test, feature = "fault-injection")))]
+const fn corrupted(candidate: WInstance) -> WInstance {
+    candidate
 }
 
 /// The source put restores from `view` and `complement` reading the view

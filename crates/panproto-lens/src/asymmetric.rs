@@ -1354,8 +1354,11 @@ fn derived_cell_keys(transforms: &[panproto_inst::FieldTransform], keys: &mut BT
 /// with a dropped node is checked as
 /// the view holds it, and only a node with no single source anchor, or
 /// under an arc with no single source edge, is left out together with the
-/// view subtree below it, since `put` has nothing to restore it as. Put is
-/// total on views for which this returns `Ok`.
+/// view subtree below it, since `put` has nothing to restore it as.
+///
+/// `Ok` does not guarantee that [`put`] succeeds. Put also runs [`get`] on
+/// each source it restores, and refuses the view when none of them shows
+/// it.
 ///
 /// A computed field or default is checked only where `get` wrote it, among
 /// its node's own fields. A view that presents one as a child of its node,

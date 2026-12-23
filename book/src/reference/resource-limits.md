@@ -1,34 +1,19 @@
 # Resource limits
 
-Reading a schema costs time and memory proportional to what the input asks for, and a public entry point reads input it did not author. Every such surface therefore parses within a **budget**: an allowance that is checked before work begins and drawn down as it proceeds.
+This page lists the bounds that panproto puts on input, evaluation, and search.
 
-## What is bounded
+## Schema document parsers
 
-| Resource | Default | What it counts |
+`parse_schema_document`, `parse_schema_source`, and `parse_schema_bundle` in `panproto-protocols` apply two default limits. Python and WebAssembly call these functions, and so does the CLI when it reads one protocol document.
+
+| Limit | Default | What it counts |
 |---|---|---|
-| `input_bytes` | 64 MiB | Bytes of input accepted in one operation |
-| `bundle_entries` | 4096 | Documents in one bundle |
-| `graph_elements` | 1,000,000 | Vertices, edges and nodes in a decoded schema or instance |
-| `metadata_bytes` | 16 MiB | Metadata attached to a schema or instance |
-| `depth` | 128 | Levels of nesting descended |
-| `steps` | 10,000,000 | Steps of evaluation or search |
-| `output_bytes` | 64 MiB | Bytes of output produced |
+| `input_bytes` | 64 MiB | Bytes of the document, source text, or all documents of a bundle |
+| `bundle_entries` | 4,096 | Documents in one bundle |
 
-The depth bound matches the walk and extraction depths that already existed, so it governs nothing it did not govern before.
+Exceeding a limit returns a `LimitExceeded` error that gives the resource and the bound. `parse_schema_bundle_project`, which the CLI uses for project directories, applies no limit. The C API calls none of these parsers.
 
-## Two properties that make this a policy
-
-Several subsystems already had sound local bounds: parser walk depth, CST extraction depth, expression evaluation steps, morphism search budget, model-check assignment counts. What they were not was a policy. What an input was allowed to cost depended on which door it came through, so the same document could be refused through one surface and accepted through another.
-
-**A budget is shared, not per-call.** A nested operation draws from the same allowance as the operation containing it. Cloning a `Budget` shares its counters rather than copying them, so a caller is not charged once for a walk and again for each subwalk, and an oversized input cannot slip past a bound by being processed in pieces. A budget that reset per subsystem would bound each step and nothing overall, which is what several unrelated local limits already achieved.
-
-**A failure names the resource and the bound.** `LimitExceeded` carries which allowance ran out and what it was set to. "Too deep" without a number tells a caller nothing about what to pass instead, and with seven separate allowances it does not even say which setting to change.
-
-## Defaults, configuration, and opting out
-
-`parse_schema_document`, `parse_schema_source` and `parse_schema_bundle` apply `ResourceLimits::defaults()`. Every binding calls those, so the CLI, Python, C and WASM all inherit the same policy; none of them selects its own, and none can inherit an unbounded one by accident.
-
-A Rust caller that needs different bounds uses the `_within` variants:
+A Rust caller can change the bounds with the `_within` form of each parser. Calls that share one `Budget` draw on the same allowance. A field set to `0` is unlimited, and `ResourceLimits::unbounded()` sets every field to `0`.
 
 ```rust
 use panproto_core::expr::limits::{Budget, ResourceLimits};
@@ -48,10 +33,23 @@ assert!(schema.vertex_count() > 0);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Passing the same budget to several calls has them share one allowance, which is how a caller bounds a whole pipeline rather than each stage of it.
+`ResourceLimits` also has the fields `graph_elements`, `metadata_bytes`, `depth`, `steps`, and `output_bytes`. No operation charges them, so setting them has no effect.
 
-`ResourceLimits::unbounded()` removes every bound, and a field set to `0` removes that one. This is a legitimate choice for a Rust caller processing input it produced itself. It is deliberately something to ask for: no FFI or command-line entry point selects it, because unbounded behaviour should never be inherited at a boundary that reads input from elsewhere.
+## Other bounds
 
-## See also
+Each of these is a separate constant or option of the component named.
 
-- [What panproto verifies](../explanation/what-is-verified.md) for the bounded model check, whose assignment budget is configured separately per invocation.
+| Bound | Value |
+|---|---|
+| Expression evaluation: steps, recursion depth, list length | 100,000; 256; 10,000 |
+| Source parsing: syntax tree nesting | 128 |
+| Instance I/O: JSON nesting, extraction depth, emit depth | 128 |
+| Instance I/O: emitted output | 64 MiB |
+| XML: entity expansion, entity depth, namespace declarations | 1 MiB; 16; 4,096 |
+| Theory DSL: term nesting | 128 |
+| Morphism search: memory, operations, search nodes | 64 MiB; 10^9; 10^7 |
+| Morphism search: tied optima listed | 1,024 |
+| Composition: budget for deciding equations | 512 |
+| `schema verify`: assignments per equation | 10,000 (`--max-assignments`) |
+| `schema scaffold`: term depth, terms per sort | 3 (`--depth`); 1,000 (`--max-terms`) |
+| REPL: `:model` depth; normalization steps | 3 by default, at most 10; 1,000 |

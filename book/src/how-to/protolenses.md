@@ -1,16 +1,10 @@
-# Use protolenses
+# Reuse a lens across schemas
 
-A protolens applies the same transform to several schemas that satisfy one precondition. A single schema-parameterized declaration instantiates a lens for each matching schema.
+Use a protolens when the same change applies to many schemas. A [protolens](../glossary.md#protolens) is a change together with a precondition on the schema; giving it a schema that satisfies the precondition yields a [lens](../glossary.md#lens). You need the Rust crate [`panproto-lens`](https://docs.rs/panproto-lens/latest/panproto_lens/).
 
-## Prerequisites
+## Declare a chain
 
-The Rust SDK ([`panproto-lens::protolens`](https://docs.rs/panproto-lens/latest/panproto_lens/protolens/)) or the lens DSL with `parametric` declarations enabled.
-
-## The task
-
-### Declare
-
-A `Protolens` packages a precondition (a `TheoryConstraint` on the source theory) with a `TheoryTransform`. Build elementary protolenses via the `elementary` helpers, or compose them into a `ProtolensChain`:
+The functions in [`combinators`](https://docs.rs/panproto-lens/latest/panproto_lens/protolens/combinators/) build common changes. Each returns a `ProtolensChain`, a list of protolenses applied in order. This one renames the property `legacy_id` to `id`:
 
 ```rust,no_run
 use panproto_lens::protolens::{ProtolensChain, combinators};
@@ -23,9 +17,9 @@ let rename_legacy_id: ProtolensChain = combinators::rename_field(
 # }
 ```
 
-The chain captures a precondition on the source theory and a sequence of transforms. It does not yet know which concrete schema it will run against.
+The chain does not yet refer to any concrete schema.
 
-### Apply (fused)
+## Instantiate the chain at a schema
 
 ```rust,no_run
 # use panproto_lens::protolens::{ProtolensChain, combinators};
@@ -44,9 +38,9 @@ let lens_for_users = rename_legacy_id.instantiate(&user_schema, &protocol)?;
 # Ok(()) }
 ```
 
-The precondition requires the named property edge in addition to the `user` vertex. Instantiation produces a concrete `Lens` for any schema containing that structure. For a multi-step chain, the fused path compiles the composed transform in one pass and retains the migration metadata computed for the whole chain.
+`ProtolensChain::instantiate` checks each step's precondition against the schema that step receives, then builds one `Lens`. A schema that lacks the `legacy_id` edge is refused with the unmet conditions; `check_applicability` returns them without building anything. A single `Protolens::instantiate` skips the check, and `instantiate_checked` performs it.
 
-### Apply (sequential)
+If you need the stages separately, `instantiate_sequential` returns a [`LensPath`](https://docs.rs/panproto-lens/latest/panproto_lens/lens_path/struct.LensPath.html), one lens per step:
 
 ```rust,no_run
 # use panproto_lens::protolens::{ProtolensChain, combinators};
@@ -60,41 +54,61 @@ The precondition requires the named property edge in addition to the `user` vert
 #     .edge("user", "user:legacy_id", "prop", Some("legacy_id"))?
 #     .entry("user")
 #     .build()?;
-let stepwise = rename_legacy_id.instantiate_sequential(&base_schema, &protocol)?;
-# let _ = stepwise;
+let path = rename_legacy_id.instantiate_sequential(&base_schema, &protocol)?;
+println!("{} stage(s)", path.stages().len());
 # Ok(()) }
 ```
 
-Sequential instantiation applies each step to the running schema and composes the resulting lenses. It returns one composed `Lens`, not a list of intermediate lenses. The implementation exists to exercise the stepwise path in tests; it does not expose the intermediate schemas to the caller.
+## Apply two changes in order
 
-### Compose
+Put both protolenses in a `ProtolensChain`, which applies them in order:
 
 ```rust,no_run
 use panproto_inst::Value;
-use panproto_lens::protolens::{Protolens, vertical_compose, elementary};
+use panproto_lens::protolens::{ProtolensChain, elementary};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let first: Protolens = elementary::rename_sort("string", "text");
-let second: Protolens = elementary::add_sort("tags", "array", Value::Null);
-let composed = vertical_compose(&first, &second)?;
-# let _ = composed;
+let chain = ProtolensChain::new(vec![
+    elementary::rename_sort("string", "text"),
+    elementary::add_sort("tags", "array", Value::Null),
+]);
+# assert_eq!(chain.steps.len(), 2);
 # Ok(()) }
 ```
 
-`vertical_compose` requires the target endofunctor of `first` to structurally match the source endofunctor of `second`. A mismatch returns `LensError`.
+Do not use `vertical_compose` for this with elementary constructors. It accepts any two of them, but the result performs only the transform of the second. [Protolens composition](../reference/lens-combinators.md#protolens-composition) gives the rule.
 
-## Verification
+## Scope a transform
 
-After `instantiate` returns a `Lens`, exercise the round-trip laws on representative data via `Lens::get` / `Lens::put` (or use the higher-level lens-law harness in `panproto_lens::laws`). Property tests in `crates/panproto-lens/tests/` are the canonical examples.
+`elementary::scoped` applies a protolens to the part of a schema under one vertex:
 
-## Common mistakes
+```rust
+use panproto_lens::protolens::elementary;
 
-- Composing protolenses whose intermediate schemas only happen to look the same. `protolens_composable` enforces structural equality, not name equality; build one against the other to be safe.
-- Reaching for sequential instantiation in production. Use fused (`instantiate`) by default; sequential exists for inspection and tests.
-- Treating preconditions as pure documentation. The precondition is checked at instantiation time; a schema that does not satisfy it raises `LensError::ProtolensError` with a message listing the unmet constraints (use `Protolens::check_applicability` first if you want to surface the reasons separately).
+let inner = elementary::rename_edge_name("post", "tags", "tags", "labels");
+let scoped = elementary::scoped("post:tags", inner);
+```
 
-## See also
+How the scoped change behaves depends on the edge that leads to the focus. At construction no schema is known, so `optic_kind` returns a conservative answer. Read the edge from your schema and refine it with `refine_scoped_optic`:
 
-- [Reference: lens combinators](../reference/lens-combinators.md).
-- [Protolens composition](../explanation/semantics/protolens-composition.md) for the formal model.
-- [Use lenses](./use-lenses.md) for the non-parametric case.
+```rust
+use panproto_lens::protolens::Protolens;
+use panproto_lens::{OpticKind, refine_scoped_optic};
+use panproto_schema::Schema;
+
+fn classify_scoped(schema: &Schema, scoped: &Protolens) -> OpticKind {
+    let incoming = schema
+        .incoming_edges("post:tags")
+        .iter()
+        .find(|edge| edge.src.as_ref() == "post")
+        .expect("post:tags must have an incoming edge from post");
+
+    refine_scoped_optic(incoming.kind.as_ref(), scoped.optic_kind())
+}
+```
+
+A `prop` edge gives one focus, an `item` or `items` edge gives a traversal over elements, and a `variant` edge gives a prism over one case. Unknown edge kinds are treated as `prop`, so validate the schema against its protocol first. The full table is under [Optic kinds](../reference/lens-combinators.md#optic-kinds). The name comes from dependent optics [@vertechi2022dependent], though panproto only classifies by edge kind.
+
+## Check the laws
+
+Run [`check_optic_laws`](https://docs.rs/panproto-lens/latest/panproto_lens/optic/fn.check_optic_laws.html) with the refined kind, the lens and an instance. For a prism it cannot check the review law, because this layer has no review operation. The classification alone proves nothing about the laws.

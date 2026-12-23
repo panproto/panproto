@@ -31,7 +31,7 @@ pub struct Page {
 /// The complete inventory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
-    /// Pages keyed by their path below `correctness/`, without `.md`.
+    /// Pages keyed by page family, the `<page>` part of each anchor.
     pub pages: BTreeMap<String, Page>,
 }
 

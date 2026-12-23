@@ -1,66 +1,68 @@
-# Version data alongside schemas
+# Version data with schemas
 
-Stage data with its schema when a commit must retain both. Data migration is a separate operation over a commit range.
+Use data versioning when a commit should record both a schema and the records that conform to it. You need a [repository](./index.md) and a directory of JSON records. In this example `user.json` is a [schema](../define-schema/index.md#write-schema-json) with `name` and `age`, `user-v2.json` renames `age` to `years`, and `records/alice.json` is `{"name":"Alice","age":30}`.
 
-## Prerequisites
-
-A panproto repository with at least one schema and a corresponding data instance.
-
-## The task
-
-Data is staged together with its schema via `schema add --data`:
+## Commit a schema with its data
 
 ```sh
 schema add user.json --data records/
 schema commit -m "v1 schema and seed data"
-
-# Evolve the schema and re-stage with the same data directory.
-schema add user-v2.json --data records/
-schema commit -m "v2 schema"
-
-# Sync the working directory across parent..HEAD.
-schema data sync records/
 ```
 
-`schema add --data <DATA>` stages each immediate JSON file in the directory. Each file's records are parsed and checked against the schema being staged, so a file that is not JSON, or one whose records do not fit the schema, fails at `add` rather than at whatever later operation first tries to read it. Staging is all or nothing for the data files, so a failure leaves none of them staged. `--skip-verify` stages without the check and leaves the result pending, which a default `commit` then refuses; it does not skip reading the file, since a data set records which schema its data belongs to and bytes that cannot be read as records of that schema cannot be recorded under it. `schema data sync` compares a target commit with its first parent, generates a lens, and rewrites records it can migrate; failed records are reported as skipped.
+`--data` stages every `*.json` file directly inside the directory, after checking each against the schema being staged. If any file fails, no data is staged. `--skip-verify` skips the check and leaves the stage pending, which `commit` refuses unless you pass `--skip-verify` there too.
 
-Preview the default `parent..HEAD` range and run coverage without writing:
+## Evolve the schema
+
+Adding the old records under the new schema fails:
+
+```sh
+schema add user-v2.json --data records/
+```
+
+```text
+Error:   × failed to stage data file records/alice.json; no data files were staged
+  ╰─▶ records/alice.json: does not validate against this schema: ["record 0 at
+      user: attribute at node 0: attribute age is not declared"]
+```
+
+The schema itself stays staged, so do not commit yet, or the commit will record the schema without data. Convert the records with a [migration](../build-migration.md), then add the converted copies:
+
+```sh
+schema auto-migrate user.json user-v2.json --monic --json > mapping.json
+mkdir records-v2
+schema lift --migration mapping.json \
+  --src-schema user.json --tgt-schema user-v2.json \
+  records/alice.json > records-v2/alice.json
+
+schema add user-v2.json --data records-v2/
+schema commit -m "v2 schema and data"
+```
+
+`records-v2/alice.json` now holds `name` and `years`. Check the proposed mapping before you use it.
+
+## Check what a commit holds
+
+```sh
+schema data status records-v2/
+```
+
+```text
+Data directory: records-v2/
+  1 JSON file(s) found
+  HEAD schema: 24a9afb
+  1 data set(s) tracked at HEAD
+```
+
+This reports what the head commit tracks. It does not read the files or check that they conform.
+
+## Migrate data between commits
+
+`schema data sync records/`, `schema data migrate records/` and `schema checkout <commit> --migrate records/` convert files using a generated lens between two commits' schemas. They share the limits of [Convert data](../convert-data.md): in 0.79.0 a renamed field is not renamed (the command reports success and leaves the file as it was), and a removed field fails with `no morphism found between schemas`. Use `lift` as above for those changes.
+
+To preview a migration between the head and its parent without writing:
 
 ```sh
 schema data migrate records/ --dry-run --coverage
 ```
 
-`--dry-run` prints the selected plan without attempting the conversions. The coverage pass then tries each immediate JSON file and reports successes and failures. Use `--range old..new` to select another pair.
-
-```sh
-schema status --data records/
-schema data status records/
-```
-
-Checkout changes only the repository ref. Pass `--migrate` to request a corresponding on-disk data migration:
-
-```sh
-schema checkout <commit> --migrate records/
-```
-
-## Verification
-
-```sh
-schema data status records/
-```
-
-prints the number of immediate JSON files, the `HEAD` schema ID, and the number of data sets tracked by that commit. It does not parse the files or prove conformance.
-
-`schema data migrate records/ --dry-run --coverage` is the non-writing per-record check.
-
-## Common mistakes
-
-- Editing data inside the store directly. Like schemas, data objects are content-addressed.
-- Skipping data when committing schema changes. If the v1 commit has no staged data, the later commit-range operation has no stored v1 records to migrate. The v2 commit may thus have no data even when records exist in the working directory.
-- Assuming rebase or amend migrates working data. Those commands take no data-directory option. Run an explicit data migration after rewriting history.
-
-## See also
-
-- [Schema version control semantics](../../explanation/vcs-semantics.md).
-- [Build a migration](../build-migration.md).
-- [Use lenses](../use-lenses.md).
+`--range old..new` selects other commits. A successful count does not show that fields were renamed, so inspect the output. `rebase` and `commit --amend` do not migrate any data.

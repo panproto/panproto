@@ -1,83 +1,182 @@
-# Expression-language reference
+# Expression language
 
-`panproto-expr` evaluates a call-by-value expression AST with no I/O operations. Evaluation is bounded and fallible. The default limits are 100,000 reduction steps, recursion depth 256, and 10,000 elements in list literals and selected list-producing paths. Reaching a limit returns an `ExprError`. It does not establish that every expression terminates before the limit.
+This page lists the syntax, values, builtins, evaluation rules and errors of the panproto expression language, as implemented in [`panproto-expr`](https://docs.rs/panproto-expr/latest/panproto_expr/) and [`panproto-expr-parser`](https://docs.rs/panproto-expr-parser/latest/panproto_expr_parser/). Lens documents use the language for value transforms, and [instance queries](../how-to/query-instances.md) use it for predicates.
 
-Builtin names are first-class values. A lexical environment binding shadows a builtin of the same name, and an unapplied builtin may be partially applied until it receives its declared arity. [`eval_with_resolver`](https://docs.rs/panproto-expr/latest/panproto_expr/fn.eval_with_resolver.html) routes context-dependent builtins through the supplied resolver wherever they occur, including inside lambdas, bindings, and comprehensions.
+`schema expr eval 'EXPRESSION'` evaluates one expression, and `schema expr parse` prints its syntax tree.
 
-The language is used for field transforms and instance queries. [Expression language: denotational semantics](../explanation/semantics/expression-language.md) gives the model behind the evaluator.
+## Syntax
 
-## Surface grammar
-
-[`panproto-expr-parser`](https://docs.rs/panproto-expr-parser/latest/panproto_expr_parser/) accepts a Haskell-style syntax and lowers it to [`Expr`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.Expr.html).
+The syntax follows Haskell. The parser produces an [`Expr`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.Expr.html).
 
 | Form | Syntax |
 |---|---|
-| Literals | `42`, `3.5`, `"text"`, `True`, `False`, `Nothing` |
-| Lambda and application | `\x -> body`, `f x` |
-| Binding | `let x = value in body`. Layout or braces permit several bindings. |
-| Conditional and match | `if p then a else b` and `case value of { pattern -> body }` |
-| Records | `{ name = value, count }`. The second field uses record punning. |
-| Lists | `[a, b]`, inclusive range `[a..b]`, comprehension `[f x | x <- xs, p x]` |
-| Access | `record.field`, `list[index]`, `node->edge_name` |
-| Sequencing | list-oriented `do` notation and postfix `where` bindings |
+| Literal | `42`, `0x1F`, `3.5`, `"text"`, `True`, `False`, `Nothing` |
+| Function and application | `\x -> body`, `f x` |
+| Binding | `let x = value in body`, `body where x = value` |
+| Conditional | `if p then a else b` |
+| Match | `case value of { pattern -> body, _ -> other }` |
+| Record | `{ name = value, count }`, where `count` abbreviates `count = count` |
+| List | `[a, b]`, `[a..b]`, `[f x \| x <- xs, p x]` |
+| Access | `record.field`, `node -> edge_kind` |
+| Sequence over lists | `do { x <- xs, [f x] }` |
+| Comment | `-- to the end of the line` |
 
-Open-ended ranges such as `[a..]` are parse errors. The parser lowers `map f xs`, `filter p xs`, and `flat_map f xs` to an AST with the list first and function last. It lowers `fold f z xs` to `[xs, z, f]`. This AST argument order is the serialized compatibility contract.
+Blocks separate their items with commas inside braces, or with line breaks and indentation. A semicolon is a lexical error. The following points differ from Haskell:
+
+- `[a..b]` includes both bounds, and an open range such as `[a..]` is a parse error.
+- A string keeps its backslashes, so `"a\nb"` has four characters.
+- Exponent notation such as `1e3` is not a number.
+- A `let` or `where` binding is visible only in later bindings and in the body, so a function cannot call itself.
+- `if` tests for the value `True`. Any other value, including a number, selects the `else` branch.
+- `xs[0]` applies `xs` to a list, because the syntax has no list index.
 
 ### Operators
 
-From lower to higher precedence, the infix operators are pipe `&`, `||`, `&&`, comparisons (`==`, `/=`, `<`, `<=`, `>`, `>=`), string concatenation `++`, addition and subtraction, then multiplication, division, and remainder (`*`, `/`, `%`, `div`, `mod`). Unary `-` and `not` bind more tightly. `And` and `Or` evaluate both AST arguments before applying the builtin. They do not short-circuit.
+Operators in a higher row bind more loosely.
 
-## Values and type tags
-
-Runtime [`Literal`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.Literal.html) values include booleans, 64-bit integers and floats, UTF-8 strings, bytes, null, records, lists, and closures. Lists can contain values of different kinds. The lightweight [`ExprType`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.ExprType.html) inference API has fewer tags:
-
-| `ExprType` | Meaning |
+| Operators | Associativity |
 |---|---|
-| `Int`, `Float`, `Str`, `Bool` | Scalar tags. |
-| `List` | List with no element-type parameter. |
-| `Record` | Ordered string-keyed fields. |
-| `Any` | Unknown or polymorphic. Inference also uses it for null, bytes, and closures. |
+| `&`, where `x & f` means `f x` | left |
+| `\|\|` | left |
+| `&&` | left |
+| `==` `/=` `<` `<=` `>` `>=` | right |
+| `++` | right |
+| `+` `-` | left |
+| `*` `/` `%` `div` `mod` | left |
+| prefix `-` and `not` | prefix |
+| function application | left |
+| `.` and `->` | left |
 
-Type inference is best effort. Application, field access, and indexing generally infer as `Any`, while evaluation still performs runtime type and arity checks.
+Thus `not 1 == 2` parses as `(not 1) == 2`, which is a type error.
 
-## Builtins
+## Values
 
-[`BuiltinOp`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.BuiltinOp.html) currently has 60 variants.
+A [`Literal`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.Literal.html) is the result of an evaluation. `type_of` returns one of the names below. A function is also a value, but `type_of` refuses it.
 
-| Family | Operations | Contract notes |
+| `type_of` | Value |
+|---|---|
+| `bool`, `null` | `True` or `False`, and `Nothing` |
+| `int`, `float` | 64-bit signed integer and 64-bit float |
+| `string`, `bytes` | UTF-8 text and a byte sequence |
+| `list`, `record` | Items of any kinds, and fields with string names |
+| `decimal` | Exact decimal that keeps its written scale |
+| `bigint` | Integer outside the 64-bit range |
+| `temporal` | Date, time or timestamp |
+
+[`infer_type`](https://docs.rs/panproto-expr/latest/panproto_expr/typecheck/fn.infer_type.html) estimates a type before evaluation. It returns `Int`, `Float`, `Str`, `Bool`, `List`, `Record` or `Any`. It gives `Any` for functions, applications, field accesses, null, bytes and the last three rows of the table. It does not check the arguments of builtins.
+
+## Evaluation {#evaluation}
+
+Evaluation is call by value [@plotkin1975call]: an argument is evaluated before the function body. Let $\rho$ be the environment, which maps names to values, and let $\rho \vdash e \Downarrow v$ mean that the expression $e$ evaluates to the value $v$ in $\rho$. A function evaluates to a closure, which keeps its environment. The rules for application and `let` are
+
+$$
+\frac{\rho \vdash e_1 \Downarrow \langle x, b, \rho' \rangle \quad \rho \vdash e_2 \Downarrow v \quad \rho'[x \mapsto v] \vdash b \Downarrow w}{\rho \vdash e_1\,e_2 \Downarrow w}
+\qquad
+\frac{\rho \vdash e_1 \Downarrow v \quad \rho[x \mapsto v] \vdash e_2 \Downarrow w}{\rho \vdash \mathtt{let}\;x = e_1\;\mathtt{in}\;e_2 \Downarrow w}
+$$
+
+where $\langle x, b, \rho' \rangle$ is the closure of a function with parameter $x$ and body $b$.
+
+A variable refers to its binding, or to the builtin of that name if there is no binding. The parser, however, resolves a builtin name that is directly applied, so `let len = \x -> 0 in len "abc"` returns 3. A builtin with too few arguments evaluates to a function. All arguments are evaluated, so `False && (1 / 0 == 1)` fails with a division error.
+
+The arms of a match are tried in order. A record pattern accepts extra fields, a list pattern requires the exact length, and a repeated variable matches only equal values. A function used as a list item, a record field, a matched value or an operand of a comparison returns `NotAFunction`.
+
+[`EvalConfig`](https://docs.rs/panproto-expr/latest/panproto_expr/struct.EvalConfig.html) limits the number of steps, the depth of recursion and the length of lists. The length limit applies to list literals, `map`, `flat_map` and ranges. [Resource limits](./resource-limits.md) gives the default values.
+
+## Builtins {#builtins}
+
+[`BuiltinOp`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.BuiltinOp.html) has 64 variants. Twelve variants have an operator and no function name. A two-word name also has a camel-case spelling, such as `flatMap`.
+
+| Variant | Syntax | Result |
 |---|---|---|
-| Arithmetic and rounding | `Add`, `Sub`, `Mul`, `Div`, `Mod`, `Neg`, `Abs`, `Floor`, `Ceil`, `Round` | Integer arithmetic is checked. Division and remainder reject zero divisors. Float-to-integer rounding rejects NaN, infinity, and out-of-range results. |
-| Comparison | `Eq`, `Neq`, `Lt`, `Lte`, `Gt`, `Gte` | Ordering accepts integer and float pairs, including mixed numeric pairs, or two strings. |
-| Boolean | `And`, `Or`, `Not` | Arguments are eager. |
-| String | `Concat`, `Len`, `Slice`, `Upper`, `Lower`, `Trim`, `Split`, `Join`, `Replace`, `Contains` | `Len` counts UTF-8 bytes, while `Slice` indexes Unicode scalar values. `Contains` also tests list membership. |
-| List | `Map`, `Filter`, `Fold`, `FlatMap`, `Append`, `Head`, `Tail`, `Reverse`, `Length`, `Range` | `Range` includes both bounds and returns an empty list when `stop < start`. The evaluator enforces `max_list_len` for list literals, `Map`, `FlatMap`, and `Range`. The generic builtin handler does not apply that limit to every list-returning operation. |
-| Record | `MergeRecords`, `Keys`, `Values`, `HasField` | In a merge, fields from the second record replace equal keys from the first. |
-| Utility | `DefaultVal`, `Clamp`, `TruncateStr` | `DefaultVal` substitutes only for null. |
-| Coercion | `IntToFloat`, `FloatToInt`, `IntToStr`, `FloatToStr`, `StrToInt`, `StrToFloat` | String parses can return `ParseError`. `FloatToInt` can return `FloatNotRepresentable`. |
-| Inspection | `TypeOf`, `IsNull`, `IsList` | Inspect runtime values. |
-| Instance traversal | `Edge`, `Edges`, `Children`, `HasEdge`, `EdgeCount`, `Anchor` | The pure evaluator returns `NoInstanceContext`. Use [`eval_with_instance`](https://docs.rs/panproto-inst/latest/panproto_inst/instance_env/fn.eval_with_instance.html), `eval_with_element_ops`, or another `BuiltinResolver` to supply graph context. |
+| `Add` | `x + y`, `add x y` | Sum |
+| `Sub` | `x - y`, `sub x y` | Difference |
+| `Mul` | `x * y`, `mul x y` | Product |
+| `Div` | `x / y`, `x div y` | Integers: quotient truncated toward zero |
+| `Mod` | `x % y`, `x mod y` | Integers only, with the sign of `x` |
+| `Neg` | `-x` | Negation |
+| `Abs` | `abs x` | Absolute value |
+| `Floor` | `floor x` | Float to integer, downward |
+| `Ceil` | `ceil x` | Float to integer, upward |
+| `Round` | `round x` | Float to nearest integer, ties to even |
+| `Eq` | `x == y` | Equality |
+| `Neq` | `x /= y` | Inequality |
+| `Lt` | `x < y` | Ordering |
+| `Lte` | `x <= y` | Ordering |
+| `Gt` | `x > y` | Ordering |
+| `Gte` | `x >= y` | Ordering |
+| `And` | `p && q` | Conjunction |
+| `Or` | `p \|\| q` | Disjunction |
+| `Not` | `not p` | Negation |
+| `Concat` | `s ++ t`, `concat s t` | Joined strings |
+| `Len` | `len s` | Length in UTF-8 bytes |
+| `Slice` | `slice s i j` | Characters `i` to `j - 1` |
+| `Upper` | `upper s` | Upper case |
+| `Lower` | `lower s` | Lower case |
+| `Trim` | `trim s` | Without outer white space |
+| `Split` | `split s sep` | List of parts |
+| `Join` | `join xs sep` | Joined list of strings |
+| `Replace` | `replace s old new` | All occurrences replaced |
+| `Contains` | `contains s t` | Substring test, or list membership |
+| `Map` | `map f xs` | `f` of each item |
+| `Filter` | `filter p xs` | Items for which `p` is true |
+| `Fold` | `fold f z xs` | Left fold, where `f` takes the accumulator first |
+| `FlatMap` | `flat_map f xs` | Joined lists `f x` |
+| `Append` | `append xs x` | `x` added at the end |
+| `Head` | `head xs` | First item |
+| `Tail` | `tail xs` | All items but the first |
+| `Reverse` | `reverse xs` | Reversed list |
+| `Length` | `length xs` | Number of items |
+| `Range` | `[a..b]`, `range a b` | Integers from `a` to `b`, empty if `b < a` |
+| `MergeRecords` | `merge r s`, `merge_records r s` | All fields, with values from `s` for shared names |
+| `Keys` | `keys r` | Field names in sorted order |
+| `Values` | `values r` | Field values in the order of `keys` |
+| `HasField` | `has_field r name` | Field test |
+| `DefaultVal` | `default x d`, `default_val x d` | `d` if `x` is null, else `x` |
+| `Clamp` | `clamp x lo hi` | `x` limited to the interval |
+| `TruncateStr` | `truncate_str s n` | At most `n` bytes, cut between characters |
+| `IntToFloat` | `int_to_float x` | Nearest float |
+| `FloatToInt` | `float_to_int x` | Truncated toward zero |
+| `IntToStr` | `int_to_str x` | Decimal digits |
+| `FloatToStr` | `float_to_str x` | Text of the float |
+| `StrToInt` | `str_to_int s` | Parsed integer |
+| `StrToFloat` | `str_to_float s` | Parsed float |
+| `TypeOf` | `type_of x` | Name from the table of values |
+| `IsNull` | `is_null x` | Null test |
+| `IsList` | `is_list x` | List test |
+| `Edge` | `n -> e`, `edge n "e"` | First child along `e`, or null |
+| `Edges` | `edges n "e"` | All children along `e`, in order |
+| `Children` | `children n` | All children |
+| `HasEdge` | `has_edge n "e"` | Edge test |
+| `EdgeCount` | `edge_count n` | Number of outgoing edges |
+| `Anchor` | `anchor n` | Schema vertex of the node |
+| `ToString` | `to_string x` | Text of a scalar value |
+| `ParseDecimal` | `parse_decimal x` | Decimal from a string or integer |
+| `DecimalToFloat` | `decimal_to_float x` | Nearest float |
 
-## Evaluation errors
+Integer arithmetic returns `Overflow` when the result leaves the 64-bit range. An integer combined with a float gives a float. Arithmetic and rounding on a `decimal`, `bigint` or `temporal` value return `ExactArithmetic`.
 
-[`ExprError`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.ExprError.html) is non-exhaustive.
+`Eq` compares representations: `1 == 1.0` is false, and the order of record fields is ignored. The ordering operators accept two numbers, two strings or two [comparable temporal values](../correctness/values/temporals.md#the-order). A float cannot be compared with a `decimal` or `bigint`, and a `decimal` must be finite. An integer compared with a float is first rounded to the nearest 64-bit float, so `9007199254740993 <= 9007199254740992.0` is true.
+
+The six graph builtins read a node of an instance. The argument `n` is an integer node identifier or the string `"self"`, and `e` is an edge kind, such as `prop`. A child is returned as a record with its identifier in the field `_id`. `eval` returns `NoInstanceContext` for them. [`eval_with_instance`](https://docs.rs/panproto-inst/latest/panproto_inst/instance_env/fn.eval_with_instance.html) evaluates them in a tree, and [`eval_with_resolver`](https://docs.rs/panproto-expr/latest/panproto_expr/fn.eval_with_resolver.html) accepts any other implementation.
+
+The syntax tree stores the list first: `map f xs` becomes `Map` with arguments `[xs, f]`, and `fold f z xs` becomes `Fold` with arguments `[xs, z, f]`. Serialized expressions use this order.
+
+## Errors {#errors}
+
+[`ExprError`](https://docs.rs/panproto-expr/latest/panproto_expr/enum.ExprError.html) can gain variants in later versions.
 
 | Variant | Cause |
 |---|---|
-| `StepLimitExceeded` | The reduction budget was exhausted. |
-| `DepthExceeded` | Recursive evaluation exceeded `max_depth`. |
-| `ListLengthExceeded` | A list constructor or a budgeted list-producing path exceeded `max_list_len`. |
-| `UnboundVariable` | The environment has no binding for a variable. |
-| `TypeError`, `ArityMismatch`, `NotAFunction` | A value or call has the wrong runtime shape. |
-| `IndexOutOfBounds`, `FieldNotFound`, `NonExhaustiveMatch` | Lookup or pattern matching failed. |
-| `DivisionByZero`, `Overflow`, `FloatNotRepresentable`, `ParseError` | A numeric operation or coercion failed. |
-| `NoInstanceContext` | An instance-traversal builtin was evaluated without an instance resolver. |
-| `InternalDispatch` | A builtin reached the wrong internal family handler. |
-
-## Source
-
-The AST and builtin enum live in [`expr.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-expr/src/expr.rs), builtin implementations in [`builtin.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-expr/src/builtin.rs), evaluation and defaults in [`eval.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-expr/src/eval.rs), and the surface grammar in [`parser.rs`](https://github.com/panproto/panproto/blob/main/crates/panproto-expr-parser/src/parser.rs).
-
-## See also
-
-- [Apply field transforms](../how-to/field-transforms.md)
-- [Query instances](../how-to/query-instances.md)
+| `StepLimitExceeded`, `DepthExceeded`, `ListLengthExceeded` | The evaluation reached a limit. |
+| `UnboundVariable` | A name has no binding and is not a builtin. |
+| `TypeError`, `ArityMismatch` | An operand has the wrong kind, or a call has the wrong number of arguments. |
+| `NotAFunction` | A non-function was applied, or a function was used as data. |
+| `IndexOutOfBounds` | An index is outside the list, or `head` or `tail` received an empty list. |
+| `FieldNotFound`, `NonExhaustiveMatch` | A field is missing, or no arm matched. |
+| `DivisionByZero`, `Overflow` | Integer or float division by zero, or a result outside the integer range. |
+| `FloatNotRepresentable` | A float has no 64-bit integer value. |
+| `ExactArithmetic` | Arithmetic was applied to an exact value. |
+| `ParseError` | A string has no value of the requested kind. |
+| `NoInstanceContext` | A graph builtin was evaluated without an instance. |
+| `InternalDispatch` | A defect in panproto. |

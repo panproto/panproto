@@ -1,29 +1,18 @@
 # Reference
 
-Use these pages to look up a flag, field, signature, [protocol](../glossary.md#protocol "A protocol identifies a schema language and the theories and structural rules that define it."), or grammar. Procedures live in the [how-to guides](../how-to/index.md). The mathematical model lives in [explanation](../explanation/index.md).
+Look up commands, fields, signatures, and limits here. For steps, see the [how-to guides](../how-to/index.md); for the ideas behind the operations, see [explanation](../explanation/index.md).
 
-## Operational contracts
-
-| Page | Contract |
+| Page | Contents |
 |---|---|
-| [CLI](./cli.md) | Every `schema` subcommand and its generated `--help` text. |
-| [Configuration](./configuration.md) | Fields and defaults in `panproto.toml`. |
-| [Protocol catalog](./protocols.md) | Registered protocols, their module categories, and emit support. |
-
-## SDK contracts
-
-| Surface | Contract |
-|---|---|
-| [Rust](./sdk-rust.md) | Crate selection, feature flags, migration direction, and morphism-search types. |
-| [TypeScript](./sdk-typescript.md) | Package initialization, migration direction, facade objects, and the handle boundary. |
-| [Python](./sdk-python.md) | Native-module exports, migration direction, type stubs, and companion grammar packs. |
-| [Haskell](./sdk-haskell.md) | Capability classes, migration direction, backends, effects, and Cabal flags. |
-| [Swift](./sdk-swift.md) | Products, migration direction, engine isolation, handles, errors, and feature gates. |
-
-## Intermediate lookup
-
-The [expression-language reference](./expression-language.md) lists the surface grammar, types, builtins, and errors used by queries and field transforms. The [lens-combinator reference](./lens-combinators.md) lists optic kinds, constructor families, complement composition, and protolens instantiation.
-
-## Advanced lookup
-
-The [crate map](./crate-map.md) groups the `panproto-*` workspace crates by dependency role and lists the main feature-gated edges. Use it when the facade does not expose the layer an extension needs.
+| [CLI](./cli.md) | Every `schema` subcommand with its help text |
+| [Configuration](./configuration.md) | The `panproto.toml` manifest |
+| [Resource limits](./resource-limits.md) | Bounds on input, evaluation, and search |
+| [Protocol catalog](./protocols.md) | Built-in protocols and source grammars |
+| [Expression language](./expression-language.md) | Grammar, values, builtins, and errors |
+| [Lenses, protolenses and optics](./lens-combinators.md) | Lens operations, law checks, and composition |
+| [Lens DSL](./lens-dsl.md) | Lens documents |
+| [Theory DSL and REPL](./theory-dsl.md) | Theory documents and `schema theory` |
+| [Alignment strategies and scoring](./alignment.md) | How vertex correspondences are proposed and ranked |
+| [Language bindings](./bindings.md) | Behavior shared by the Rust, TypeScript, Python, Haskell, and Swift libraries |
+| [Crate map](./crate-map.md) | The workspace crates |
+| [Glossary](../glossary.md) | Terms |

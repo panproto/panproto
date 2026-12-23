@@ -514,7 +514,11 @@ pub fn functor_restrict_validated(
 /// renumbering. Equal relation pairs coalesce because a table relation is a
 /// set. Columns follow the table functor, with `Sigma_F` introducing labelled
 /// nulls for target columns outside the image and solving the equations of a
-/// non-injective column map. Field transforms run before that extension.
+/// non-injective column map. Field transforms run after that extension: each
+/// output row is changed by the transforms of its source table, which read the
+/// row's extended cells and, for other rows, the input instance. So the result
+/// is `Sigma_F` of the input when the migration carries no field transforms,
+/// and `Sigma_F` followed by the transforms otherwise.
 ///
 /// Refusing an element with no image follows the explicit validation pattern
 /// of CQL `Mapping.validate`; related boundary precedents include Avro's
@@ -529,7 +533,8 @@ pub fn functor_restrict_validated(
 /// form, [`RestrictError::UnmappedAnchor`] or
 /// [`RestrictError::UnmappedEdge`] for a realized element with no image, a
 /// `Sigma_F` equation error, a transform error, or
-/// [`RestrictError::Validation`] when either boundary does not validate.
+/// [`RestrictError::Validation`] when the input does not validate against the
+/// source schema or the transformed output against the target schema.
 pub fn functor_extend(
     instance: &FInstance,
     src_schema: &Schema,

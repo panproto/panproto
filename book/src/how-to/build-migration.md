@@ -1,34 +1,79 @@
 # Build a migration
 
-A migration maps vertices and edges in a source schema to a target schema. Build or derive the mapping, check it, then apply it to representative data.
+Use a migration when you can say which vertices and edges of an old schema correspond to which in a new one, and you want records converted accordingly. The commands read [panproto schema JSON](./define-schema/index.md#write-schema-json), and the TypeScript example needs the [SDK](./install/index.md#typescript).
 
-## Prerequisites
+The examples use `v1.json`, a `user` object with `name` and `age`, and `v2.json`, the same object with `name`, `years` and `email`.
 
-Two panproto schema JSON files and the `schema` CLI. The current CLI protocol resolver supports `atproto`. The TypeScript SDK can check a narrow explicit mapping between two protocol-tagged schema handles, with the qualifications in [Translate across protocols](./cross-protocol.md).
+## Find a mapping
 
-## Derive a mapping
-
-Inspect the inferred span first:
+`schema auto-migrate` proposes a mapping:
 
 ```sh
 schema auto-migrate schemas/v1.json schemas/v2.json
 ```
 
-Review its coverage and vertex map. Then save the right leg as a migration:
+```text
+Found total morphism (quality: 0.594, bounds: [0.594, 0.594]):
+
+Apex: 3 of 3 vertices (100.0% coverage), 2 edges
+
+Vertex map:
+  user -> user
+  user.age -> user.years
+  user.name -> user.name
+
+Edge map:
+  user->user.age (prop) age -> user->user.years (prop) years
+  user->user.name (prop) name -> user->user.name (prop) name
+```
+
+The result is a [span](../glossary.md#span). Its apex is the part of the old schema that found a counterpart, and the two maps lead from the apex into the old and new schemas. When the apex covers the whole old schema the mapping is total; otherwise the report gives the coverage and the unmatched vertices are absent from the map. The names are proposals, so read them before you use them.
+
+| Flag | Effect |
+|---|---|
+| none | Accepts a partial mapping; fails if nothing matches |
+| `--total` | Fails unless every source vertex and edge is mapped |
+| `--span` | Also accepts an empty mapping; cannot be combined with `--total` |
+| `--monic` | Forbids two source vertices from sharing a target vertex (edges may still share one) |
+| `--json` | Writes the mapping from the apex to the new schema to stdout |
+
+Equal quality bounds mean that the search proved the score optimal. Compare scores only between answers for the same source schema. [Finding correspondences](../explanation/morphism-search.md) explains why an optimal partial answer can drop a vertex though a total one exists.
+
+Save a mapping, keeping `--monic` so that `lift` never has to combine two source values:
 
 ```sh
 schema auto-migrate schemas/v1.json schemas/v2.json --monic --json \
   > migrations/v1-to-v2.json
 ```
 
-`--monic` prevents two apex vertices from mapping to the same target vertex. Omit it only when the contraction is intentional and a separate value-level rule will combine the values.
+The JSON omits the coverage and the bounds, so read the report first.
 
-The generated file maps the matched apex into `v2`, not necessarily all of `v1`. Use `--total` if partial coverage is unacceptable:
+From Rust, [`find_span`](https://docs.rs/panproto-mig/latest/panproto_mig/hom_search/fn.find_span.html) runs the same search. `SchemaSpan::is_total` checks edges as well as vertices, which `apex_coverage` does not.
 
-```sh
-schema auto-migrate schemas/v1.json schemas/v2.json --total --json \
-  > migrations/v1-to-v2.json
+```rust,no_run
+use panproto_mig::{SearchOptions, find_span};
+use panproto_schema::{Protocol, Schema};
+
+fn search(
+    source: &Schema,
+    target: &Schema,
+    protocol: &Protocol,
+) -> Result<(), panproto_mig::SpanError> {
+    let options = SearchOptions {
+        monic: true,
+        ..SearchOptions::default()
+    };
+    let span = find_span(source, target, protocol, &options)?;
+
+    println!("coverage: {:.1}%", span.apex_coverage * 100.0);
+    println!("quality bounds: {:?}", span.quality_bounds);
+    println!("total: {}", span.is_total());
+    println!("vertex map: {:?}", span.right.vertex_map);
+    Ok(())
+}
 ```
+
+`SearchOptions::hard_pins` fixes correspondences that the search may not change. A pin that cannot be honored can force its source vertex out of the apex.
 
 ## Check the mapping
 
@@ -40,59 +85,78 @@ schema check \
   --typecheck
 ```
 
-The existence check validates the migration against the source, target, and protocol theories. `--typecheck` also validates the induced GAT morphism. The command exits non-zero when either enabled check reports an error.
+```text
+Migration is valid. All existence conditions satisfied.
+Migration type-check: OK
+```
 
-A passing check does not establish source-wide coverage. The mapping may omit unmatched source vertices, so retain the `auto-migrate` report or require `--total` when all source data must move.
+The check validates the entries that the mapping contains against both schemas and the source schema's [protocol](../glossary.md#protocol). A mapping that covers only part of the source also passes, and so does one that maps two vertices but leaves the edge between them out.
 
 ## Apply the migration
 
 ```sh
+echo '{"name":"Alice","age":30}' > data/user.json
 schema lift \
   --migration migrations/v1-to-v2.json \
   --src-schema schemas/v1.json \
   --tgt-schema schemas/v2.json \
-  data/user.json > data/user-v2.json
+  data/user.json
 ```
 
-The default direction is `restrict` and the default instance type is `wtype`. In this command, `restrict` reads a source-shaped record, follows the compiled source-to-target migration, retains the part represented by mapped vertices, and serializes that result with the target schema. It is not the categorical precomposition functor \(\Delta_F\), which has the opposite instance-level direction, from a target instance to a source instance. Both other modes also run source to target. `sigma` uses the total extension path. For functor instances, `pi` computes the right Kan extension: at each target table it takes the natural join of the source tables mapped there (its fiber), keeping the tuples of their rows that agree at every target column, and it refuses a migration that leaves a target column outside the image of the source columns. For W-type instances, `pi` only accepts vertex-injective mappings and relabels the tree; it does not construct the general right Kan extension. [The vocabulary in plain terms](../explanation/decoder-ring.md) gives the categorical directions. The command infers the record root from the migration's mapped source vertices; a mapping with no vertex entries cannot be applied.
+```text
+{
+  "name": "Alice",
+  "years": 30
+}
+```
 
-## Build a mapping in TypeScript
+Fields that the mapping does not cover are left out of the output. The default `--direction restrict` moves a record from the old schema to the new one, and so do `sigma` and `pi`; [Migrations and moving data](../explanation/migrations-as-morphisms.md#lift-directions) says how the three differ. `lift` does not run expressions written in the mapping's `expr_resolvers` field, so use a [lens document](./lens-dsl.md#transform-field-values) to change values.
+
+## Build the mapping in TypeScript
+
+Map every edge as well as every vertex:
 
 ```ts
-const builder = p
-  .migration(srcSchema, tgtSchema)
-  .map('user', 'user')
-  .map('user:name', 'user:display_name');
+import { Panproto } from '@panproto/core';
 
-const report = p.checkExistence(srcSchema, tgtSchema, builder);
+const p = await Panproto.init();
+const atproto = p.protocol('atproto');
+
+const user = (field: string) => atproto.schema()
+  .vertex('user', 'object')
+  .vertex('user.name', 'string')
+  .edge('user', 'user.name', 'prop', { name: field })
+  .build();
+
+const oldSchema = user('name');
+const newSchema = user('display_name');
+
+const builder = p
+  .migration(oldSchema, newSchema)
+  .map('user', 'user')
+  .map('user.name', 'user.name')
+  .mapEdge(
+    { src: 'user', tgt: 'user.name', kind: 'prop', name: 'name' },
+    { src: 'user', tgt: 'user.name', kind: 'prop', name: 'display_name' },
+  );
+
+const report = p.checkExistence(oldSchema, newSchema, builder);
 if (!report.valid) throw new Error(JSON.stringify(report.errors));
 
 using migration = builder.compile();
-const migrated = migration.liftJson(oldRecord, 'user');
+console.log(migration.liftJson({ name: 'Alice' }, 'user'));
 ```
 
-`MigrationBuilder` supports vertex maps, edge maps, and contraction resolvers. Per-field expressions are not part of this builder; use the [field-transform guide](./field-transforms.md) for the supported TypeScript lens-document route.
+```text
+{ display_name: 'Alice' }
+```
 
-## Classify compatibility separately
+## Classify compatibility
 
-Migration validity and compatibility answer different questions. To classify the schema change for CI, run:
+A valid mapping can still be a breaking change. To classify the change itself, run:
 
 ```sh
 schema compat schemas/v1.json schemas/v2.json --protocol atproto
 ```
 
-The command exits `0` when it finds no breaking change, `1` for a breaking change, and `2` for a usage or load error. Add `--format json` for machine-readable output.
-
-## Limitations
-
-- `schema check` does not measure how much of the source schema is mapped.
-- Automatic alignment ranks candidates; it does not certify that the selected correspondence matches domain intent. Review every generated map.
-- A vertex map cannot split one value across several targets or compute a new value. Those operations require field transforms.
-- `schema lift --direction restrict` is named after `panproto-mig`'s surviving-fragment operation. Do not identify it with `panproto-inst::adjunction::w_delta` or `f_delta`, which implement target-to-source precomposition.
-
-## See also
-
-- [Find a span between two schemas](./spans.md) for coverage and search constraints.
-- [Apply field transforms](./field-transforms.md) for value-level rewrites.
-- [Migrations as morphisms](../explanation/migrations-as-morphisms.md) for the model.
-- [CLI reference](../reference/cli.md) for all migration commands.
+Exit code 0 means no breaking change, 1 means at least one, and 2 means a usage or load error. `--format json` gives machine-readable output, and [Gate breaking changes in CI](./ci/index.md) uses the codes.

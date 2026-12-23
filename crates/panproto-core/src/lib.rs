@@ -54,7 +54,7 @@ pub use panproto_vcs as vcs;
 
 // -- Feature-gated support crates --
 
-/// Re-export of `panproto-parse` for full-AST tree-sitter parsing (10 languages).
+/// Re-export of `panproto-parse` for full-AST tree-sitter parsing (11 languages).
 #[cfg(feature = "full-parse")]
 pub use panproto_parse as parse;
 
