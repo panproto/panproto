@@ -3,13 +3,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 [![Haskell](https://img.shields.io/badge/GHC-9.12-blue.svg)](https://www.haskell.org/ghc/)
 
-This package exposes panproto to Haskell. The default `Rust` backend calls
-[`panproto-c`](../../crates/panproto-c) through FFI. The `Native` backend
-implements protocol and schema round trips plus the pure Haskell value
-algebra. The package currently targets GHC 9.12.2 and Cabal 3.8 or newer.
+Haskell bindings for [panproto](https://github.com/panproto/panproto), a schematic version control system.
 
-The package is pre-1.0. A minor release may change the Haskell API, and the
-package version follows the Rust workspace version.
+## Overview
+
+The default `Rust` backend calls [`panproto-c`](../../crates/panproto-c) through the FFI. The `Native` backend implements protocol and schema round trips and the pure value algebra. The package targets GHC 9.12.2 and Cabal 3.8 or newer. It is pre-1.0, and its version follows the Rust workspace version.
 
 ## Installation
 
@@ -42,15 +40,16 @@ cabal build -f-rust -fnative-only
 
 ## Quick start
 
-`Panproto.Schema` represents vertices, edges, hyperedges, constraints,
-variants, recursion points, spans, and enrichment maps. The canonical wire
-form is CBOR with the same snake-case field names used by the Rust serde
-types.
+Build a schema and round-trip it through the Rust backend:
 
 ```haskell
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TypeApplications #-}
 
+import Data.Proxy (Proxy (..))
+import Panproto.Class (Rust, SchemaBackend (..))
+import Panproto.Rust ()
 import Panproto.Schema (Schema)
 import qualified Panproto.Schema as S
 
@@ -64,22 +63,8 @@ postSchema = S.buildSchema "example" $ do
         , S.kind = "prop"
         , S.name = Just "text"
         }
-```
 
-This example builds a structural schema with protocol name `example`. A
-protocol name does not load protocol rules. In particular, changing
-`defaultProtocol.name` does not turn `defaultProtocol` into the named built-in
-protocol.
-
-Use brackets for Rust resources:
-
-```haskell
-{-# LANGUAGE TypeApplications #-}
-
-import Data.Proxy (Proxy (..))
-import Panproto.Class (Rust, SchemaBackend (..))
-import Panproto.Rust ()
-
+roundTrip :: IO Schema
 roundTrip = do
     rep <- fromSchema (Proxy @Rust) postSchema
     result <- toSchema rep
@@ -87,8 +72,7 @@ roundTrip = do
     pure result
 ```
 
-For exception-safe application code, prefer `withRustProtocol`,
-`withRustSchema`, and the corresponding resource-specific bracket helpers.
+`buildSchema` records a protocol name; it does not load that protocol's rules. For exception-safe code, use the bracket helpers such as `withRustSchema`.
 
 ## Backends and effects
 
@@ -129,25 +113,11 @@ the structured values and their pure composition operations. Validation,
 migration execution, lens execution, theory checking, I/O, and repository
 operations require `Rust`.
 
-## Migration direction
+## Migrations and lenses
 
-`compile migration source target` produces a compiled source-to-target
-migration. `liftRecord` and `liftJson` apply the implementation's
-surviving-fragment transfer from a source instance to a target instance. The
-categorical transports are separate: `Delta` reindexes a target instance back
-to the source, while a general left Kan extension computes the source-to-target
-`Sigma` transport. [The vocabulary in plain terms](../../book/src/explanation/decoder-ring.md)
-defines both.
+`liftRecord` and `liftJson` move the mapped part of a source instance to the target schema. They are not the categorical `Delta` or `Sigma` transport. `lensGet` returns a view and a complement, and `lensPut` rebuilds a source from them. Use `checkGetPut`, `checkPutGet` or `checkLaws` to test the round-trip laws on an instance.
 
-`lensGet` projects a source instance to a target-shaped view and returns an
-explicit complement. `lensPut` takes a view and that complement and
-reconstructs a source instance. Use `checkGetPut`, `checkPutGet`, or
-`checkLaws` to run the implemented round-trip checks. Comparing node counts is
-only a size check and does not establish a lens law.
-
-The optional `Panproto.Lens.Optics` module does not adapt these
-complement-carrying operations to a van Laarhoven `Lens'`. It provides optics
-only for the structural record fields where ordinary record update is lawful.
+`Panproto.Lens.Optics` provides optics only for structural record fields. It does not present a complement-carrying lens as a van Laarhoven `Lens'`.
 
 ## FFI ownership and concurrency
 
@@ -195,17 +165,10 @@ freed by bracketed helpers.
 | `Panproto.Rust` | Rust instances and bracket helpers. |
 | `Panproto.Rust.FFI` | Raw foreign imports. Higher-level code should use the capability methods. |
 
-## Further reading
+## Documentation
 
-- John Cartmell, [Generalised algebraic theories and contextual
-  categories](https://doi.org/10.1016/0168-0072(86)90053-9), *Annals of Pure
-  and Applied Logic* 32, 209-243, 1986.
-- J. Nathan Foster et al., [Combinators for bidirectional tree
-  transformations](https://doi.org/10.1145/1232420.1232424), *ACM
-  Transactions on Programming Languages and Systems* 29(3), article 17, 2007.
-- David I. Spivak, [Functorial data
-  migration](https://doi.org/10.1016/j.ic.2012.05.001), *Information and
-  Computation* 217, 31-51, 2012.
+- [The panproto book](https://panproto.dev/book/)
+- [C ABI contract](../../crates/panproto-c/CONTRACT.md)
 
 ## License
 

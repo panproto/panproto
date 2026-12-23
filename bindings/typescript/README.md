@@ -1,14 +1,13 @@
 # @panproto/core
 
 [![npm](https://img.shields.io/npm/v/@panproto/core)](https://www.npmjs.com/package/@panproto/core)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/panproto/panproto/blob/main/LICENSE)
 
-`@panproto/core` is the TypeScript wrapper around
-[`panproto-wasm`](../../crates/panproto-wasm). It supports Node.js 20 or newer
-and browser environments that can load the bundled wasm-bindgen assets.
+TypeScript SDK for [panproto](https://github.com/panproto/panproto), a schematic version control system.
 
-The package is pre-1.0. A minor release may change the API, and the npm version
-follows the Rust workspace version.
+## Overview
+
+The package wraps [`panproto-wasm`](https://docs.rs/panproto-wasm), a WebAssembly build of the Rust libraries. It runs on Node.js 20 or newer and in browsers.
 
 ## Installation
 
@@ -16,9 +15,7 @@ follows the Rust workspace version.
 npm install @panproto/core
 ```
 
-The published package contains ESM and CommonJS entry points, TypeScript
-declarations, the wasm-bindgen JavaScript module, and the WebAssembly binary.
-It has no post-install script.
+The package ships ES module and CommonJS builds, type declarations and the WebAssembly binary.
 
 ## Quick start
 
@@ -28,52 +25,32 @@ import { Panproto } from '@panproto/core';
 using panproto = await Panproto.init();
 const atproto = panproto.protocol('atproto');
 
-using oldSchema = atproto.schema()
+const postSchema = (field: string) => atproto.schema()
   .vertex('post', 'record', { nsid: 'app.test.post' })
   .vertex('post:body', 'object')
-  .vertex('post:body.text', 'string')
+  .vertex(`post:body.${field}`, 'string')
   .edge('post', 'post:body', 'record-schema')
-  .edge('post:body', 'post:body.text', 'prop', { name: 'text' })
+  .edge('post:body', `post:body.${field}`, 'prop', { name: field })
   .build();
 
-using newSchema = atproto.schema()
-  .vertex('post', 'record', { nsid: 'app.test.post' })
-  .vertex('post:body', 'object')
-  .vertex('post:body.content', 'string')
-  .edge('post', 'post:body', 'record-schema')
-  .edge('post:body', 'post:body.content', 'prop', { name: 'content' })
-  .build();
+using oldSchema = postSchema('text');
+using newSchema = postSchema('content');
 
 using lens = panproto.lens(oldSchema, newSchema);
-const { view, complement } = lens.getJson(
-  { text: 'hello' },
-  'post:body',
-);
-const restoredSource = lens.putJson(view, complement, 'post:body');
+const { view, complement } = lens.getJson({ text: 'hello' }, 'post:body');
+const restored = lens.putJson(view, complement, 'post:body');
+console.log(view, restored);
 ```
 
-`getJson(record, rootVertex)` projects a source JSON record to a
-target-shaped view. `putJson(view, complement, rootVertex)` reconstructs a
-source record. The lower-level `get()` and `put()` methods accept MessagePack
-bytes in the internal instance wire shape, not ordinary JavaScript records.
+The `using` declarations release WebAssembly resources at the end of the scope. TypeScript 5.2 or newer compiles them for runtimes that lack the syntax. In plain JavaScript on such a runtime, use `const` and call `[Symbol.dispose]()`.
 
-## Migration direction
+`getJson(record, rootVertex)` projects a JSON record to a view and returns a complement; `putJson` rebuilds the record. `get()` and `put()` take MessagePack bytes of the internal instance format.
 
-Compiled migration `lift` operations construct a target instance from the
-surviving mapped part of a source instance. The categorical transports are
-separate: `Delta` reindexes a target instance back to the source, while a general
-left Kan extension computes the source-to-target `Sigma` transport. [The vocabulary
-in plain terms](../../book/src/explanation/decoder-ring.md) defines both.
+## Migrations and synchronization
 
-Lens `get` projects source data to a target-shaped view and records discarded
-source data in a complement. Lens `put` uses the view and complement to
-reconstruct source data.
+A compiled migration's `lift` moves the mapped part of a record from the source schema to the target schema. It is not the categorical `Delta` or `Sigma` transport.
 
-Symmetric-lens synchronization currently returns a `LiftResult` containing
-only the synchronized instance. The WASM boundary consumes the supplied
-complement but does not return the updated complement it computes internally.
-Thus callers must manage the complement passed to each synchronization call;
-`syncLeftToRight` and `syncRightToLeft` do not produce a replacement.
+`syncLeftToRight` and `syncRightToLeft` on a symmetric lens return the synchronized instance only. The updated complement is not returned, so the caller manages the complement passed to each call.
 
 ## Conversion and query details
 
@@ -110,37 +87,18 @@ The resource table is thread-local inside the WASM module. Do not transfer raw
 handle numbers between Workers. Create and use a complete Panproto object
 graph within each Worker.
 
-## API reference
-
-| API | Current behavior |
-|---|---|
-| `Panproto.protocol`, `Protocol`, `SchemaBuilder`, `BuiltSchema` | Read built-in protocol definitions and construct schemas. `Panproto.listProtocols()` returns the registry names from Rust. |
-| `Panproto.parseSchemaDocument`, `parseSchemaSource`, `parseSchemaBundle` | Parse supported schema documents, source languages, and ATProto bundles. |
-| `Panproto.diff`, `diffFull`, `FullDiffReport`, `CompatReport` | Compute structural changes and compatibility reports. |
-| `MigrationBuilder`, `CompiledMigration` | Define, compile, apply, compose, and invert source-to-target mappings. |
-| `Panproto.lens`, `LensHandle` | Generate and run complement-carrying asymmetric lenses. |
-| `Panproto.symmetricLens`, `SymmetricLensHandle` | Synchronize peer schemas in either direction. Each sync returns the destination instance; the caller manages the input complement because the current WASM boundary does not return an updated one. |
-| `Panproto.protolensChain`, `compileLensDocument`, `ProtolensChainHandle` | Generate, load, compose, and instantiate directional protolens chains. Accepted compiled documents retain their ordered value-level transforms; a `symmetric` body uses the separate symmetric-lens API. |
-| `Panproto.span` | Return a shared-schema span as plain data with `quality_bounds` and `proven_optimal`. No overlap produces an empty apex. |
-| `IoRegistry`, `Instance` | Parse and emit instance data. The default WASM registry contains 50 codecs. |
-| `TheoryHandle`, `TheoryBuilder`, `createTheory`, `colimit`, `checkMorphism` | Construct and check generalized algebraic theories and their morphisms. |
-| `Repository` | Operate on an in-memory VCS store. It does not open a Git repository on disk. |
-| `DataSetHandle` | Store data with a schema, migrate it, and check staleness. |
-| `ExprBuilder`, `parseExpr`, `evalExpr` | Construct, parse, format, and evaluate expressions. |
-| `executeQuery` | Query an `Instance` by anchor, predicate, grouping, projection, path, and limit. |
-| `fiberAt`, `fiberDecomposition`, `polyHom`, `preferredPath`, `distance` | Inspect migration fibers, internal homs, and conversion paths. |
-
-The declarations generated in `dist/index.d.ts` and the source types under
-[`src`](src) are the authoritative signatures.
-
 Expression integers have Rust's signed 64-bit range. The `Literal` API uses a
 JavaScript `number` for values in the safe-integer range and a `bigint` for
-larger values. Pass large integer literals as `bigint`; passing an unsafe
-integer `number` is rejected rather than rounded.
+larger values. Pass large integer literals as `bigint`; an unsafe
+integer `number` is rejected with an error and is not rounded.
+
+## Compatibility
+
+The npm version follows the Rust workspace version. The package is pre-1.0, so a minor release may change the API.
 
 ## Development
 
-From this directory:
+From `bindings/typescript`:
 
 ```sh
 pnpm install
@@ -149,21 +107,11 @@ pnpm run typecheck
 pnpm test
 ```
 
-The build runs `wasm-pack`, bundles the TypeScript entry points with `tsup`, and
-copies the generated WASM assets into `dist`.
+## Documentation
 
-## Further reading
-
-- John Cartmell, [Generalised algebraic theories and contextual
-  categories](https://doi.org/10.1016/0168-0072(86)90053-9), *Annals of Pure
-  and Applied Logic* 32, 209-243, 1986.
-- J. Nathan Foster et al., [Combinators for bidirectional tree
-  transformations](https://doi.org/10.1145/1232420.1232424), *ACM
-  Transactions on Programming Languages and Systems* 29(3), article 17, 2007.
-- David I. Spivak, [Functorial data
-  migration](https://doi.org/10.1016/j.ic.2012.05.001), *Information and
-  Computation* 217, 31-51, 2012.
+- The type declarations in `dist/index.d.ts`, the full signatures
+- [The panproto book](https://panproto.dev/book/)
 
 ## License
 
-[MIT](../../LICENSE)
+[MIT](https://github.com/panproto/panproto/blob/main/LICENSE)

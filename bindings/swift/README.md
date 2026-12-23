@@ -3,15 +3,13 @@
 [![Swift 6.1](https://img.shields.io/badge/Swift-6.1-F05138.svg)](https://www.swift.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-This package binds the [`panproto-c`](../../crates/panproto-c) C ABI. It
-targets macOS 14 and iOS 17, uses Swift 6 language mode, and enables strict
-concurrency checks.
+Swift bindings for [panproto](https://github.com/panproto/panproto), a schematic version control system.
 
-The raw Swift layer covers all 124 C entry points declared by the base and
-feature-gated headers. The default library supplies 107 of them. The other 17
-belong to the parse, project, and Git feature groups.
+## Overview
 
-## Features
+The package wraps the [`panproto-c`](../../crates/panproto-c) C ABI for macOS 14 and iOS 17 or newer. It uses the Swift 6 language mode with strict concurrency checking. Parsing, project assembly and the Git bridge are behind package traits.
+
+## Products
 
 | Product | Contents | Engine required |
 |---|---|---:|
@@ -34,7 +32,7 @@ target uses:
 dependencies: [
     .package(
         url: "https://github.com/panproto/panproto-swift.git",
-        from: "0.77.0"
+        from: "0.79.0"
     ),
 ],
 targets: [
@@ -47,7 +45,7 @@ targets: [
 ]
 ```
 
-The package supports macOS 14 or newer and iOS 17 or newer. In Xcode, add
+In Xcode, add
 `https://github.com/panproto/panproto-swift.git` through **File > Add Package
 Dependencies**.
 
@@ -161,21 +159,11 @@ adding its index to the engine executor's release queue. Call `release()` when
 the resource should be returned earlier. Repeated release calls have no
 effect.
 
-## Migration direction and lenses
+## Migrations and lenses
 
-`Migration.compile(from:to:)` compiles a source-to-target mapping.
-`CompiledMigrationHandle.lift()` and `lift(json:rootVertex:)` construct a
-target instance from the surviving mapped part of a source instance. The
-categorical transports are separate: `Delta` reindexes a target instance back
-to the source, while a general left Kan extension computes the source-to-target
-`Sigma` transport. [The vocabulary in plain terms](../../book/src/explanation/decoder-ring.md)
-defines both.
+`Migration.compile(from:to:)` compiles a source-to-target mapping, and `lift` moves the mapped part of a source instance to the target schema. It is not the categorical `Delta` or `Sigma` transport.
 
-Lens `get` projects a source instance to a target-shaped view and returns an
-explicit `Complement`. Lens `put` uses a possibly edited view and that
-complement to reconstruct a source instance. A complement from a different
-source schema raises `Fault.complementFingerprintMismatch`. Conflicting
-complements raise `Fault.complementConflict`.
+Lens `get` returns a view and a `Complement`, and `put` rebuilds a source from a possibly edited view and that complement. A complement from another source schema raises `Fault.complementFingerprintMismatch`, and conflicting complements raise `Fault.complementConflict`.
 
 ## Errors
 
@@ -249,24 +237,8 @@ plugin:
 PANPROTO_SWIFT_DOCC=1 swift package generate-documentation --target Panproto
 ```
 
-Additional references:
-
-- [Swift SDK reference](../../book/src/reference/sdk-swift.md)
-- [Install the Swift SDK](../../book/src/how-to/install/swift.md)
-- [Define a schema from Swift](../../book/src/how-to/define-schema/swift.md)
+- [The panproto book](https://panproto.dev/book/)
 - [C ABI contract](../../crates/panproto-c/CONTRACT.md)
-
-## Further reading
-
-- John Cartmell, [Generalised algebraic theories and contextual
-  categories](https://doi.org/10.1016/0168-0072(86)90053-9), *Annals of Pure
-  and Applied Logic* 32, 209-243, 1986.
-- J. Nathan Foster et al., [Combinators for bidirectional tree
-  transformations](https://doi.org/10.1145/1232420.1232424), *ACM
-  Transactions on Programming Languages and Systems* 29(3), article 17, 2007.
-- David I. Spivak, [Functorial data
-  migration](https://doi.org/10.1016/j.ic.2012.05.001), *Information and
-  Computation* 217, 31-51, 2012.
 
 ## License
 

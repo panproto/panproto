@@ -2,73 +2,74 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-dsl-eval.svg)](https://crates.io/crates/panproto-dsl-eval)
 [![docs.rs](https://docs.rs/panproto-dsl-eval/badge.svg)](https://docs.rs/panproto-dsl-eval)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-dsl-eval)](https://crates.io/crates/panproto-dsl-eval)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Shared Nickel, JSON, and YAML evaluation for panproto's declarative DSLs.
+Nickel, JSON and YAML evaluation shared by the panproto document formats.
+
+## Overview
+
+[`panproto-lens-dsl`](https://docs.rs/panproto-lens-dsl) and [`panproto-theory-dsl`](https://docs.rs/panproto-theory-dsl) use this crate so that the [Nickel](https://nickel-lang.org) evaluator is integrated once. `eval_nickel`, `eval_json` and `eval_yaml` deserialize into any type that implements `serde::Deserialize`. A `BundledContract` is a Nickel contract library that documents import as `panproto/<file_name>`.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
 cargo add panproto-dsl-eval
+cargo add serde --features derive
 ```
 
-## Usage
+## Example
 
 ```rust
-use panproto_dsl_eval::{eval_nickel, BundledContract};
+use panproto_dsl_eval::eval_yaml;
+use serde::Deserialize;
 
-let contract = BundledContract {
-    file_name: "lens.ncl",
-    source: include_str!("../contracts/lens.ncl"),
-};
-let document: LensDocument = eval_nickel(source, &[], &contract)?;
+#[derive(Deserialize)]
+struct Document {
+    id: String,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let document: Document = eval_yaml("id: example")?;
+    assert_eq!(document.id, "example");
+    Ok(())
+}
 ```
 
-## Source formats
+With a Nickel contract:
 
-[`panproto-lens-dsl`](https://docs.rs/panproto-lens-dsl) and
-[`panproto-theory-dsl`](https://docs.rs/panproto-theory-dsl) each load declarative
-documents from three formats, and the evaluation machinery is the same for both.
+```rust
+use panproto_dsl_eval::{BundledContract, eval_nickel};
+use serde::Deserialize;
 
-| Extension | Evaluated by |
-|-----------|--------------|
-| `.ncl` | [`nickel-lang`](https://docs.rs/nickel-lang), with a bundled contract library staged on the import path, then deserialized via `to_serde` |
-| `.json` | [`serde_json`](https://docs.rs/serde_json) |
-| `.yaml`, `.yml` | [`yaml_serde`](https://docs.rs/yaml_serde) |
+#[derive(Deserialize)]
+struct Document {
+    id: String,
+}
 
-This crate owns the `nickel-lang` and `yaml_serde` dependencies and the
-temp-directory contract staging, so each DSL crate depends on it once instead of
-compiling the Nickel evaluator itself. The functions are generic over the target
-document type: a DSL crate supplies its own document type and contract library,
-and maps `DslEvalError` into its own error type.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let contract = BundledContract {
+        file_name: "doc.ncl",
+        source: "{ Doc = { id | String } }",
+    };
+    let source = r#"
+let C = import "panproto/doc.ncl" in
+{ id = "example" } | C.Doc
+"#;
+    let document: Document = eval_nickel(source, &[], &contract)?;
+    assert_eq!(document.id, "example");
+    Ok(())
+}
+```
 
-## Nickel contracts
+## Related crates
 
-A caller embeds its contract library with `include_str!` and passes it as a
-`BundledContract`. The library is written to a temp directory placed first on the
-Nickel import path, so `import "panproto/<file_name>"` resolves during evaluation;
-`file_name` doubles as the source name Nickel reports in diagnostics. Additional
-import paths are appended after it, which lets a document import its own
-neighbours.
+- [`panproto-lens-dsl`](https://docs.rs/panproto-lens-dsl): lens documents
+- [`panproto-theory-dsl`](https://docs.rs/panproto-theory-dsl): theory documents
 
-Where the Nickel diagnostic carries a source location, it surfaces as
-`DslEvalError::NickelEvalSpanned`, which keeps the evaluated source alongside the
-byte span of the offending token so a caller can render the failure against the
-text it came from.
+## Minimum supported Rust version
 
-## API reference
-
-| Item | Purpose |
-|------|---------|
-| `eval_nickel` | Evaluate a Nickel source against a bundled contract, then deserialize |
-| `eval_json` | Deserialize a JSON source |
-| `eval_yaml` | Deserialize a YAML source |
-| `BundledContract` | A contract library and the file name it is imported under |
-| `DslEvalError` | Nickel evaluation (with and without a span), JSON, YAML, and contract-staging errors |
-
-The underlying configuration language is [Nickel](https://nickel-lang.org).
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

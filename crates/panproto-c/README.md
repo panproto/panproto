@@ -2,110 +2,99 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-c.svg)](https://crates.io/crates/panproto-c)
 [![docs.rs](https://docs.rs/panproto-c/badge.svg)](https://docs.rs/panproto-c)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-c)](https://crates.io/crates/panproto-c)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-`panproto-c` exposes panproto through a C ABI generated with
-[`safer-ffi`](https://docs.rs/safer-ffi). The Haskell and Swift bindings use this
-ABI.
+The C ABI of panproto, generated with [`safer-ffi`](https://docs.rs/safer-ffi).
+
+## Overview
+
+C programs and the [Haskell](https://github.com/panproto/panproto/tree/main/bindings/haskell) and [Swift](https://github.com/panproto/panproto/tree/main/bindings/swift) bindings use this library. State stays in Rust behind `uint32_t` handles, and structured values cross as [CBOR](https://cbor.io/) buffers.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
-```sh
-cargo add panproto-c
-```
-
-## Usage
-
-C consumers include [`include/panproto.h`](include/panproto.h) and link either
-the shared or static `panproto_c` library. Stateful values are represented by
-`uint32_t` handles. Release each handle with `pp_handle_free()` and each
-Rust-allocated response buffer with `pp_buf_free()`.
-
-## Boundary types
-
-Most stateful values remain in Rust. C callers receive `uint32_t` handles into
-a process-global resource table. A handle created on one operating-system
-thread may be used on another. The table reuses slots after
-`pp_handle_free()`. Freeing an invalid handle or freeing the same handle again
-before its slot is reused has no effect. Once that slot is reissued, the stale
-numeric handle aliases the new resource. Passing the stale handle to
-`pp_handle_free()` would free that resource, so callers must discard a handle
-after its first free.
-
-Structured request and response values cross the boundary as CBOR. Buffers
-returned by Rust must be released once with `pp_buf_free()`. Releasing the same
-buffer twice is undefined behavior.
-
-The resource table contains protocols, schemas, compiled migrations, I/O
-registries, GAT theories and models, repositories, protolens chains, symmetric
-lenses, and data sets. The `full-parse` and `project` features add parser and
-project resources.
-
-Every status-returning exported function runs inside `catch_unwind`. A Rust
-panic is converted to `PpStatus::Panic` and recorded as a CBOR error envelope.
-Call `pp_last_error_take()` immediately after a failed call. The error slot is
-process-global and holds only the most recent error, so concurrent callers must
-serialize each failing call with its error-drain call.
-
-## Status codes
-
-The numeric values are part of the ABI and must not be reordered.
-
-| Code | Variant | Meaning |
-|---:|---|---|
-| 0 | `Ok` | The operation succeeded. |
-| 1 | `Err` | The operation failed without a more specific category. |
-| 2 | `Panic` | Rust panicked and the boundary caught the unwind. |
-| 3 | `InvalidHandle` | The handle does not name a live resource. |
-| 4 | `TypeMismatch` | The handle names the wrong resource type. |
-| 5 | `Serialization` | CBOR encoding or decoding failed. |
-| 6 | `Internal` | An internal panproto operation failed. |
-| 7 | `Operation` | A migration, lens, VCS, parse, or other domain operation failed. |
-
-## Building from source
-
-From the workspace root:
+Each [GitHub release](https://github.com/panproto/panproto/releases) carries prebuilt `panproto-c` archives. To build from the workspace root:
 
 ```sh
 cargo build -p panproto-c --release
 ```
 
-The library is built as `cdylib`, `staticlib`, and `rlib`. No optional feature
-is enabled by default. The available features are:
+This produces `cdylib`, `staticlib` and `rlib` outputs. The header is [`include/panproto.h`](include/panproto.h).
 
-| Feature | Additional surface |
+## Example
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "panproto.h"
+
+int main(void) {
+    Vec_uint8_t protocols = {0};
+    if (pp_registry_list_builtin(&protocols) != 0) {
+        return 1;
+    }
+    printf("%zu bytes of CBOR\n", protocols.len);
+    pp_buf_free(protocols);
+    return 0;
+}
+```
+
+## Feature flags
+
+No feature is enabled by default.
+
+| Feature | Effect |
 |---|---|
-| `headers` | Enables the opt-in header-generation test. |
-| `panic-test` | Exports the internal panic probe used by boundary tests. |
-| `full-parse` | Enables the full tree-sitter parser registry. |
-| `project` | Enables multi-file project assembly. |
-| `git` | Enables the on-disk Git bridge. |
-| `format-preserving` | Enables tree-sitter-backed parse and emit operations. |
-| `full` | Enables `full-parse`, `project`, `git`, and `format-preserving`. |
+| `full-parse` | source-language parsers |
+| `project` | multi-file project assembly |
+| `git` | the Git bridge |
+| `format-preserving` | tree-sitter parse and emit |
+| `full` | the four features above |
+| `headers` | the header-generation test |
+| `panic-test` | a panic probe for boundary tests |
 
-Regenerate the committed header after changing an exported function:
+## Status codes
+
+The numeric values are part of the ABI.
+
+| Code | Variant | Meaning |
+|---:|---|---|
+| 0 | `Ok` | success |
+| 1 | `Err` | unclassified failure |
+| 2 | `Panic` | a Rust panic, caught at the boundary |
+| 3 | `InvalidHandle` | the handle refers to no live resource |
+| 4 | `TypeMismatch` | the handle names another resource type |
+| 5 | `Serialization` | CBOR encoding or decoding failed |
+| 6 | `Internal` | internal panproto error |
+| 7 | `Operation` | a migration, lens, VCS, parse or other domain operation failed |
+| 8 | `NotSingleStage` | a lens path has more than one normal-form group where one concrete lens is returned |
+
+## Caveats
+
+- Free each handle once with `pp_handle_free()` and discard it. Slots are reused, so a stale handle can refer to a newer resource, and freeing the stale handle frees that resource.
+- Free each returned buffer once with `pp_buf_free()`. A second free is undefined behavior.
+- The last-error slot is process-wide and holds one error. Concurrent callers must serialize each failing call with its `pp_last_error_take()`.
+
+The full contract is in [`CONTRACT.md`](CONTRACT.md).
+
+## Development
+
+After changing an exported function, regenerate the header and run the Swift parity check:
 
 ```sh
 PP_REGEN_HEADERS=1 cargo test -p panproto-c --features headers --test headers -- generate_headers
+python3 bindings/swift/Scripts/parity-gate.py
 ```
 
-The generated header is
-[`include/panproto.h`](include/panproto.h). The Swift parity gate checks that
-the raw Swift layer binds every function in the generated feature headers:
+## Related crates
 
-```sh
-cd bindings/swift
-python3 Scripts/parity-gate.py
-```
+- [`panproto-core`](https://docs.rs/panproto-core): the Rust library behind the ABI
+- [`panproto-wasm`](https://docs.rs/panproto-wasm): the WebAssembly interface
 
-## Distribution
+## Minimum supported Rust version
 
-Release workflows build archives and shared libraries for the supported Linux,
-macOS, and Windows targets. Haskell downloads these artifacts because Hackage
-packages cannot include precompiled libraries. Swift packages the same ABI in
-an XCFramework.
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

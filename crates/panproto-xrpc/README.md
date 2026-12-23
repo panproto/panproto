@@ -2,74 +2,64 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-xrpc.svg)](https://crates.io/crates/panproto-xrpc)
 [![docs.rs](https://docs.rs/panproto-xrpc/badge.svg)](https://docs.rs/panproto-xrpc)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-xrpc)](https://crates.io/crates/panproto-xrpc)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-HTTP client for the `dev.panproto.node.*` XRPC endpoints.
+HTTP client for the `dev.panproto.node.*` [XRPC](https://atproto.com/specs/xrpc) endpoints.
+
+## Overview
+
+`NodeClient` reads objects and refs from a panproto node, pushes and pulls between a node and a local store, and writes with a bearer token.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-xrpc
+cargo add panproto-xrpc panproto-vcs
+cargo add tokio --features macros,rt-multi-thread
 ```
 
-## Usage
+## Example
+
+The client is asynchronous; this example uses [Tokio](https://tokio.rs/):
 
 ```rust
 use panproto_vcs::FsStore;
 use panproto_xrpc::NodeClient;
+use std::path::Path;
 
-let client = NodeClient::new(
-    "https://node.example.com",
-    "did:plc:abc123",
-    "schemas",
-).with_token(&token);
-let mut store = FsStore::open(".")?;
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let token = std::env::var("PANPROTO_TOKEN")?;
+    let client = NodeClient::new("https://node.example.com", "did:plc:abc123", "schemas")
+        .with_token(&token);
+    let mut store = FsStore::open(Path::new("."))?;
 
-let pushed = client.push(&store).await?;
-println!("{}", pushed.objects_pushed);
+    let pushed = client.push(&store).await?;
+    println!("pushed {} objects", pushed.objects_pushed);
 
-let pulled = client.pull(&mut store).await?;
-println!("{}", pulled.objects_fetched);
+    let pulled = client.pull(&mut store).await?;
+    println!("fetched {} objects", pulled.objects_fetched);
 
-let listing = client.list_commits(Some("main"), Some(10)).await?;
-for commit in listing.commits {
-    println!("{} {}", commit.oid, commit.summary);
+    let listing = client.list_commits(Some("main"), Some(10)).await?;
+    for commit in listing.commits {
+        println!("{} {}", commit.oid, commit.summary);
+    }
+    Ok(())
 }
 ```
 
-## Client construction
+## Configuration
 
-`NodeClient::new(base_url, did, repo)` constructs a client without authentication.
-`with_token` adds a bearer token. `from_url` parses `panproto://did/repo` and the legacy
-`cospan://did/repo` form. The URL form uses `PANPROTO_NODE_URL`, then
-`COSPAN_NODE_URL`, and otherwise `https://node.panproto.dev` as the HTTP base.
+`NodeClient::from_url` accepts `panproto://did/repo` URLs and takes the HTTP base from `PANPROTO_NODE_URL`, defaulting to `https://node.panproto.dev`.
 
-Read methods include object, ref, HEAD, repository-information, commit-list, and diff
-queries. `get_object` recomputes the returned object's content address and rejects an
-ID mismatch. Write methods require a token and include `put_object` and compare-and-set
-`set_ref`.
+## Related crates
 
-## Transfer
+- [`panproto-vcs`](https://docs.rs/panproto-vcs): the local store
+- [`panproto-git-remote`](https://docs.rs/panproto-git-remote): the Git remote helper built on this client
 
-`push` lists local refs and objects, calls `negotiate`, uploads the object IDs reported
-as needed, and updates remote refs. `pull` negotiates from local object IDs, fetches
-needed objects, verifies each object's address through `get_object`, and updates local
-refs. The number transferred depends on the negotiation result; the API does not
-assume a fixed number of objects for an incremental operation.
+## Minimum supported Rust version
 
-## API reference
-
-| Item | Purpose |
-|------|---------|
-| `NodeClient` | Endpoint and transfer client |
-| `NegotiateResult` | Needed object IDs and remote refs |
-| `RepoInfo` | Protocol, default branch, and commit count |
-| `CommitEntry`, `ListCommitsResult` | Commit-list response |
-| `FileDiff`, `DiffCommitsResult` | Commit-diff response |
-| `PushResult`, `PullResult` | Object and ref counts |
-| `XrpcError` | URL, auth, transport, codec, node, store, and object-integrity errors |
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

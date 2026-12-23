@@ -2,66 +2,60 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-io.svg)](https://crates.io/crates/panproto-io)
 [![docs.rs](https://docs.rs/panproto-io/badge.svg)](https://docs.rs/panproto-io)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-io)](https://crates.io/crates/panproto-io)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Protocol-dispatched parsing and emission of instance data.
+Parses and emits instance data by protocol name.
+
+## Overview
+
+`default_registry()` returns a `ProtocolRegistry` of codecs. Tree-shaped formats use `parse_wtype` and `emit_wtype`; table-shaped formats use the functor methods.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-io
+cargo add panproto-io panproto-schema
 ```
 
-## Usage
+## Example
 
 ```rust
 use panproto_io::default_registry;
+use panproto_schema::{Protocol, SchemaBuilder};
 
-let registry = default_registry();
-let instance = registry.parse_wtype("openapi", &schema, &bytes)?;
-let output = registry.emit_wtype("openapi", &schema, &instance)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let schema = SchemaBuilder::new(&Protocol::default())
+        .vertex("user", "object", None)?
+        .vertex("name", "string", None)?
+        .edge("user", "name", "prop", Some("name"))?
+        .entry("user")
+        .build()?;
+
+    let registry = default_registry();
+    let instance = registry.parse_wtype("openapi", &schema, br#"{"name":"Ada"}"#)?;
+    let output = registry.emit_wtype("openapi", &schema, &instance)?;
+    println!("{}", String::from_utf8(output)?);
+    Ok(())
+}
 ```
 
-## Registry
+## Feature flags
 
-`ProtocolRegistry` stores parsers and emitters under protocol names. The `parse_wtype`
-and `emit_wtype` methods operate on `WInstance`; corresponding functor methods operate
-on `FInstance`. `NativeRepr` records which representation a protocol accepts.
+`tree-sitter` adds `UnifiedCodec`, which records concrete-syntax layout for JSON, XML, YAML, TOML, CSV and TSV, and registers the generic `yaml`, `toml` and `csv` codecs.
 
-`default_registry()` registers 50 semantic-protocol codecs in a build without the
-`tree-sitter` feature. With that feature it also attempts to register the generic
-`yaml`, `toml`, and `csv` codecs. A missing grammar causes an optional codec to be
-skipped. A tree-sitter initialization error is reported to stderr and skipped.
-`try_register` returns the construction error to the caller instead.
+## Caveats
 
-## Format preservation
+Exact replay of the original bytes needs the CST complement produced during parsing to be kept through emission. Crates published to crates.io contain no [tree-sitter](https://tree-sitter.github.io/) grammars, because the vendored grammar sources are too large to publish. With `tree-sitter` from crates.io, codecs that need a missing grammar are not registered; depend on the [Git repository](https://github.com/panproto/panproto) to get them.
 
-Under `tree-sitter`, `panproto_io::unified_codec::UnifiedCodec` records concrete-syntax
-layout alongside the abstract instance. The JSON, XML, YAML, TOML, CSV, and TSV
-constructors are fallible because a grammar may be absent or rejected by tree-sitter.
+## Related crates
 
-Exact replay depends on retaining the compatible CST complement through parsing,
-migration, and emission. The crate's round-trip tests exercise that condition on
-fixtures. It is not a guarantee for an instance constructed without the complement,
-for arbitrary structural edits, or for binary encodings.
+- [`panproto-inst`](https://docs.rs/panproto-inst): the instance types
+- [`panproto-protocols`](https://docs.rs/panproto-protocols): the protocols the codecs serve
+- [`panproto-schema`](https://docs.rs/panproto-schema): the schema that guides parsing
 
-## API reference
+## Minimum supported Rust version
 
-| Item | Purpose |
-|------|---------|
-| `default_registry`, `ProtocolRegistry` | Register and dispatch codecs |
-| `InstanceParser`, `InstanceEmitter` | Parser and emitter traits |
-| `NativeRepr` | `Tree`, `Table`, or `Graph` |
-| `ParseInstanceError`, `EmitInstanceError` | Runtime codec errors |
-| `unified_codec::UnifiedCodec` | Optional CST-aware codec |
-| `unified_codec::UnifiedCodecError` | Missing-grammar and parser-initialization errors |
-| `cst_extract` | CST-to-instance extraction functions |
-
-The set of protocol names and their native representations is defined by the
-registration functions under `src/annotation`, `src/api`, and the other category
-modules.
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

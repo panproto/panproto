@@ -2,17 +2,15 @@
 
 [![PyPI](https://img.shields.io/pypi/v/panproto-grammars-mobile)](https://pypi.org/project/panproto-grammars-mobile/)
 [![Python](https://img.shields.io/pypi/pyversions/panproto-grammars-mobile)](https://pypi.org/project/panproto-grammars-mobile/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/panproto/panproto/blob/main/LICENSE)
 
-Python companion package for Swift, Kotlin, Dart, Java, and Objective-C.
+[Tree-sitter](https://tree-sitter.github.io/) grammars for Swift, Kotlin, Dart, Java and Objective-C, packaged for the [`panproto`](https://pypi.org/project/panproto/) Python package.
 
 ## Installation
 
 ```sh
 pip install panproto-grammars-mobile
 ```
-
-The package requires Python 3.13 or newer. Its current metadata requires the matching panproto minor release, `panproto>=0.74,<0.75`.
 
 ## Usage
 
@@ -23,14 +21,12 @@ registry = panproto.AstParserRegistry()
 schema = registry.parse_with_protocol("swift", b"let x = 1", "main.swift")
 ```
 
-The Rust extension is implemented in `crates/panproto-grammars-mobile/`. The wheel metadata and Python package are in this directory.
+You do not import this package. `panproto.AstParserRegistry()` discovers installed grammar packs through the `panproto.grammars` entry-point group. A pack that cannot be loaded produces a `RuntimeWarning`.
 
-## How it works
+## Requirements
 
-The wheel registers `panproto_grammars_mobile._impl` in the `panproto.grammars` entry-point group. Each call to `panproto.AstParserRegistry()` loads installed entries and calls their `grammars_metadata()` functions. Duplicate names already registered by the core wheel or another pack are ignored. A pack that cannot load produces a `RuntimeWarning`. Registry construction continues without its grammars.
-
-Application code does not need to import this companion package. Its top-level Python package exposes only `__version__`. Calling `panproto._native.AstParserRegistry()` directly bypasses companion discovery.
+Python 3.13 or newer, and the same minor release of `panproto` as this package.
 
 ## License
 
-[MIT](../../LICENSE)
+[MIT](https://github.com/panproto/panproto/blob/main/LICENSE)

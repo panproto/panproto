@@ -2,19 +2,24 @@
 
 [![crates.io](https://img.shields.io/crates/v/panproto-gat-macros.svg)](https://crates.io/crates/panproto-gat-macros)
 [![docs.rs](https://docs.rs/panproto-gat-macros/badge.svg)](https://docs.rs/panproto-gat-macros)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
+[![MSRV](https://img.shields.io/crates/msrv/panproto-gat-macros)](https://crates.io/crates/panproto-gat-macros)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-Procedural macros that construct `panproto-gat` values.
+Procedural macros that build [`panproto-gat`](https://docs.rs/panproto-gat) values.
+
+## Overview
+
+`class!` defines a theory builder, `instance!` a checked theory morphism, `inductive!` a closed sort with its constructors, and `derive_theory!` a theory with `Eq` or `Hash` instances. The expansions name `panproto_gat`, so your crate must depend on it too.
 
 ## Installation
 
-Add the crate to a Rust 1.97 or newer project:
-
 ```sh
-cargo add panproto-gat-macros
+cargo add panproto-gat panproto-gat-macros
 ```
 
-## Usage
+## Example
+
+The macro below generates `theory_thunary()`:
 
 ```rust
 use panproto_gat_macros::class;
@@ -26,28 +31,20 @@ class! {
     }
 }
 
-let theory = theory_thunary();
+fn main() {
+    let theory = theory_thunary();
+    assert_eq!(&*theory.name, "ThUnary");
+}
 ```
 
-## Macros
+## Related crates
 
-| Macro | Generated value |
-|-------|-----------------|
-| `class!` | A public `theory_<lowercase>()` builder for a `Theory` |
-| `instance!` | A public `instance_<lowercase>(class, target)` builder for a validated `TheoryMorphism` |
-| `inductive!` | A theory builder with one closed sort and constructor operations |
-| `derive_theory!` | A class-style theory builder plus `Eq` or `Hash` instance builders |
+- [`panproto-gat`](https://docs.rs/panproto-gat): the types that the macros construct
+- [`panproto-theory-dsl`](https://docs.rs/panproto-theory-dsl): theory documents, which support more declaration forms than the macros
 
-`class!` supports declared sorts, operation signatures, and axioms. `instance!`
-maps class sorts and operations into a target theory and calls the morphism checker.
-`derive_theory!` currently accepts `Eq` and `Hash` derivations. The compiler tests
-under `tests/` are the reference for accepted syntax and generated function names.
+## Minimum supported Rust version
 
-These macros cover specific declaration forms. The interfaces have different
-expressivity: `panproto-theory-dsl` supports additional document forms.
-
-The underlying notion of a generalized algebraic theory follows
-[Cartmell (1986)](https://doi.org/10.1016/0168-0072(86)90053-9).
+The minimum is the `rust-version` declared in the workspace [`Cargo.toml`](../../Cargo.toml), shown in the MSRV badge above.
 
 ## License
 

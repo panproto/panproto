@@ -1,7 +1,7 @@
 # Engine fixtures
 
-Every file here is the exact byte payload one panproto-c entry point
-answered with. `Scripts/GenerateFixtures` captures them by driving the
+Each file here holds the bytes that one panproto-c entry point
+returned. `Scripts/GenerateFixtures` captures them by driving the
 `Raw` shim layer directly, so a fixture that stops matching is a change
 in the engine and not in a Swift wrapper.
 
@@ -15,7 +15,7 @@ swift run generate-fixtures Tests/PanprotoTests/Fixtures
 ```
 
 The generator clears every `.cbor` and `.json` file here before it
-writes, so a payload the engine no longer produces disappears with it.
+writes, so the directory holds only payloads that the engine currently produces.
 Payloads are CBOR (`ciborium`) except where the file name says `.json`.
 
 ## Fixture catalog
@@ -104,9 +104,9 @@ Payloads are CBOR (`ciborium`) except where the file name says `.json`.
 
 The `vcs-*` payloads carry commit ids and timestamps from the run that produced them, so regenerating them changes their bytes even when the engine has not changed.
 
-The post and profile schemas align at exactly one stringency tier. `Raw.lensAutoGenerateProtolens(schema1:schema2:stringency:)` answers `operation` with "no morphism found between schemas" at `strict`, at `balanced`, and at `exploratory`, and succeeds at `lenient`, which is the tier `chain-post-profile.json` is captured at. The failure at `exploratory` is an engine defect, not a property of these two schemas. `panproto_lens::Stringency` documents that higher tiers form a superset of lower ones, and the same four-tier sweep run directly against `lens::auto_generate` in Rust reproduces the same result, so nothing about this binding is involved. Capture at `lenient` until it is fixed, then re-run and let the tier rise.
+The post and profile schemas align at exactly one stringency tier. `Raw.lensAutoGenerateProtolens(schema1:schema2:stringency:)` answers `operation` with "no morphism found between schemas" at `strict`, at `balanced`, and at `exploratory`, and succeeds at `lenient`, which is the tier `chain-post-profile.json` is captured at. The failure at `exploratory` is an engine defect. `panproto_lens::Stringency` documents that higher tiers form a superset of lower ones, and the same four-tier sweep run directly against `lens::auto_generate` in Rust reproduces the same result, so nothing about this binding is involved. Capture at `lenient` until it is fixed, then re-run and let the tier rise.
 
-`Raw.gatSerializeTheory(theory:)` cannot be reached from a built-in protocol. A protocol payload names its theories (`schema_theory`, `instance_theory`, and the `schema_composition` steps) as strings, and the C ABI exposes no lookup from such a name to a `Theory` handle: `pp_gat_create_theory` takes a full CBOR theory and `pp_gat_colimit` takes handles. The `theory-*` rows in the table above are therefore captured from theories handed to the engine, which is the route the ABI leaves open.
+`Raw.gatSerializeTheory(theory:)` cannot be reached from a built-in protocol. A protocol payload refers to its theories (`schema_theory`, `instance_theory`, and the `schema_composition` steps) as strings, and the C ABI exposes no lookup from such a name to a `Theory` handle: `pp_gat_create_theory` takes a full CBOR theory and `pp_gat_colimit` takes handles. The `theory-*` rows in the table above are thus captured from theories handed to the engine, which is the route the ABI leaves open.
 
 ## License
 
