@@ -415,9 +415,10 @@ impl ParserRegistry {
     ///   from `grammar.json` + the universal cassette layer and is
     ///   likely correct, but unverified.
     /// * [`EmitVerificationStatus::Unsupported`] — the protocol is
-    ///   not registered, OR is registered but no `grammar.json` was
-    ///   vendored at build time. `emit_pretty` will return
-    ///   [`ParseError::EmitFailed`].
+    ///   not registered. Note: this method checks registration only; it
+    ///   does not verify whether a `grammar.json` was vendored at build
+    ///   time. `emit_pretty` will return [`ParseError::EmitFailed`] if
+    ///   emission is unavailable.
     #[must_use]
     pub fn emit_verification_status(&self, protocol: &str) -> EmitVerificationStatus {
         if !self.parsers.contains_key(protocol) {
@@ -440,8 +441,9 @@ pub enum EmitVerificationStatus {
     /// The protocol is registered and the generic dispatch path
     /// applies, but no per-language test asserts emit correctness.
     Generic,
-    /// The protocol is not registered, or its grammar lacks the
-    /// vendored `grammar.json` that `emit_pretty` requires.
+    /// The protocol is not registered. (Checking whether a vendored
+    /// `grammar.json` is present is not performed by
+    /// [`ParserRegistry::emit_verification_status`].)
     Unsupported,
 }
 
