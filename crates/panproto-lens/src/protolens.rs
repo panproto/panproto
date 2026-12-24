@@ -937,8 +937,7 @@ impl ProtolensChain {
     /// migration-level metadata (e.g. `expansion_path`) that sequential
     /// composition aggregates only partially. The fused form and the
     /// sequential form agree under the round-trip lens laws — the
-    /// sequential form is exposed as [`Self::instantiate_sequential`]
-    /// and is exercised by property tests in the laws module.
+    /// sequential form is exposed as [`Self::instantiate_sequential`].
     ///
     /// # Errors
     ///
